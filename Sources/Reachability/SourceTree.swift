@@ -1,0 +1,52 @@
+import Foundation
+
+/// The checkout a store indexes: which of its source files are first-party, and what each is called relative to the
+/// root.
+///
+/// A file is first-party when it lies under the root and no directory between the root and the file is named `.build`
+/// or `SourcePackages` or has a name ending in `.noindex`: SwiftPM keeps package checkouts and generated sources under
+/// `.build`, and Xcode keeps package checkouts under `SourcePackages` and generated sources under
+/// `Intermediates.noindex` in its derived data.
+public struct SourceTree: Sendable {
+    private let root: [String]
+
+    /// - Throws: `ScanError` when `root` is not a directory.
+    public init(root: String) throws {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw ScanError("the root \(root) is not a directory")
+        }
+        self.root = Self.components(of: root)
+    }
+
+    /// The path of a first-party file relative to the root, its components joined by `/`; `nil` for any other file.
+    func firstPartyPath(of path: String) -> String? {
+        let components = Self.components(of: path)
+        guard components.count > root.count, components.starts(with: root) else {
+            return nil
+        }
+        let relative = components[root.count...]
+        guard !relative.dropLast().contains(where: Self.holdsBuildOutput) else {
+            return nil
+        }
+        return relative.joined(separator: "/")
+    }
+
+    private static func holdsBuildOutput(_ directory: String) -> Bool {
+        directory == ".build" || directory == "SourcePackages" || directory.hasSuffix(".noindex")
+    }
+
+    /// The path's components once symbolic links are resolved, so that two spellings of one file compare equal.
+    private static func components(of path: String) -> [String] {
+        URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().pathComponents
+    }
+}
+
+/// A scan that could not run, and why.
+public struct ScanError: Error, CustomStringConvertible {
+    public let description: String
+
+    init(_ description: String) {
+        self.description = description
+    }
+}
