@@ -13,6 +13,7 @@ final class Collector: SyntaxVisitor {
     private(set) var hasTopLevelCode = false
     private(set) var selectors: [Range<Position>] = []
     private(set) var unnamedCallees: [Position] = []
+    private(set) var memberNames: [Position] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
     private var enclosing: [Int] = []
@@ -226,6 +227,14 @@ final class Collector: SyntaxVisitor {
 
     override func visitPost(_ node: OperatorDeclSyntax) { close() }
 
+    override func visit(_ node: PrecedenceGroupDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .precedenceGroup, node, name: node.name.name, at: node.name, attributes: node.attributes,
+            modifiers: node.modifiers)
+    }
+
+    override func visitPost(_ node: PrecedenceGroupDeclSyntax) { close() }
+
     override func visit(_ node: MacroDeclSyntax) -> SyntaxVisitorContinueKind {
         open(
             .macro, node, name: node.name.name, at: node.name, attributes: node.attributes, modifiers: node.modifiers,
@@ -432,6 +441,29 @@ final class Collector: SyntaxVisitor {
         return .visitChildren
     }
 
+    // MARK: Members
+
+    override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+        noteMember(node.declName)
+        return .visitChildren
+    }
+
+    override func visit(_ node: KeyPathPropertyComponentSyntax) -> SyntaxVisitorContinueKind {
+        noteMember(node.declName)
+        return .visitChildren
+    }
+
+    private func noteMember(_ name: DeclReferenceExprSyntax) {
+        switch name.baseName.tokenKind {
+        case .keyword(.self), .integerLiteral:
+            break
+        default:
+            let position = locations.position(of: name.baseName)
+            let offset = name.baseName.text.hasPrefix("$") ? 1 : 0
+            memberNames.append(Position(line: position.line, column: position.column + offset))
+        }
+    }
+
     // MARK: Imports
 
     override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -441,6 +473,7 @@ final class Collector: SyntaxVisitor {
                 path: node.path.map(\.name.name),
                 kind: node.importKindSpecifier?.text,
                 position: locations.position(node.path.positionAfterSkippingLeadingTrivia),
+                range: locations.range(of: node),
                 attributes: attributes(node.attributes),
                 modifiers: node.modifiers.map(Modifier.init),
                 clause: clauses.clause(enclosing: node)))

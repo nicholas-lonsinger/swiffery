@@ -60,7 +60,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ReachabilityTests",
-            dependencies: ["IndexStoreReader", "Reachability", "ResourceReferences"],
+            dependencies: ["IndexStoreReader", "Reachability", "ResourceReferences", "SourceFacts"],
             exclude: ["Fixtures"],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),

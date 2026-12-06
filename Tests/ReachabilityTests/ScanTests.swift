@@ -4,15 +4,17 @@ import Testing
 @testable import IndexStoreReader
 @testable import Reachability
 import ResourceReferences
+import SourceFacts
 
 /// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:` or
 /// `// expect release:` for a finding of one build's scan only; a line can hold several. For a declaration the section
 /// is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and the finding is at the name;
 /// for an unused parameter the marker is the finding's subject, `parameter 'name' of 'function(label:)'`, and the
-/// finding is at the parameter's name; for a directive it is `superfluous-ignore`, `unattached-directive` or
-/// `malformed-directive`, written in the directive's own comment and followed, for an `ignore:parameters` name it
-/// finds, by `parameter` and the quoted name, and the finding is the comment. A declaration without a marker is
-/// expected to be used, and a parameter its body does not use exempt.
+/// finding is at the parameter's name; for an import it is `unused-import`, followed by `import of` and the quoted
+/// module, and the finding is where the line's code starts; for a directive it is `superfluous-ignore`,
+/// `unattached-directive` or `malformed-directive`, written in the directive's own comment and followed, for an
+/// `ignore:parameters` name it finds, by `parameter` and the quoted name, and the finding is the comment. A declaration
+/// without a marker is expected to be used, a parameter its body does not use exempt, and an import used or not judged.
 ///
 /// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
 /// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
@@ -53,6 +55,7 @@ struct ScanTests {
                     section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
                     section("Undecided, as code this build did not compile may use them", .undecided),
                     section("Unused parameters", .unusedParameter),
+                    section("Unused imports", .unusedImport),
                     section("Superfluous ignores", .superfluousIgnore),
                     section("Unattached directives", .unattachedDirective),
                     section("Malformed directives", .malformedDirective),
@@ -73,6 +76,44 @@ struct ScanTests {
         #expect(excludedKinds.isSuperset(of: [.unused, .unreadableResource, .unresolvedClassName]))
         #expect(excluded.split(separator: "\n").count == kept.count + Finding.Kind.allCases.count)
         #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
+    }
+
+    /// Every unused import the debug build's scan reports can be deleted, all at once, and every fixture module still
+    /// compiles in each build.
+    @Test func deletingEveryUnusedImportLeavesTheFixturesCompiling() throws {
+        let unused = Dictionary(grouping: fixture.scan.findings.filter { $0.kind == .unusedImport }, by: \.path)
+        #expect(!unused.isEmpty)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiffery-imports-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch {
+                Issue.record(error, "could not remove the recompiled fixtures' directory")
+            }
+        }
+        let root = directory.appendingPathComponent("sources")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: FixtureScan.fixtures, to: root)
+        for (path, findings) in unused {
+            let file = root.appendingPathComponent(path)
+            var source = try String(contentsOf: file, encoding: .utf8)
+            let starts = Set(
+                findings.compactMap { finding -> Position? in
+                    guard case .position(let line, let column) = finding.place else {
+                        return nil
+                    }
+                    return Position(line: line, column: column)
+                })
+            let deleted = FileFacts(parsing: source).imports.filter { starts.contains($0.range.lowerBound) }
+            #expect(deleted.count == findings.count, "\(path): an unused import is not where the scan reports it")
+            for imported in deleted.reversed() {
+                let range = imported.range
+                source.removeSubrange(source.index(at: range.lowerBound)..<source.index(at: range.upperBound))
+            }
+            try source.write(to: file, atomically: true, encoding: .utf8)
+        }
+        try FixtureScan.compile(sourcesAt: root, in: directory, indexing: false)
     }
 
     @Test func aRootNoCompiledFileIsUnderIsAnError() async throws {
@@ -127,6 +168,7 @@ private func markedFindings(path: String, contents: Data, build: FixtureScan.Bui
             case "malformed-directive": kind = .malformedDirective
             case "unreadable-resource": kind = .unreadableResource
             case "unresolved-class-name": kind = .unresolvedClassName
+            case "unused-import": kind = .unusedImport
             default:
                 Issue.record("a marker with an unknown section at \(location)")
                 continue
@@ -135,6 +177,10 @@ private func markedFindings(path: String, contents: Data, build: FixtureScan.Bui
             let subject: String
             let column: String.Index
             switch kind {
+            case .unusedImport:
+                subject = String(
+                    try #require(words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)"))
+                column = try #require(line.firstIndex { !$0.isWhitespace }, "no import at \(location)")
             case .unused, .usedOnlyByTestsOrDebugCode, .undecided:
                 let named = try #require(
                     words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)")
@@ -187,5 +233,17 @@ private func parameterName(_ name: Substring, in line: Substring) -> String.Inde
 extension Character {
     fileprivate var isIdentifierCharacter: Bool {
         isLetter || isNumber || self == "_"
+    }
+}
+
+extension String {
+    /// Where a position the index store would give, a line and a UTF-8 column, is in the string.
+    fileprivate func index(at position: Position) -> Index {
+        // A checkout with Windows line endings ends a line with `\r\n`, which is one `Character`.
+        var lineStart = utf8.startIndex
+        for _ in 1..<position.line {
+            lineStart = utf8.index(after: utf8[lineStart...].firstIndex(of: UInt8(ascii: "\n"))!)
+        }
+        return utf8.index(lineStart, offsetBy: position.column - 1)
     }
 }

@@ -45,6 +45,7 @@ struct IndexPositionTests {
         }
         actor Act { func run() {} }
         infix operator +++
+        precedencegroup Tight { higherThan: AdditionPrecedence }
         @freestanding(expression) macro stringify<V>(_ value: V) -> (V, String) = #externalMacro(module: "M", type: "S")
         let global = 1, (𝒳a, 𝒳b) = (2, 3)
         func free(x: Int) -> Int { x }
@@ -61,11 +62,43 @@ struct IndexPositionTests {
             }.map { Position(line: $0.line, column: $0.column) })
 
         let facts = FileFacts(parsing: Self.source)
-        let declared = facts.declarations.filter { !$0.isLocal && $0.kind != .operator }.map(\.namePosition)
+        let declared = facts.declarations.filter { !$0.isLocal && ![.operator, .precedenceGroup].contains($0.kind) }
+            .map(\.namePosition)
         let parameters = facts.declarations.flatMap(\.parameters).map(\.position)
         #expect(Set(declared + parameters) == defined)
         #expect(declared.count + parameters.count == defined.count)
         // `Café` is the 24th character, the 25th UTF-16 unit and the 26th byte of its line.
         #expect(defined.contains(Position(line: 1, column: 26)))
+    }
+
+    @Test func memberNamesAreWhereTheIndexReferencesMembersAndATupleElementIsWhereItReferencesNothing() throws {
+        let source = #"""
+            @propertyWrapper public struct Wrapper {
+                public var wrappedValue: Int
+                public var projectedValue: Int { wrappedValue }
+                public init(wrappedValue: Int) { self.wrappedValue = wrappedValue }
+            }
+            public struct Shelf {
+                @Wrapper public var count = 1
+                public var `default`: Int { count }
+                public static let shared = Shelf()
+            }
+            public func uses(_ shelf: Shelf, pair: (label: Int, Int)) -> [Int] {
+                let shared: Shelf = .shared
+                return [
+                    shelf.count, shelf.$count, shelf.`default`, shared[keyPath: \.$count], shelf[keyPath: \Shelf.count],
+                    pair.label, pair.1, Shelf.self.shared.count, "".count,
+                ]
+            }
+
+            """#
+        let record = try indexRecord(compiling: source)
+        let referenced = Set(
+            record.occurrences.filter { $0.roles.contains(.reference) }.map {
+                Position(line: $0.line, column: $0.column)
+            })
+        let members = FileFacts(parsing: source).memberNames
+        #expect(members.count == 11)
+        #expect(members.filter { !referenced.contains($0) } == [Position(line: 15, column: 14)])
     }
 }

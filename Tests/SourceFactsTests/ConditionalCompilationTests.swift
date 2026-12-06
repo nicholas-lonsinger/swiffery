@@ -35,11 +35,20 @@ struct ConditionalCompilationTests {
         }
         #expect(
             facts.clauses == [
-                Clause(range: range(1, 1, 2, 12), parent: nil, block: 0, condition: debug, names: []),
-                Clause(range: range(3, 1, 11, 2), parent: nil, block: 0, condition: platform, names: ["AppKit"]),
-                Clause(range: range(6, 5, 7, 16), parent: 1, block: 2, condition: swift6, names: []),
-                Clause(range: range(8, 5, 9, 16), parent: 1, block: 2, condition: nil, names: []),
-                Clause(range: range(12, 1, 13, 12), parent: nil, block: 0, condition: nil, names: []),
+                Clause(
+                    range: range(1, 1, 2, 12), parent: nil, block: 0, condition: debug, names: [],
+                    holdsOnlyImports: false),
+                Clause(
+                    range: range(3, 1, 11, 2), parent: nil, block: 0, condition: platform, names: ["AppKit"],
+                    holdsOnlyImports: false),
+                Clause(
+                    range: range(6, 5, 7, 16), parent: 1, block: 2, condition: swift6, names: [],
+                    holdsOnlyImports: false),
+                Clause(
+                    range: range(8, 5, 9, 16), parent: 1, block: 2, condition: nil, names: [], holdsOnlyImports: false),
+                Clause(
+                    range: range(12, 1, 13, 12), parent: nil, block: 0, condition: nil, names: [],
+                    holdsOnlyImports: false),
             ])
         func innermost(_ line: Int, _ column: Int) -> Int? {
             facts.innermostClause(containing: Position(line: line, column: column))
@@ -167,6 +176,61 @@ struct ConditionalCompilationTests {
                     "Other", "Kind",
                 ],
                 ["nested"],
+            ])
+    }
+
+    @Test func aClauseHoldsOnlyImportsWhenNothingButImportsAndBlocksOfThemIsWrittenInIt() {
+        let facts = FileFacts(
+            parsing: """
+                #if canImport(Darwin)
+                import Darwin
+                #elseif canImport(Glibc)
+                @preconcurrency import Glibc
+                #if os(Linux)
+                import Dispatch
+                #endif
+                #else
+                // nothing
+                #endif
+                #if os(Linux)
+                import Kit
+                #if DEBUG
+                import Kit
+                #else
+                run()
+                #endif
+                #endif
+                #if os(Linux)
+                import Kit
+                func linux() {}
+                #endif
+                struct S {
+                    #if os(Linux)
+                    #else
+                    func f() {}
+                    #endif
+                    @available(*, deprecated)
+                    #if DEBUG
+                    @objc
+                    #endif
+                    func g() {
+                        switch 1 {
+                        #if os(Linux)
+                        case 1: break
+                        #endif
+                        default: break
+                        }
+                        _ = [1]
+                        #if DEBUG
+                        .count
+                        #endif
+                    }
+                }
+                """)
+        #expect(
+            facts.clauses.map { "\($0.range.lowerBound.line) \($0.holdsOnlyImports)" } == [
+                "1 true", "3 true", "5 true", "8 true", "11 false", "13 true", "15 false", "19 false", "24 true",
+                "25 false", "29 false", "34 false", "40 false",
             ])
     }
 

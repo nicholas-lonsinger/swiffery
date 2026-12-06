@@ -8,11 +8,11 @@ import SourceFacts
 /// definition without one means the store and the file disagree, and fails the join.
 ///
 /// A declaration with no definition where it is written is not compiled as a declaration in this build: it is in a
-/// clause this build did not compile, is local to a body, is an operator or an empty extension, or a macro's expansion
-/// replaced it. It holds no symbol, so neither an ignore directive on it nor a reference written in it that the store
-/// attributes to no declaration, as an empty extension's reference to its type, keeps anything alive. The store
-/// attributes the references written in a local declaration to the declaration around it, and records none in the
-/// other kinds.
+/// clause this build did not compile, is local to a body, is an operator, a precedence group or an empty extension, or
+/// a macro's expansion replaced it. It holds no symbol, so neither an ignore directive on it nor a reference written in
+/// it that the store attributes to no declaration, as an empty extension's reference to its type, keeps anything
+/// alive. The store attributes the references written in a local declaration to the declaration around it, and records
+/// none in the other kinds.
 struct Codebase {
     /// The flag a debug build sets and a release build does not.
     static let debugFlag = "DEBUG"
