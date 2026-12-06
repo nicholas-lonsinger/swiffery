@@ -36,17 +36,19 @@ extension Swiffery {
         @Option(
             name: .customLong("exclude"),
             help: """
-                A glob of root-relative paths to leave out of the report; their code still uses what it references. \
-                * matches within a path component, ** across components, ? one character. Repeatable.
+                A glob of paths to leave out of the report, relative to the root or absolute under it; their code \
+                still uses what it references. * matches within a path component, ** across components, ? one \
+                character, and a directory covers the files under it. Repeatable.
                 """)
         var excludedPaths: [String] = []
 
         func run() throws {
             let library = try indexStoreLibrary.map(IndexStoreLibrary.init(path:)) ?? IndexStoreLibrary()
             let tree = try SourceTree(root: root)
+            let excluded = try excludedPaths.map { try Glob($0, in: tree) }
             let contents = try library.readStore(at: indexStore, includingSystemRecords: false)
             let scan = try Scan(store: contents, tree: tree, testModules: Set(testModules))
-            print(scan.report(excluding: excludedPaths.map(Glob.init)), terminator: "")
+            print(scan.report(excluding: excluded), terminator: "")
         }
     }
 }

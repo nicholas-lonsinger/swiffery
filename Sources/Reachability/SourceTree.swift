@@ -8,7 +8,9 @@ import Foundation
 /// `.build`, and Xcode keeps package checkouts under `SourcePackages` and generated sources under
 /// `Intermediates.noindex` in its derived data.
 public struct SourceTree: Sendable {
-    private let root: [String]
+    /// The root, as given.
+    let root: String
+    private let rootComponents: [String]
 
     /// - Throws: `ScanError` when `root` is not a directory.
     public init(root: String) throws {
@@ -16,20 +18,27 @@ public struct SourceTree: Sendable {
         guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw ScanError("the root \(root) is not a directory")
         }
-        self.root = Self.components(of: root)
+        self.root = root
+        rootComponents = Self.components(of: root)
     }
 
     /// The path of a first-party file relative to the root, its components joined by `/`; `nil` for any other file.
     func firstPartyPath(of path: String) -> String? {
-        let components = Self.components(of: path)
-        guard components.count > root.count, components.starts(with: root) else {
-            return nil
-        }
-        let relative = components[root.count...]
-        guard !relative.dropLast().contains(where: Self.holdsBuildOutput) else {
+        guard let relative = relativeComponents(of: path), !relative.isEmpty,
+            !relative.dropLast().contains(where: Self.holdsBuildOutput)
+        else {
             return nil
         }
         return relative.joined(separator: "/")
+    }
+
+    /// The components of an absolute path under the root, relative to it; `nil` for a path outside the root.
+    func relativeComponents(of path: String) -> [String]? {
+        let components = Self.components(of: path)
+        guard components.starts(with: rootComponents) else {
+            return nil
+        }
+        return Array(components[rootComponents.count...])
     }
 
     private static func holdsBuildOutput(_ directory: String) -> Bool {

@@ -1,3 +1,5 @@
+import Foundation
+
 /// A pattern over root-relative paths, whose components are joined by `/`.
 ///
 /// `*` matches any characters within one component, `**` any characters across components, and `?` one character
@@ -6,8 +8,40 @@
 public struct Glob: Sendable {
     private let pattern: [Character]
 
-    public init(_ pattern: String) {
-        self.pattern = Array(pattern)
+    /// A pattern relative to the root of `tree`, or an absolute path under it; `.` components and a trailing separator
+    /// change nothing.
+    ///
+    /// - Throws: `ScanError` when an absolute pattern is not under the root.
+    public init(_ pattern: String, in tree: SourceTree) throws {
+        var components: [String]
+        if NSString(string: pattern).isAbsolutePath {
+            // Only the part before the first wildcard is a path the file system can resolve.
+            let wildcard = pattern.firstIndex { $0 == "*" || $0 == "?" } ?? pattern.endIndex
+            let separator = pattern[..<wildcard].lastIndex(where: Self.isSeparator) ?? pattern.startIndex
+            // The separator stays in the path when it is the file system's root.
+            let literalEnd = separator == pattern.startIndex ? pattern.index(after: separator) : separator
+            let literal = wildcard == pattern.endIndex ? pattern[...] : pattern[..<literalEnd]
+            guard let relative = tree.relativeComponents(of: String(literal)) else {
+                throw ScanError("the pattern \(pattern) is not under the root \(tree.root)")
+            }
+            components = relative + Self.components(of: pattern[literal.endIndex...])
+        } else {
+            components = Self.components(of: pattern[...])
+        }
+        components.removeAll { $0 == "." }
+        self.pattern = Array(components.isEmpty ? "**" : components.joined(separator: "/"))
+    }
+
+    private static func components(of pattern: Substring) -> [String] {
+        pattern.split(whereSeparator: isSeparator).map(String.init)
+    }
+
+    private static func isSeparator(_ character: Character) -> Bool {
+        #if os(Windows)
+        character == "/" || character == "\\"
+        #else
+        character == "/"
+        #endif
     }
 
     public func matches(_ path: String) -> Bool {

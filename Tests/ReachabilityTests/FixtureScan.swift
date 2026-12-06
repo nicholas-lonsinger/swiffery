@@ -11,7 +11,7 @@ import Testing
 struct FixtureScan: Sendable {
     @TaskLocal static var current: FixtureScan?
 
-    /// A fixture module: the directory of `Fixtures` that holds its sources, and how it compiles.
+    /// A fixture module: the directories of `Fixtures` that hold its sources, and how it compiles.
     struct Module: Sendable {
         enum Role {
             case library
@@ -20,21 +20,30 @@ struct FixtureScan: Sendable {
         }
 
         let name: String
-        let directory: String
+        let directories: [String]
         let role: Role
+
+        init(name: String, directory: String, role: Role, alsoCompiling otherDirectories: [String] = []) {
+            self.name = name
+            directories = [directory] + otherDirectories
+            self.role = role
+        }
     }
 
     /// In the order they compile.
     static let modules: [Module] = {
         var modules = [
             Module(name: "Dependency", directory: "SourcePackages/checkouts/Dependency", role: .library),
-            Module(name: "Library", directory: "Library", role: .library),
+            Module(name: "Library", directory: "Library", role: .library, alsoCompiling: ["DerivedSources.noindex"]),
             Module(name: "TwinA", directory: "Twin", role: .library),
             Module(name: "TwinB", directory: "Twin", role: .library),
             Module(name: "TestSupport", directory: "TestSupport", role: .library),
             Module(name: "Tool", directory: "Tool", role: .executable),
             Module(name: "TestHost", directory: "TestHost", role: .executable),
             Module(name: "LibraryTests", directory: "LibraryTests", role: .tests),
+            Module(name: "ProgramCore", directory: "ProgramCore", role: .library),
+            Module(name: "Program", directory: "Program", role: .executable),
+            Module(name: "ProgramTests", directory: "ProgramTests", role: .tests),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
@@ -46,7 +55,9 @@ struct FixtureScan: Sendable {
     static let namedTestModules: Set<String> = ["TestHost"]
 
     /// The fixture sources this platform compiles, relative to `Fixtures`.
-    static let sourcePaths: [String] = Set(modules.flatMap { sources(in: fixtures, $0.directory) }).sorted()
+    static let sourcePaths: [String] = Set(
+        modules.flatMap { $0.directories.flatMap { sources(in: fixtures, $0) } }
+    ).sorted()
 
     /// A Library source the build writes, compiles and deletes.
     static let deletedSource = "Library/Deleted.swift"
@@ -75,13 +86,15 @@ struct FixtureScan: Sendable {
             try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
             var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath]
             arguments += ["-index-store-path", store, "-c"]
-            arguments += sources(in: root, module.directory).map { root.appendingPathComponent($0).fileSystemPath }
+            arguments += module.directories.flatMap { sources(in: root, $0) }
+                .map { root.appendingPathComponent($0).fileSystemPath }
+            let interface = modulesDirectory.appendingPathComponent("\(module.name).swiftmodule")
             switch module.role {
             case .library:
-                let interface = modulesDirectory.appendingPathComponent("\(module.name).swiftmodule")
                 arguments += ["-parse-as-library", "-emit-module", "-emit-module-path", interface.fileSystemPath]
             case .executable:
-                break
+                // A test module imports the executable it tests with `@testable import`.
+                arguments += ["-emit-module", "-emit-module-path", interface.fileSystemPath, "-enable-testing"]
             case .tests:
                 arguments += ["-parse-as-library"] + testingArguments
             }

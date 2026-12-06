@@ -16,9 +16,29 @@ struct PathTests {
         ("Sources/App", "Sources/App/Model.swift", true),
         ("Sources/App", "Sources/AppKit/Model.swift", false),
         ("*.pb.swift", "Sources/wire.pb.swift", false),
+        ("./Sources/App/**", "Sources/App/Model.swift", true),
+        ("Sources/App/", "Sources/App/Model.swift", true),
+        ("Sources/App/", "Sources/AppKit/Model.swift", false),
     ])
-    func aGlobMatchesRootRelativePaths(pattern: String, path: String, matches: Bool) {
-        #expect(Glob(pattern).matches(path) == matches)
+    func aGlobMatchesRootRelativePaths(pattern: String, path: String, matches: Bool) throws {
+        let tree = try SourceTree(root: FileManager.default.temporaryDirectory.fileSystemPath)
+        #expect(try Glob(pattern, in: tree).matches(path) == matches)
+    }
+
+    @Test(arguments: [
+        ("Sources/App/**", "Sources/App/Model.swift", true),
+        ("Sources/App", "Sources/App/Model.swift", true),
+        ("Sources/*.swift", "Sources/App.swift", true),
+        ("Sources/*.swift", "Sources/App/Model.swift", false),
+    ])
+    func anAbsoluteGlobUnderTheRootMatchesRootRelativePaths(pattern: String, path: String, matches: Bool) throws {
+        let root = FileManager.default.temporaryDirectory
+        let tree = try SourceTree(root: root.fileSystemPath)
+        let absolute = root.fileSystemPath + "/" + pattern
+        #expect(try Glob(absolute, in: tree).matches(path) == matches)
+        #expect(throws: ScanError.self) {
+            try Glob(root.deletingLastPathComponent().fileSystemPath + "/Elsewhere/" + pattern, in: tree)
+        }
     }
 
     @Test(arguments: [

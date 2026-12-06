@@ -10,13 +10,14 @@ public struct Scan: Sendable {
     /// Scans the first-party code `tree` holds, as `contents` records it.
     ///
     /// - Parameter testModules: Modules to treat as tests besides those the store shows to be.
-    /// - Throws: `ScanError` when a name in `testModules` is no first-party module of the store.
+    /// - Throws: `ScanError` when no file the store compiles is under the root, or a name in `testModules` is no module
+    ///   of the store.
     public init(store contents: IndexStoreContents, tree: SourceTree, testModules: Set<String> = []) throws {
-        let model = StoreModel(store: contents, tree: tree)
+        let model = try StoreModel(store: contents, tree: tree)
         let unknown = testModules.subtracting(model.modules)
         guard unknown.isEmpty else {
             throw ScanError(
-                "the index store has no first-party module named \(unknown.sorted().joined(separator: ", "))")
+                "the index store has no module named \(unknown.sorted().joined(separator: ", "))")
         }
 
         var graph = RetentionGraph(symbolCount: model.symbols.count)
@@ -26,12 +27,18 @@ public struct Scan: Sendable {
         Rules.superclassInitializers(model, into: &graph)
         Rules.deinitializersAndAccessors(model, into: &graph)
         Rules.objcMembers(model, into: &graph)
+        Rules.caseIterableCases(model, into: &graph)
+        Rules.rawValueCases(model, into: &graph)
+        Rules.synthesizedCoding(model, into: &graph)
 
+        // What runs when a program starts; the modules these roots are in run as programs.
+        let entryPoints = Rules.topLevelCode(model)
         let tests = Rules.testDeclarations(model)
         let testModules = model.testModules(
             definingTests: Set(tests.flatMap { model.records[$0.record].modules }),
-            named: Set(model.modules.indices.filter { testModules.contains(model.modules[$0]) }))
-        let roots = Rules.topLevelCode(model) + Rules.unattributedReferences(model) + tests
+            named: Set(model.modules.indices.filter { testModules.contains(model.modules[$0]) }),
+            programs: Set(entryPoints.flatMap { model.records[$0.record].modules }))
+        let roots = entryPoints + Rules.unattributedReferences(model) + tests
         let isTestRoot = { (root: Rules.Root) in model.records[root.record].modules.allSatisfy(testModules.contains) }
 
         var traversal = Traversal(graph: graph)
@@ -90,8 +97,7 @@ private struct Findings {
         var declared: [Position: [SymbolID]] = [:]
         var listed: [Position: [SymbolID]] = [:]
         for (id, symbol) in model.symbols.enumerated() {
-            let isListed =
-                symbol.info.reportedKind != nil && !symbol.isAccessor && !symbol.info.properties.contains(.local)
+            let isListed = symbol.info.reportedKind != nil && !symbol.isAccessor
             for definition in symbol.definitions {
                 declared[position(definition.location), default: []].append(id)
                 if isListed, !definition.isImplicit {

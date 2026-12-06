@@ -38,13 +38,29 @@ struct ScanTests {
         #expect(reset.description == "Library/References.swift:12:17: instance method 'reset()'")
     }
 
-    @Test func excludingPathsRemovesTheirFindingsOnly() {
-        let excluded = fixture.scan.report(excluding: [Glob("Library"), Glob("**/Fakes.swift")])
+    @Test func excludingPathsRemovesTheirFindingsOnly() throws {
+        let tree = try SourceTree(root: fixture.root)
+        let excluded = fixture.scan.report(excluding: [try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree)])
         let kept = (fixture.scan.unused + fixture.scan.reachedOnlyByTests).filter {
             !$0.path.hasPrefix("Library/") && $0.path != "TestSupport/Fakes.swift"
         }
         #expect(excluded.split(separator: "\n").count == kept.count + 2)
         #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
+    }
+
+    @Test func aRootNoCompiledFileIsUnderIsAnError() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiffery-empty-root-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let error = try #require(throws: ScanError.self) {
+            try Scan(store: fixture.contents, tree: SourceTree(root: root.fileSystemPath))
+        }
+        #expect(error.description.contains(root.fileSystemPath))
+        let compiled = Set(fixture.contents.units.compactMap(\.mainFile))
+        #expect(compiled.contains { error.description.contains($0) })
     }
 
     @Test func aTestModuleTheStoreDoesNotHoldIsAnError() {

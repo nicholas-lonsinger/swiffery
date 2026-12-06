@@ -13,3 +13,15 @@ open class Part {
 public final class Bolt: Part {
     public init(size: Int) {}
 }
+
+open class Top {
+    public init() {} // expect: unused initializer 'init()'
+
+    public init(x: Int) {}
+}
+
+public final class Leaf: Top {
+    public init(k: Int) {
+        super.init(x: k)
+    }
+}
