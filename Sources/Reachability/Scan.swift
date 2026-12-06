@@ -3,9 +3,10 @@ import SourceFacts
 
 extension Verdicts {
     /// What one index store and the first-party files it compiled show of each declaration the report can list, each
-    /// parameter whose function's body is judged, each import and each `// swiffery:ignore` directive, with the
-    /// `// swiffery:` directives that are malformed or written where nothing takes them, the first-party resource
-    /// files, and class names in them, the scan cannot read, and the digest of each file it read.
+    /// parameter whose function's body is judged, each import, each `public` and `open` with the rules that keep them,
+    /// and each `// swiffery:ignore` directive, with the `// swiffery:` directives that are malformed or written where
+    /// nothing takes them, the first-party resource files, and class names in them, the scan cannot read, and the
+    /// digest of each file it read.
     ///
     /// - Parameter testModules: Modules to treat as tests besides those the store shows to be.
     /// - Throws: `ScanError` when no file the store compiles is under the root, a name in `testModules` is no module
@@ -36,7 +37,8 @@ extension Verdicts {
         Rules.synthesizedCoding(codebase, into: &graph)
         Rules.discoveredProperties(codebase, into: &graph)
 
-        let entryPoints = Rules.entryPointTypes(codebase) + Rules.classesNamed(by: resources, codebase)
+        let entryPointTypes = Rules.entryPointTypes(codebase)
+        let entryPoints = entryPointTypes + Rules.classesNamed(by: resources, codebase)
         let tests = Rules.testDeclarations(model)
         let testModules = model.testModules(
             definingTests: Set(tests.flatMap { model.records[$0.location.record].modules }),
@@ -49,11 +51,18 @@ extension Verdicts {
         let traversals = Traversals(graph: graph, codebase: codebase, testModules: testModules)
         let listing = Listing(codebase: codebase, testModules: testModules)
         let parameters = UnusedParameters(codebase, namedInUncompiledCode: traversals.namedAnywhere)
+        let publicAccess = PublicAccess(
+            codebase, namedInUncompiledCode: traversals.namedAnywhere, entryPoints: entryPointTypes, imports: imports)
         let liveness = traversals.liveness(from: roots + ignoredRoots.joined())
         var withoutIgnores = traversals.liveness(from: roots)
         let sectionsWithoutIgnores = listing.sections(withoutIgnores)
         let parametersWithoutDirectives = parameters.reported(
             reached: withoutIgnores.anywhere, ignores: [], honouringNames: false)
+        let declarations = listing.verdicts(liveness)
+        let publicKeywords = publicAccess.verdicts(
+            listed: Set(declarations.keys),
+            ignores: Dictionary(
+                uniqueKeysWithValues: ignores.map { (listing.site(of: $0.directive, in: $0.file), $0) }))
         var ignoreVerdicts = listing.importIgnoreVerdicts(imports.verdicts)
         for (ignore, roots) in zip(ignores, ignoredRoots) where ignore.coversCompiledCode {
             let marks = traversals.keepAlive(from: roots, in: &withoutIgnores)
@@ -74,9 +83,10 @@ extension Verdicts {
         self.init(
             digests: digests,
             compiledClauses: codebase.compiledClausePlaces,
-            declarations: listing.verdicts(liveness),
+            declarations: declarations,
             parameters: parameters.verdicts(reached: liveness.anywhere, ignores: ignores),
             imports: listing.importVerdicts(imports.verdicts, ignores: ignores),
+            publicKeywords: publicKeywords.simplified(),
             ignores: ignoreVerdicts,
             notes: Set(listing.malformedAndUnattachedDirectives() + resources.flatMap(\.notes)))
     }
@@ -260,7 +270,7 @@ private struct Listing {
         return .listed(
             use, mayUse: Set(mayUse.map(codebase.place(of:))),
             mayUseInTestsOrDebugCode: Set(mayUseInTestsOrDebugCode.map(codebase.place(of:))),
-            subject: listed[place]!.map(subject(of:)).min()!, within: within(place))
+            subject: listed[place]!.map(codebase.subject(of:)).min()!, within: within(place))
     }
 
     /// The listed places of the types the declarations at a listed place are members of, directly or not.
@@ -295,13 +305,6 @@ private struct Listing {
         codebase.model.symbols[symbol].definitions.allSatisfy {
             codebase.model.records[$0.location.record].modules.allSatisfy(testModules.contains)
         }
-    }
-
-    /// A declaration's kind, as the source writes it where the store's kind covers several, and its name.
-    private func subject(of symbol: SymbolID) -> String {
-        let info = codebase.model.symbols[symbol].info
-        let kind = codebase.declarations[symbol].contains { $0.kind == .actor } ? "actor" : info.reportedKind!
-        return "\(kind) '\(info.name)'"
     }
 
     /// Each malformed and unattached directive.
@@ -405,8 +408,21 @@ private struct Listing {
             place: pathPosition(FilePosition(file: file, position: directive.position)), subject: directive.text)
     }
 
-    private func pathPosition(_ place: FilePosition) -> PathPosition {
+    func pathPosition(_ place: FilePosition) -> PathPosition {
         PathPosition(path: codebase.model.files[place.file].path, place.position)
+    }
+}
+
+extension Codebase {
+    /// What a finding calls a declaration: its kind, as the source writes it where the store's kind covers several,
+    /// and its name; an extension by the type it extends as written.
+    func subject(of symbol: SymbolID) -> String {
+        let info = model.symbols[symbol].info
+        if info.kind == .extension, let declaration = declarations[symbol].first {
+            return "extension '\(declaration.name)'"
+        }
+        let kind = declarations[symbol].contains { $0.kind == .actor } ? "actor" : info.reportedKind!
+        return "\(kind) '\(info.name)'"
     }
 }
 

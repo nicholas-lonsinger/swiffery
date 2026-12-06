@@ -1,1 +1,1 @@
-public let mixedVersion = 1
+public let mixedVersion: Int = mixedHelper()

@@ -1,0 +1,40 @@
+import Access
+
+print(Shown(), Mode(rawValue: 1) as Any)
+exercise()
+Context.$current.withValue(1) {}
+spend(make() + make())
+try? risky()
+_ = pick(makePick())
+let alias: Alias = makeAlias()
+if case .carry = makeMessage() {}
+_ = anyService().serve()
+let refined: [any Refined] = []
+_ = Derived()
+_ = Settings().level
+_ = Registry.shared
+print(preferences, theme, summary)
+Box<Packed>().pack()
+_ = Conformer()
+_ = makeShape()
+let greeters: [any Greeter] = [English(), Announcer()]
+let animal: Animal = Dog()
+print(greeters.map { $0.greet() + $0.farewell() }, Named(), animal.sound())
+_ = Bike(wheels: 2)
+let nodes: [Node] = []
+Panel().show()
+Panel().dock()
+Panel().stack()
+_ = Lookup()
+_ = Joined.self
+_ = Caller()(1, 2)
+PackageBox().open()
+await staged()
+_ = await Pooled()
+#if os(FreeBSD)
+onlyFreeBSD()
+#endif
+
+public func clientHelper() {} // expect: redundant-public public function 'clientHelper()'
+
+clientHelper()

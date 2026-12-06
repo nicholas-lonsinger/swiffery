@@ -4,6 +4,7 @@ import Testing
 @testable import IndexStoreReader
 @testable import Reachability
 import ResourceReferences
+import SourceFacts
 
 /// The modules in `Fixtures`, compiled by `swiftc` into an index store for each build, and the scan of each store.
 ///
@@ -67,6 +68,8 @@ struct FixtureScan: Sendable {
             case moduleAlias(String)
             /// Declaring `overlay` the module a file that imports it and `bystander` loads too.
             case crossImportOverlay(bystander: String, overlay: String)
+            /// In the package of this name, whose modules see each other's `package` declarations.
+            case package(String)
         }
 
         let name: String
@@ -109,6 +112,7 @@ struct FixtureScan: Sendable {
                 case .libraryEvolution: ["-enable-library-evolution"]
                 case .moduleAlias(let alias): ["-module-alias", alias]
                 case .crossImportOverlay: []
+                case .package(let name): ["-package-name", name]
                 }
             }
         }
@@ -174,12 +178,27 @@ struct FixtureScan: Sendable {
                 name: "AliasReader", directory: "AliasReader", role: .library,
                 settings: [.moduleAlias("Reader=Partner")]),
             Module(name: "Portable", directory: "Portable", role: .library, builds: [.left, .right]),
+            Module(
+                name: "Exported", directory: "Exported", role: .library, alsoCompiling: ["ExportedLeft"],
+                builds: [.left]),
+            Module(
+                name: "Exported", directory: "Exported", role: .library, alsoCompiling: ["ExportedRight"],
+                builds: [.right]),
+            Module(name: "ExportedClient", directory: "ExportedClient", role: .executable, builds: [.left, .right]),
             Module(name: "LeftLibrary", directory: "LeftLibrary", role: .library, builds: [.left]),
             Module(name: "PortableTool", directory: "PortableTool", role: .executable, builds: [.left, .right]),
             Module(name: "LeftTool", directory: "LeftTool", role: .executable, builds: [.left]),
             Module(name: "TestingAid", directory: "TestingAid", role: .library, builds: [.left, .right]),
             Module(name: "RightTool", directory: "RightTool", role: .executable, builds: [.right]),
             Module(name: "PortableTests", directory: "PortableTests", role: .tests, builds: [.left]),
+            Module(name: "Access", directory: "Access", role: .library, settings: [.testable, .package("access")]),
+            Module(name: "AccessSupport", directory: "AccessSupport", role: .library),
+            Module(name: "AccessClient", directory: "AccessClient", role: .executable, settings: [.package("access")]),
+            Module(name: "AccessTests", directory: "AccessTests", role: .tests),
+            Module(
+                name: "AccessTwice", directory: "AccessTwice", role: .executable, flags: ["TESTING"],
+                configuration: "Testing"),
+            Module(name: "AccessTwice", directory: "AccessTwice", role: .executable, configuration: "Plain"),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
@@ -197,6 +216,9 @@ struct FixtureScan: Sendable {
         modules.append(Module(name: "PairOverlay", directory: "PairOverlay", role: .library))
         modules.append(Module(name: "OverlayReader", directory: "OverlayReader", role: .library))
         modules.append(Module(name: "OverlayDirectReader", directory: "OverlayDirectReader", role: .library))
+        modules.append(Module(name: "Watching", directory: "Watching", role: .library))
+        modules.append(Module(name: "WatchedModels", directory: "WatchedModels", role: .library))
+        modules.append(Module(name: "WatchedClient", directory: "WatchedClient", role: .executable))
         #endif
         #if canImport(Distributed)
         modules.append(Module(name: "CatalogActors", directory: "CatalogActors", role: .library))
@@ -246,6 +268,24 @@ struct FixtureScan: Sendable {
     /// What each build's store holds.
     let contents: [Build: IndexStoreContents]
     let scans: [Build: Verdicts]
+    /// The warnings `swiftc` gave each build the scans read.
+    let warnings: [Build: [Warning]]
+
+    /// A warning `swiftc` gives, where it is relative to the directory the compilation wrote to, and what it says.
+    struct Warning: Hashable, Comparable, CustomStringConvertible {
+        let path: String
+        /// `nil` for a warning about no place in a file.
+        let position: Position?
+        let message: String
+
+        var description: String {
+            "\(path):\(position.map { "\($0.line):\($0.column)" } ?? "-"): \(message)"
+        }
+
+        static func < (lhs: Warning, rhs: Warning) -> Bool {
+            lhs.description < rhs.description
+        }
+    }
 
     /// The scan of the debug build's store.
     var scan: Verdicts {
@@ -265,7 +305,7 @@ struct FixtureScan: Sendable {
         try FileManager.default.copyItem(at: fixtures, to: root)
         let deleted = root.appendingPathComponent(deletedSource)
         try "public typealias Deleted = NamedOnlyByADeletedFile\n".write(to: deleted, atomically: true, encoding: .utf8)
-        try compile(sourcesAt: root, in: directory, indexing: true)
+        let warnings = try compile(sourcesAt: root, in: directory, indexing: true)
         try FileManager.default.removeItem(at: deleted)
 
         let tree = try SourceTree(root: root.fileSystemPath)
@@ -279,15 +319,20 @@ struct FixtureScan: Sendable {
             }
             scans[build] = try await Verdicts(scanning: contents[build]!, tree: tree, testModules: testModules)
         }
-        return FixtureScan(root: root.fileSystemPath, contents: contents, scans: scans)
+        return FixtureScan(root: root.fileSystemPath, contents: contents, scans: scans, warnings: warnings)
     }
 
-    /// Compiles each build's modules from a copy of the fixtures at `root`, into a directory of `directory` named for
-    /// the build, with an index store there if `indexing`.
-    static func compile(sourcesAt root: URL, in directory: URL, indexing: Bool) throws {
+    /// Compiles the modules of each of `builds` from a copy of the fixtures at `root`, into a directory of `directory`
+    /// named for the build, with an index store there if `indexing`, and returns the warnings `swiftc` gives each
+    /// build, sorted.
+    static func compile(
+        sourcesAt root: URL, in directory: URL, indexing: Bool, builds: [Build] = Build.allCases
+    ) throws -> [Build: [Warning]] {
+        var warnings: [Build: [Warning]] = [:]
         let compiler = try Toolchain.swiftcOnPath()
         let testingArguments = try Self.testingArguments(swiftc: compiler)
-        for build in Build.allCases {
+        for build in builds {
+            warnings[build] = []
             let output = directory.appendingPathComponent(build.rawValue)
             let modulesDirectory = output.appendingPathComponent("modules")
             try FileManager.default.createDirectory(at: modulesDirectory, withIntermediateDirectories: true)
@@ -319,6 +364,9 @@ struct FixtureScan: Sendable {
                 }
                 let result = try Toolchain.run(compiler, arguments, in: objects.fileSystemPath)
                 try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
+                warnings[build]! += result.errorOutput.split(whereSeparator: \.isNewline).compactMap { line in
+                    warning(line, writtenIn: directory)
+                }
                 for case .crossImportOverlay(let bystander, let overlay) in module.settings {
                     let declarations = modulesDirectory.appendingPathComponent("\(module.name).swiftcrossimport")
                     try FileManager.default.createDirectory(at: declarations, withIntermediateDirectories: true)
@@ -328,6 +376,28 @@ struct FixtureScan: Sendable {
                 }
             }
         }
+        return warnings.mapValues { $0.sorted() }
+    }
+
+    /// A `path:line:column: warning: message` line of `swiftc`'s, its path relative to `directory`.
+    private static func warning(_ line: Substring, writtenIn directory: URL) -> Warning? {
+        guard let marker = line.range(of: ": warning: ") else {
+            return nil
+        }
+        var location = line[..<marker.lowerBound].split(separator: ":", omittingEmptySubsequences: false)
+        var position: Position?
+        if location.count > 2, let line = Int(location[location.count - 2]), let column = Int(location.last!) {
+            position = Position(line: line, column: column)
+            location.removeLast(2)
+        }
+        // The directory's name is unique, and the path `swiftc` writes before it can be spelled another way.
+        var path = location.joined(separator: ":")
+        if let inside = path.range(of: directory.lastPathComponent) {
+            path = String(path[inside.upperBound...].dropFirst())
+        }
+        return Warning(
+            path: path.replacingOccurrences(of: "\\", with: "/"), position: position,
+            message: String(line[marker.upperBound...]))
     }
 
     /// The Swift sources directly in a directory of `root`, relative to `root`.

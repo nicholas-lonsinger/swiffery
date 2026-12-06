@@ -1,8 +1,8 @@
 import Foundation
 
 // Info.plist names it as `Library.NamedWithModule`.
-public final class NamedWithModule: NSObject {
-    override public init() {
+public final class NamedWithModule: NSObject { // expect: redundant-public public class 'NamedWithModule'
+    override public init() { // expect: redundant-public public initializer 'init()'
         super.init()
         reachedOnlyFromANamedClass()
     }
@@ -13,14 +13,14 @@ public final class NamedWithModule: NSObject {
 func reachedOnlyFromANamedClass() {}
 
 // Library.xcconfig names it as `$(PRODUCT_MODULE_NAME).NamedWithProductModule`.
-public final class NamedWithProductModule: NSObject {}
+public final class NamedWithProductModule: NSObject {} // expect: redundant-public public class 'NamedWithProductModule'
 
 // Info.plist names it without a module, and the runtime finds a Swift class by a bare name only when `@objc` gives it
 // that name.
 final class NamedWithoutModule: NSObject {} // expect: unused class 'NamedWithoutModule'
 
 // Info.plist names it by its mangled runtime name.
-public final class NamedByMangling: NSObject {}
+public final class NamedByMangling: NSObject {} // expect: redundant-public public class 'NamedByMangling'
 
 // Info.plist names it as `Library.GenericNamed`, by which the runtime finds no generic class.
 public final class GenericNamed<Element>: NSObject {} // expect: unused class 'GenericNamed'

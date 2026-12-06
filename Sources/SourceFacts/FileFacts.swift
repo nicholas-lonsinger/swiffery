@@ -151,6 +151,11 @@ public struct Declaration: Sendable, Equatable, Codable {
     public let modifiers: [Modifier]
     /// The inheritance clause's entries.
     public let inheritance: [InheritedType]
+    /// The parts of its text that are not its interface: a body, a type's or an extension's member block, the
+    /// accessors, and a variable's initial value where its type is written.
+    public let implementation: [Range<Position>]
+    /// For a variable whose type is not written, its initial value, whose type is the variable's.
+    public let untypedInitialValue: Range<Position>?
     /// The names of the generic parameters its own generic parameter clause declares, as `T` in `func f<T>()`.
     public let genericParameters: [String]
     /// For a function or subscript, the names its result type writes unqualified, as `Element` in `[Element]` or in
@@ -255,6 +260,8 @@ public struct Attribute: Sendable, Equatable, Codable {
     /// Where the index records a reference to the declaration the attribute names: its name, or the last name of a
     /// qualified one.
     public let position: Position
+    /// From its `@` to the end of its arguments.
+    public let range: Range<Position>
     /// The text between the parentheses as written; `nil` without parentheses.
     public let arguments: String?
     /// The index in `clauses` of the innermost `#if` clause the attribute is written in.
@@ -267,6 +274,8 @@ public struct InheritedType: Sendable, Equatable, Codable {
     /// Where the index records a reference to the declaration the type names: its name, or the last name of a
     /// qualified one.
     public let position: Position
+    /// The type as written, its generic arguments included.
+    public let range: Range<Position>
 }
 
 public struct Modifier: Sendable, Equatable, Codable {
@@ -274,6 +283,8 @@ public struct Modifier: Sendable, Equatable, Codable {
     public let name: String
     /// The word in parentheses after it, as `set` in `private(set)`.
     public let detail: String?
+    /// Where the keyword is.
+    public let position: Position
 }
 
 public struct Import: Sendable, Equatable, Codable {

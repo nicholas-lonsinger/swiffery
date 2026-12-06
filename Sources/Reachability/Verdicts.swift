@@ -17,6 +17,7 @@ public struct Verdicts: Sendable, Equatable {
     var parameters: [PathPosition: Need]
     /// Each import of a first-party file a build compiled, at its first token.
     var imports: [PathPosition: Need]
+    var publicKeywords: PublicKeywords
     /// Each ignore directive, and each name an `ignore:parameters` directive lists, that a build judged.
     var ignores: [IgnoreSite: IgnoreVerdict]
     var notes: Set<Note>
@@ -38,6 +39,7 @@ public struct Verdicts: Sendable, Equatable {
             declarations: declarations.joined(with: other.declarations),
             parameters: parameters.joined(with: other.parameters),
             imports: imports.joined(with: other.imports),
+            publicKeywords: publicKeywords.joined(with: other.publicKeywords),
             ignores: ignores.joined(with: other.ignores),
             notes: notes.union(other.notes))
     }
@@ -62,7 +64,12 @@ public struct Verdicts: Sendable, Equatable {
                 }
             }
         }
-        for (site, verdict) in ignores where verdict == .superfluous {
+        let kept = publicKeywords.kept(
+            whereUnused: Set(sections.lazy.filter { $0.value == .unused }.map(\.key)), given: compiledClauses)
+        for (place, keyword) in publicKeywords.judged where !kept.keywords.contains(place) {
+            findings.append(Finding(.redundantPublic, at: place, subject: keyword.subject))
+        }
+        for (site, verdict) in ignores where verdict == .superfluous && !kept.keepingIgnores.contains(site) {
             findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
         }
         return findings.sorted()
@@ -119,7 +126,7 @@ extension Dictionary where Value: Joinable {
 extension Set<PathPosition> {
     /// Whether a build compiled each clause starting at these places, as `compiled` holds every clause the builds
     /// compiled: until one has, the clause's code may change what the builds' verdicts show.
-    fileprivate func areCompiled(in compiled: Set<PathPosition>) -> Bool {
+    func areCompiled(in compiled: Set<PathPosition>) -> Bool {
         isSubset(of: compiled)
     }
 }
@@ -298,6 +305,67 @@ enum Need: Joinable, Hashable, Sendable {
     }
 }
 
+/// The `public` and `open` keywords on first-party declarations that builds judged, and what keeps them.
+struct PublicKeywords: Joinable, Hashable, Sendable {
+    /// Each keyword a build judged, at the keyword.
+    var judged: [PathPosition: PublicKeyword]
+    /// What keeps them, besides the declaration a keyword is on being unused and an ignore directive covering it: the
+    /// report lists a keyword the rules of no build keep.
+    var rules: KeepRules
+    /// The keywords each ignore directive covers, by the directive, which keeps them; none for a directive that covers
+    /// no keyword the rules do not keep whatever else is kept.
+    var ignored: [IgnoreSite: Set<PathPosition>]
+
+    /// The same keywords and rules, less the verdict on each keyword the rules keep whatever else is kept, which no
+    /// report lists, and less those keywords among what ignore directives cover.
+    func simplified() -> PublicKeywords {
+        let rules = rules.simplified()
+        return PublicKeywords(
+            judged: judged.filter { !rules.always.contains($0.key) }, rules: rules,
+            ignored: ignored.mapValues { $0.filter { !rules.always.contains($0) } }.filter { !$0.value.isEmpty }
+        )
+    }
+
+    func joined(with other: PublicKeywords) -> PublicKeywords {
+        PublicKeywords(
+            judged: judged.joined(with: other.judged), rules: rules.joined(with: other.rules),
+            ignored: ignored.merging(other.ignored) { $0.union($1) })
+    }
+
+    /// The keywords kept when the declarations at `unused` are reported unused and the builds compiled the clauses
+    /// `compiled` holds — one written on such a declaration is kept, as deleting the declaration deletes it — and the
+    /// ignore directives that, were each the only one, would keep a keyword the report lists without any.
+    func kept(
+        whereUnused unused: Set<PathPosition>, given compiled: Set<PathPosition>
+    ) -> (keywords: Set<PathPosition>, keepingIgnores: Set<IgnoreSite>) {
+        let unignored = rules.kept(
+            besides: judged.lazy.filter { !$0.value.declarations.isDisjoint(with: unused) }.map(\.key),
+            given: compiled)
+        let keepingIgnores = ignored.filter { _, covered in
+            !covered.isSubset(of: unignored)
+                && rules.kept(besides: unignored.union(covered), given: compiled).contains {
+                    judged[$0] != nil && !unignored.contains($0)
+                }
+        }
+        return (
+            rules.kept(besides: unignored.union(ignored.values.joined()), given: compiled), Set(keepingIgnores.keys)
+        )
+    }
+}
+
+/// A `public` or `open` a build judged.
+struct PublicKeyword: Joinable, Hashable, Sendable {
+    /// The keyword, and the kind and name of the first declaration it is written on, as `public instance method
+    /// 'reset()'`.
+    let subject: String
+    /// Where the declarations it is written on that the report can list are named.
+    let declarations: Set<PathPosition>
+
+    func joined(with other: PublicKeyword) -> PublicKeyword {
+        PublicKeyword(subject: min(subject, other.subject), declarations: declarations.union(other.declarations))
+    }
+}
+
 /// An ignore directive, or one name an `ignore:parameters` directive lists, as the finding that reports it.
 struct IgnoreSite: Hashable, Comparable, Sendable, CustomStringConvertible {
     /// Where the directive's comment is.
@@ -314,9 +382,10 @@ struct IgnoreSite: Hashable, Comparable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Whether an ignore directive changes what a build reports.
+/// Whether an ignore directive changes what a build reports, but for the `public` and `open` keywords it covers, which
+/// `PublicKeywords.ignored` holds for the report to judge with every build's rules.
 enum IgnoreVerdict: Joinable, Hashable, Sendable {
-    /// Without it, and with every other superfluous one, the build's report is the same.
+    /// Were it the only one, the build's report would be the same without it.
     case superfluous
     case needed
 
@@ -374,6 +443,9 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         case unusedParameter
         /// An import of a first-party module the file does not need.
         case unusedImport
+        /// A `public` or `open` that no build needs: written `internal` in its place, or deleted from an extension, it
+        /// leaves every module of every build compiling.
+        case redundantPublic
         /// An ignore directive on compiled code that changes no other finding when it is the only one, or an
         /// `ignore:parameters` name whose parameter its function's body uses or an exemption covers.
         case superfluousIgnore
@@ -397,6 +469,7 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
             case .undecided: "Undecided, as code this build did not compile may use them"
             case .unusedParameter: "Unused parameters"
             case .unusedImport: "Unused imports"
+            case .redundantPublic: "Redundant public and open"
             case .superfluousIgnore: "Superfluous ignores"
             case .unattachedDirective: "Unattached directives"
             case .malformedDirective: "Malformed directives"
@@ -412,7 +485,7 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         case file
         /// A line in a resource file, whose reader gives no column.
         case line(Int)
-        /// A declaration's name, or a directive's comment.
+        /// A declaration's or a parameter's name, an import's first token, an access keyword, or a directive's comment.
         case position(line: Int, column: Int)
     }
 
@@ -421,7 +494,8 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
     public let path: String
     public let place: Place
     /// What is there: a declaration's kind and name, as `instance method 'reset()'`, an import's module, as
-    /// `import of 'Foundation'`, a directive or a class name as written, or why a resource file cannot be read.
+    /// `import of 'Foundation'`, an access keyword with the declaration it is written on, as `public struct 'Shelf'`, a
+    /// directive or a class name as written, or why a resource file cannot be read.
     public let subject: String
 
     public var description: String {
