@@ -97,6 +97,7 @@ enum Toolchain {
         }
     }
 
+    #if !os(Windows)
     /// Runs `executable` to its exit, collecting its standard output and standard error.
     static func run(_ executable: String, _ arguments: [String], in directory: String? = nil) throws -> Run {
         // Standard error goes to a file, so that the process cannot block on a full pipe that is not being read.
@@ -132,6 +133,7 @@ enum Toolchain {
         let errorOutput = try String(decoding: Data(contentsOf: errorFile), as: UTF8.self)
         return Run(status: process.terminationStatus, output: data, errorOutput: errorOutput)
     }
+    #endif
 
     private struct TargetInfo: Decodable {
         struct Paths: Decodable {
