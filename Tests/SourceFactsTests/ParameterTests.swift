@@ -42,12 +42,60 @@ struct ParameterTests {
         #expect(facts.declarations.flatMap(\.parameters).map(\.label) == [nil, nil, nil])
     }
 
-    @Test func aDefaultValueThatExpandsAMacroIsNamed() {
+    @Test func aParameterKeepsTheSpecifiersWrittenBeforeItsType() {
         let facts = FileFacts(
             parsing: """
-                func f(i: isolated (any Actor)? = #isolation, f: String = #fileID, n: Int = 1, m: Int = max(1, 2)) {}
+                func f(
+                    a: isolated (any Actor)? = #isolation, b: borrowing T, c: consuming T, d: inout Int, e: sending T,
+                    g: @escaping () -> Void, h: __owned T, i: Int, j: isolated A
+                ) {}
+                enum E { case x(Int) }
                 """)
-        #expect(facts.declarations[0].parameters.map(\.defaultMacro) == ["isolation", "fileID", nil, nil])
+        #expect(
+            facts.declarations.flatMap(\.parameters).map(\.specifiers) == [
+                ["isolated"], ["borrowing"], ["consuming"], ["inout"], ["sending"], [], ["__owned"], [], ["isolated"],
+                [],
+            ])
+    }
+
+    @Test func aParameterKeepsItsTypeAsWrittenLessItsSpecifiersAndAttributes() {
+        let facts = FileFacts(
+            parsing: """
+                func f(a: T.Type, b: inout [Int], c: @escaping (Int) -> Void, d: Int..., e: isolated (any Actor)?) {}
+                var v: Int { get { 0 } set(n) {} }
+                enum E { case x(Int, y: String) }
+                """)
+        #expect(
+            facts.declarations.flatMap(\.parameters).map(\.type) == [
+                "T.Type", "[Int]", "(Int) -> Void", "Int", "(any Actor)?", nil, "Int", "String",
+            ])
+    }
+
+    @Test func aParameterKeepsTheNamesItsTypeWritesAndWhetherAWrapperIsWritten() {
+        let facts = FileFacts(
+            parsing: """
+                func f<T>(
+                    a: [T], b: T.Type, c: Dictionary<String, T.Element>, d: (Int) -> T?, @Wrapper e: Int,
+                    f: some Sequence<T>
+                ) -> Set<T> { [] }
+                """)
+        #expect(
+            facts.declarations[0].parameters.map { "\($0.typeNames.joined(separator: " ")) \($0.isWrapped)" } == [
+                "T false", "T false", "Dictionary String T false", "Int T false", "Int true", "Sequence T false",
+            ])
+    }
+
+    @Test func aFunctionOrSubscriptKeepsTheNamesItsResultTypeWrites() {
+        let facts = FileFacts(
+            parsing: """
+                struct S {
+                    func f() -> [Key: Value.Element] { [:] }
+                    subscript(i: Int) -> Element? { nil }
+                    func g() {}
+                    init() {}
+                }
+                """)
+        #expect(facts.declarations.map(\.resultTypeNames) == [[], ["Key", "Value"], ["Element"], [], [], []])
     }
 
     @Test func aParameterOfADeclarationWithoutABodyHasNoUsage() {

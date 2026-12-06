@@ -15,6 +15,11 @@ public struct FileFacts: Sendable, Equatable, Codable {
     /// Whether a statement that is neither a declaration nor a freestanding macro is written at file scope, in any
     /// `#if` clause.
     public let hasTopLevelCode: Bool
+    /// Where each `#selector` expression is written, in source order.
+    public let selectors: [Range<Position>]
+    /// Where each called expression that is neither a name nor a member access starts, as the `[Int]` of
+    /// `[Int](repeating: 0, count: 2)`, in source order.
+    public let unnamedCallees: [Position]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
@@ -134,14 +139,19 @@ public struct Declaration: Sendable, Equatable, Codable {
     public internal(set) var parent: Int?
     /// The index in `clauses` of the innermost `#if` clause the declaration is written in.
     public let clause: Int?
-    /// Whether the declaration is written inside a function body, a closure or other executable code, where the
+    /// Whether the declaration is written in code: a function body, a closure or other executable code, where the
     /// index gives it no symbol, though it does give one to each parameter of a local function.
-    public let isLocal: Bool
+    public let scope: Scope
     /// The attributes written on the declaration, those inside an `#if` in the attribute list included.
     public let attributes: [Attribute]
     public let modifiers: [Modifier]
     /// The inheritance clause's entries.
     public let inheritance: [InheritedType]
+    /// The names of the generic parameters its own generic parameter clause declares, as `T` in `func f<T>()`.
+    public let genericParameters: [String]
+    /// For a function or subscript, the names its result type writes unqualified, as `Element` in `[Element]` or in
+    /// `Element.Index`.
+    public let resultTypeNames: [String]
     public let body: Body
     /// Whether the declaration is an initializer whose body calls `super.init` or `self.init`, other than in a
     /// declaration written inside it.
@@ -149,6 +159,30 @@ public struct Declaration: Sendable, Equatable, Codable {
     /// For a function, initializer, subscript, macro, enum case or accessor: the parameters in its parameter
     /// clause.
     public let parameters: [Parameter]
+
+    public var isLocal: Bool {
+        scope != .outsideCode
+    }
+
+    public enum Scope: Sendable, Equatable, Codable {
+        /// At file scope, or in a type or extension declared there.
+        case outsideCode
+        /// In code, other than as a local function: a local type or variable, or a member of a local type.
+        case inCode
+        /// A function declared as a statement of code.
+        case localFunction(LocalFunctionUse)
+    }
+
+    /// How code that runs refers to a local function: code outside every local function, or a local function such
+    /// code refers to.
+    public enum LocalFunctionUse: Sendable, Equatable, Codable {
+        /// Not at all: no code refers to it but itself, or other local functions such code does not refer to.
+        case unreferenced
+        /// Only as the function a call calls.
+        case called
+        /// Other than as a call's function, as when passed as an argument.
+        case asValue
+    }
 
     public enum Kind: String, Sendable, Codable {
         case `class`
@@ -198,8 +232,15 @@ public struct Parameter: Sendable, Equatable, Codable {
     /// Whether the declaration's body refers to the parameter; `nil` when the parameter has no name or the
     /// declaration has no body.
     public let isUsed: Bool?
-    /// The macro the default value expands, as `isolation` in `= #isolation`; `nil` for another default or none.
-    public let defaultMacro: String?
+    /// The type as written, less its specifiers and attributes; `nil` for an accessor's parameter, which is written
+    /// without one.
+    public let type: String?
+    /// The names its type writes unqualified, as `Element` in `[Element]` or in `Element.Type`.
+    public let typeNames: [String]
+    /// The specifiers written before the type, as `isolated` in `isolated (any Actor)?` or `borrowing`.
+    public let specifiers: [String]
+    /// Whether an attribute is written on the parameter, which makes it a property wrapper's.
+    public let isWrapped: Bool
 }
 
 public struct Attribute: Sendable, Equatable, Codable {

@@ -12,6 +12,15 @@ public struct Clamped {
     }
 
     public func unrelated() {} // expect: unused instance method 'unrelated()'
+
+    // The compiler calls none of these, whatever their parameters are named.
+    public init(wrappedValue: Int, limit: Int) { // expect: unused initializer 'init(wrappedValue:limit:)'
+        self.wrappedValue = min(wrappedValue, limit)
+    }
+
+    public func reset(projectedValue: Int) -> Int { // expect: unused instance method 'reset(projectedValue:)'
+        projectedValue
+    }
 }
 
 public struct Volume {

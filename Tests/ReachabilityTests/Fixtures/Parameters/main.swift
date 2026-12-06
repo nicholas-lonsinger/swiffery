@@ -1,0 +1,51 @@
+import TwinA
+
+let handlers: [any Handler] = [LoggingHandler(), LateHandler()]
+for handler in handlers {
+    handler.handle(event: 1, context: "")
+}
+let greeter: any Greeter = DefaultGreeter()
+print(greeter.greet(name: "a"), greeter.wave(times: 2), Point(x: 1).hashValue)
+let shape: Shape = Square(sides: 4)
+print(shape.draw(scale: 2), shape.describe(verbose: true))
+print(ignoresTheSecond(1, 2), labelsTheSecond(first: 1, second: 2))
+print(await tally(in: Counter()), await onCaller(), zero(of: Int.self), width(of: Int.self), typeName(of: 1))
+print(size(of: Int.self), echo(1, as: Int.self), outer(1), Registry(1, as: Int.self))
+redeem(Ticket())
+inspect(Ticket())
+var count = 0
+touch(&count)
+print(notYetWritten(input: 1), notWrittenEither(input: 2))
+usage(name: "parameters")
+ignoredButUsed(value: 1)
+print(guarded(by: 1, value: 2), guardedToo(by: 1, value: 2), namesNoSuchParameter(value: 3))
+let job: Job = Backup()
+job.run(mode: 1)
+print(privileged(Capability()), Grid()[1, 2], Event.moved(x: 1, y: 2), adding())
+withLocalType()
+var gauge = Gauge()
+gauge.level = 1
+print(twinTakes(1))
+var defaulted = Defaulted(wrappedValue: 1)
+defaulted.reset(to: 2)
+let account = Account()
+account.balance = 3
+print(settleBoth(defaulted), account.balance, Constant()(1), Fields().any)
+print(counted(true), Plain().dynamicallyCall(withArguments: []), account.$balance)
+let registry = Registry(of: Int.self)
+print(Registry.capacity(for: Int.self), Registry.Entry.make(Int.self), registry.count(of: Int.self))
+print(Registry(for: String.self, reserving: 1))
+print(withLocalFunctions())
+print(namedAndIgnored(value: 1))
+var dial = Dial()
+dial.level = 1
+print(takesFromALocalType(), dial.level, Signal.raised(code: 1))
+print(Renderer().render(scale: 1), Report().export(format: 1), fetchFromAFake())
+print(Meters() + Meters(), -Meters(), 1 <~> 2)
+[1, 2].forEach(tick)
+handler(1)
+print([1].map(Transform(seed: 0).apply), [1].map(Transform.describe), [1].map(Transform.init(seed:)))
+print(passesLocalFunction(), [Transform](count: 1, spare: 2))
+print(summed(), Settings().level, Record().anything, Pin().x)
+let acceptor: any Accepting = Acceptor()
+acceptor.accept(value: 1)

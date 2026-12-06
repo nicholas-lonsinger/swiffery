@@ -27,6 +27,8 @@ struct StoreModel {
         /// The declarations it overrides or witnesses, whether recorded at its definition or at a conformance
         /// declared apart from it.
         fileprivate(set) var bases: [SymbolID] = []
+        /// Whether a reference to it is one the compiler wrote, as a call a result builder's transformation makes.
+        fileprivate(set) var isReferencedImplicitly = false
 
         init(info: IndexSymbol) {
             self.info = info
@@ -78,8 +80,7 @@ struct StoreModel {
         let location: Location
     }
 
-    /// A reference that no relation attributes to a declaration.
-    struct UnattributedReference {
+    struct Reference {
         let target: SymbolID
         let location: Location
     }
@@ -93,7 +94,11 @@ struct StoreModel {
     /// The modules each module depends on.
     let dependencies: [[ModuleID]]
     private(set) var uses: [Use] = []
-    private(set) var unattributedReferences: [UnattributedReference] = []
+    /// The references no relation attributes to a declaration.
+    private(set) var unattributedReferences: [Reference] = []
+    /// The references the compiler did not write to a function or initializer that do not call it: one passed as a
+    /// value, or named by `#selector`.
+    private(set) var nonCallReferences: [Reference] = []
     private var symbolIDs: [String: SymbolID] = [:]
 
     /// The model of the first-party code `tree` holds, from the non-system units of `contents` whose main file still
@@ -191,6 +196,11 @@ struct StoreModel {
                     }
                 }
             } else if occurrence.roles.contains(.reference) {
+                if occurrence.roles.contains(.implicit) {
+                    symbols[symbol].isReferencedImplicitly = true
+                } else if !occurrence.roles.contains(.call), Self.functionKinds.contains(symbols[symbol].info.kind) {
+                    nonCallReferences.append(Reference(target: symbol, location: location))
+                }
                 var isAttributed = false
                 for relation in occurrence.relations
                 where !relation.roles.isDisjoint(with: [.containedBy, .calledBy, .baseOf, .extendedBy]) {
@@ -205,7 +215,7 @@ struct StoreModel {
                     isAttributed = true
                 }
                 if !isAttributed {
-                    unattributedReferences.append(UnattributedReference(target: symbol, location: location))
+                    unattributedReferences.append(Reference(target: symbol, location: location))
                 }
             } else {
                 // A conformance declared apart from its witness records the witness's `overrideOf` here, on an
@@ -216,6 +226,10 @@ struct StoreModel {
             }
         }
     }
+
+    private static let functionKinds: Set<SymbolKind> = [
+        .function, .instanceMethod, .classMethod, .staticMethod, .constructor,
+    ]
 
     /// The symbol whose USR is `usr`, if a record names it.
     func symbol(withUSR usr: String) -> SymbolID? {

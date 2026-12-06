@@ -1,15 +1,15 @@
 # swiffery
 
-`swiffery scan` reads the index store a build wrote and the first-party source files it compiled, and lists, a section each, the Swift declarations nothing uses; those a release build may compile that only tests or debug-only code use; those the store gives no verdict on, as code its build did not compile may use them; the `// swiffery:ignore` directives that change no other finding; and the `// swiffery:` comments that nothing takes or that are malformed:
+`swiffery scan` reads the index store a build wrote and the first-party source files it compiled, and lists, a section each, the Swift declarations nothing uses; those a release build may compile that only tests or debug-only code use; those the store gives no verdict on, as code its build did not compile may use them; the parameters of used functions that their bodies do not use; the `// swiffery:ignore` directives that change no other finding; and the `// swiffery:` comments that nothing takes or that are malformed:
 
 ```
 swift run swiffery scan --index-store .build/out --root .
 swiffery scan --index-store DerivedData/Index.noindex/DataStore --root . --test-module AppTestHost --exclude 'Sources/Generated'
 ```
 
-Each finding is a line `<path>:<line>:<column>: <what is there>`, a declaration's kind and name or a directive as written, its path relative to `--root`; one in a resource file has no column, and no line where the file has none. `swiffery scan --help` describes the options.
+Each finding is a line `<path>:<line>:<column>: <what is there>`, a declaration's kind and name, a parameter and its function, or a directive as written, its path relative to `--root`; one in a resource file has no column, and no line where the file has none. `swiffery scan --help` describes the options.
 
-`// swiffery:ignore` on a declaration, or `// swiffery:ignore:all` as a file's first comment, makes the code it covers used, with everything that code uses.
+`// swiffery:ignore` on a declaration, or `// swiffery:ignore:all` as a file's first comment, makes the code it covers used, with everything that code uses, and keeps its parameters out of the report; `// swiffery:ignore:parameters a, b` on a function keeps the parameters it names out. A parameter is never reported when something other than its function fixes the function's signature (it witnesses a requirement, overrides a member or is overridden, code the build did not compile may name it, the compiler calls it, it is an operator, or code takes it as a value), when it is `isolated`, `consuming` or wrapped, when it is how a caller chooses a generic parameter, or when its function's body only calls `fatalError` or `preconditionFailure`.
 
 The scan also reads every first-party `.sdef`, `.plist`, `.xcconfig` and `.pbxproj` file under the root for the classes it names for the system to instantiate, which the scan takes as used, and lists the files it cannot read and the class names no declaration can be matched to.
 

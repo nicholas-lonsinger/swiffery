@@ -77,6 +77,7 @@ struct FixtureScan: Sendable {
             Module(name: "Conditional", directory: "Conditional", role: .executable, builds: [.debug, .release]),
             Module(
                 name: "ConditionalTests", directory: "ConditionalTests", role: .tests, builds: [.debug, .release]),
+            Module(name: "Parameters", directory: "Parameters", role: .executable),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))

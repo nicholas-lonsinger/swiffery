@@ -6,10 +6,13 @@ import Testing
 import ResourceReferences
 
 /// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:` or
-/// `// expect release:` for a finding of one build's scan only; a line can hold one of each. For a declaration the
-/// section is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and the finding is at
-/// the name; for a directive it is `superfluous-ignore`, `unattached-directive` or `malformed-directive`, written in
-/// the directive's own comment, and the finding is the comment. A declaration without a marker is expected to be used.
+/// `// expect release:` for a finding of one build's scan only; a line can hold several. For a declaration the section
+/// is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and the finding is at the name;
+/// for an unused parameter the marker is the finding's subject, `parameter 'name' of 'function(label:)'`, and the
+/// finding is at the parameter's name; for a directive it is `superfluous-ignore`, `unattached-directive` or
+/// `malformed-directive`, written in the directive's own comment and followed, for an `ignore:parameters` name it
+/// finds, by `parameter` and the quoted name, and the finding is the comment. A declaration without a marker is
+/// expected to be used, and a parameter its body does not use exempt.
 ///
 /// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
 /// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
@@ -49,6 +52,7 @@ struct ScanTests {
                     section("Unused", .unused),
                     section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
                     section("Undecided, as code this build did not compile may use them", .undecided),
+                    section("Unused parameters", .unusedParameter),
                     section("Superfluous ignores", .superfluousIgnore),
                     section("Unattached directives", .unattachedDirective),
                     section("Malformed directives", .malformedDirective),
@@ -110,13 +114,14 @@ private func markedFindings(path: String, contents: Data, build: FixtureScan.Bui
             guard ["", " \(build.rawValue)"].contains(text[..<colon]) else {
                 continue
             }
-            let words = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                .split(separator: " ", maxSplits: 1)
+            let marked = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            let words = marked.split(separator: " ", maxSplits: 1)
             let kind: Finding.Kind
             switch words.first {
             case "unused": kind = .unused
             case "tests-or-debug": kind = .usedOnlyByTestsOrDebugCode
             case "undecided": kind = .undecided
+            case "parameter": kind = .unusedParameter
             case "superfluous-ignore": kind = .superfluousIgnore
             case "unattached-directive": kind = .unattachedDirective
             case "malformed-directive": kind = .malformedDirective
@@ -126,36 +131,61 @@ private func markedFindings(path: String, contents: Data, build: FixtureScan.Bui
                 Issue.record("a marker with an unknown section at \(location)")
                 continue
             }
-            if kind == .unreadableResource {
+            let declaration = line[..<markers[0].lowerBound]
+            let subject: String
+            let column: String.Index
+            switch kind {
+            case .unused, .usedOnlyByTestsOrDebugCode, .undecided:
+                let named = try #require(
+                    words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)")
+                let quote = try #require(named.firstIndex(of: "'"), "a marker with no name at \(location)")
+                // The store places a declaration at its name's first character.
+                let baseName = named[quote...].dropFirst().prefix { $0 != "(" && $0 != "'" }
+                column = try #require(declaration.range(of: baseName), "no \(baseName) at \(location)").lowerBound
+                subject = String(named)
+            case .unusedParameter:
+                subject = marked
+                let name = try #require(subject.split(separator: "'").dropFirst().first, "no name at \(location)")
+                column = try #require(parameterName(name, in: declaration), "no \(name) at \(location)")
+            case .superfluousIgnore, .unattachedDirective, .malformedDirective:
+                column = try #require(line.range(of: "// swiffery:"), "no directive at \(location)").lowerBound
+                subject = (words.count == 2 ? "\(words[1]) in " : "") + line[column...]
+            case .unreadableResource:
                 let format = try #require(ResourceFormat(fileName: path), "\(path) is no resource file")
                 let error = try #require(throws: ResourceError.self) { try format.classReferences(in: contents) }
                 findings.append(Finding(kind: kind, path: path, place: .line(index + 1), subject: error.message))
                 continue
-            }
-            if kind == .unresolvedClassName {
+            case .unresolvedClassName:
                 let name = try #require(words.count == 2 ? words.last : nil, "no class name at \(location)")
                 findings.append(Finding(kind: kind, path: path, place: .line(index + 1), subject: String(name)))
                 continue
-            }
-            let subject: Substring
-            let column: String.Index
-            if [.unused, .usedOnlyByTestsOrDebugCode, .undecided].contains(kind) {
-                subject = try #require(words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)")
-                let quote = try #require(subject.firstIndex(of: "'"), "a marker with no name at \(location)")
-                // The store places a declaration at its name's first character.
-                let baseName = subject[quote...].dropFirst().prefix { $0 != "(" && $0 != "'" }
-                let declaration = line[..<markers[0].lowerBound]
-                column = try #require(declaration.range(of: baseName), "no \(baseName) at \(location)").lowerBound
-            } else {
-                column = try #require(line.range(of: "// swiffery:"), "no directive at \(location)").lowerBound
-                subject = line[column...]
             }
             findings.append(
                 Finding(
                     kind: kind, path: path,
                     place: .position(line: index + 1, column: line.distance(from: line.startIndex, to: column) + 1),
-                    subject: String(subject)))
+                    subject: subject))
         }
     }
     return findings.sorted()
+}
+
+/// Where a parameter's name is written in `line`: the first `name` that starts a word and is followed by its `:`.
+private func parameterName(_ name: Substring, in line: Substring) -> String.Index? {
+    var start = line.startIndex
+    while let found = line[start...].range(of: name) {
+        let startsWord = found.lowerBound == line.startIndex
+            || !line[line.index(before: found.lowerBound)].isIdentifierCharacter
+        if startsWord, line[found.upperBound...].drop(while: \.isWhitespace).first == ":" {
+            return found.lowerBound
+        }
+        start = found.upperBound
+    }
+    return nil
+}
+
+extension Character {
+    fileprivate var isIdentifierCharacter: Bool {
+        isLetter || isNumber || self == "_"
+    }
 }

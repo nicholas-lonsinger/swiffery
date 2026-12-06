@@ -5,23 +5,25 @@ final class Collector: SyntaxVisitor {
     private let locations: Locations
     private let clauses: ClauseTable
     private let usedParameters: Set<SyntaxIdentifier>
+    private let localFunctionUses: [SyntaxIdentifier: Declaration.LocalFunctionUse]
 
     /// In the order they were met; `finished()` sorts them.
     private var declarations: [Declaration] = []
     private(set) var imports: [Import] = []
     private(set) var hasTopLevelCode = false
+    private(set) var selectors: [Range<Position>] = []
+    private(set) var unnamedCallees: [Position] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
     private var enclosing: [Int] = []
-    /// How many function bodies, closures and other code the visit is inside.
-    private var codeDepth = 0
 
     init(
-        _ tree: SourceFileSyntax, _ locations: Locations, _ clauses: ClauseTable, usedParameters: Set<SyntaxIdentifier>
+        _ tree: SourceFileSyntax, _ locations: Locations, _ clauses: ClauseTable, usage: NameUsage
     ) {
         self.locations = locations
         self.clauses = clauses
-        self.usedParameters = usedParameters
+        usedParameters = usage.usedParameters
+        localFunctionUses = usage.localFunctionUses
         super.init(viewMode: .sourceAccurate)
         walk(tree)
     }
@@ -51,6 +53,14 @@ final class Collector: SyntaxVisitor {
         inheritance: InheritanceClauseSyntax? = nil, body: Body = .none, delegates: Bool = false,
         parameters: [Parameter] = []
     ) -> Int {
+        let scope: Declaration.Scope =
+            if let use = localFunctionUses[node.id] {
+                .localFunction(use)
+            } else {
+                node.isInCode ? .inCode : .outsideCode
+            }
+        let resultType = node.as(FunctionDeclSyntax.self)?.signature.returnClause?.type
+            ?? node.as(SubscriptDeclSyntax.self)?.returnClause.type
         declarations.append(
             Declaration(
                 kind: kind,
@@ -59,13 +69,16 @@ final class Collector: SyntaxVisitor {
                 range: range,
                 parent: enclosing.last,
                 clause: clauses.clause(enclosing: node),
-                isLocal: codeDepth > 0,
+                scope: scope,
                 attributes: attributes.map(self.attributes) ?? [],
                 modifiers: modifiers,
                 inheritance: inheritance?.inheritedTypes.map {
                     InheritedType(
                         name: $0.type.trimmedDescription, position: locations.position($0.type.namePosition))
                 } ?? [],
+                genericParameters: node.asProtocol(WithGenericParametersSyntax.self)?.genericParameterClause?
+                    .parameters.map(\.name.name) ?? [],
+                resultTypeNames: resultType?.names ?? [],
                 body: body,
                 delegates: delegates,
                 parameters: parameters))
@@ -230,7 +243,10 @@ final class Collector: SyntaxVisitor {
                     name: parameter.name.boundName,
                     position: locations.position(of: parameter.name),
                     isUsed: usage(of: parameter, named: parameter.name.boundName, body: body),
-                    defaultMacro: nil)
+                    type: nil,
+                    typeNames: [],
+                    specifiers: [],
+                    isWrapped: false)
             ]
         }
         return open(
@@ -245,19 +261,15 @@ final class Collector: SyntaxVisitor {
         guard case .getter(let statements) = node.accessors else {
             return .visitChildren
         }
-        let continueKind = open(
+        return open(
             .accessor, node, name: "get", at: node.leftBrace.positionAfterSkippingLeadingTrivia, attributes: nil,
             modifiers: [], body: Body(statements))
-        codeDepth += 1
-        return continueKind
     }
 
     override func visitPost(_ node: AccessorBlockSyntax) {
-        guard case .getter = node.accessors else {
-            return
+        if case .getter = node.accessors {
+            close()
         }
-        codeDepth -= 1
-        close()
     }
 
     /// Each name a `var` or `let` binds is a declaration; the first of a binding holds what the binding writes.
@@ -367,7 +379,10 @@ final class Collector: SyntaxVisitor {
                 name: nameToken.boundName,
                 position: locations.position(of: nameToken),
                 isUsed: usage(of: parameter, named: nameToken.boundName, body: body),
-                defaultMacro: parameter.defaultValue?.macroName)
+                type: parameter.type.withoutSpecifiers.trimmedDescription,
+                typeNames: parameter.type.names,
+                specifiers: parameter.type.specifiers,
+                isWrapped: !parameter.attributes.isEmpty)
         }
     }
 
@@ -381,7 +396,10 @@ final class Collector: SyntaxVisitor {
                     nameToken?.positionAfterSkippingLeadingTrivia
                         ?? parameter.type.positionAfterSkippingLeadingTrivia),
                 isUsed: nil,
-                defaultMacro: parameter.defaultValue?.macroName)
+                type: parameter.type.withoutSpecifiers.trimmedDescription,
+                typeNames: parameter.type.names,
+                specifiers: parameter.type.specifiers,
+                isWrapped: false)
         }
     }
 
@@ -391,31 +409,25 @@ final class Collector: SyntaxVisitor {
 
     // MARK: Code
 
-    override func visit(_ node: CodeBlockSyntax) -> SyntaxVisitorContinueKind {
-        codeDepth += 1
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: CodeBlockSyntax) { codeDepth -= 1 }
-
-    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
-        codeDepth += 1
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: ClosureExprSyntax) { codeDepth -= 1 }
-
-    override func visit(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
-        codeDepth += 1
-        return .visitChildren
-    }
-
-    override func visitPost(_ node: SwitchCaseSyntax) { codeDepth -= 1 }
-
     override func visit(_ node: CodeBlockItemSyntax) -> SyntaxVisitorContinueKind {
         // At file scope a freestanding macro, as `#Preview` or `#warning` is, parses as an expression.
-        if codeDepth == 0, !node.item.is(DeclSyntax.self), !node.item.is(MacroExpansionExprSyntax.self) {
+        if !node.item.is(DeclSyntax.self), !node.item.is(MacroExpansionExprSyntax.self), !node.isInCode {
             hasTopLevelCode = true
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
+        if node.macroName.text == "selector" {
+            selectors.append(locations.range(of: node))
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        let callee = node.calledExpression
+        if !callee.is(DeclReferenceExprSyntax.self), !callee.is(MemberAccessExprSyntax.self) {
+            unnamedCallees.append(locations.position(callee.positionAfterSkippingLeadingTrivia))
         }
         return .visitChildren
     }
@@ -583,9 +595,41 @@ extension SyntaxProtocol {
     }
 }
 
-extension InitializerClauseSyntax {
-    /// The macro the value expands, as `isolation` in `= #isolation`.
-    fileprivate var macroName: String? {
-        value.as(MacroExpansionExprSyntax.self)?.macroName.text
+extension SyntaxProtocol {
+    /// Whether the node is written in code: a function or accessor body, a closure, a `switch` case, or a getter
+    /// written as bare braces.
+    var isInCode: Bool {
+        var current = parent
+        while let node = current {
+            if node.is(CodeBlockSyntax.self) || node.is(ClosureExprSyntax.self) || node.is(SwitchCaseSyntax.self) {
+                return true
+            }
+            if case .getter = node.as(AccessorBlockSyntax.self)?.accessors {
+                return true
+            }
+            current = node.parent
+        }
+        return false
+    }
+}
+
+extension TypeSyntax {
+    /// The names the type writes unqualified, in source order.
+    fileprivate var names: [String] {
+        tokens(viewMode: .sourceAccurate).filter { $0.parent?.as(IdentifierTypeSyntax.self)?.name.id == $0.id }
+            .map(\.name)
+    }
+
+    /// The specifiers written before the type, as `isolated` in `isolated (any Actor)?`.
+    fileprivate var specifiers: [String] {
+        guard let attributed = self.as(AttributedTypeSyntax.self) else {
+            return []
+        }
+        return (Array(attributed.specifiers) + Array(attributed.lateSpecifiers)).map(\.trimmedDescription)
+    }
+
+    /// The type less the specifiers and attributes written before it.
+    fileprivate var withoutSpecifiers: TypeSyntax {
+        self.as(AttributedTypeSyntax.self)?.baseType ?? self
     }
 }

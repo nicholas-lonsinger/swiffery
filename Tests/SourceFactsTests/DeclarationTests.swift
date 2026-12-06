@@ -144,10 +144,46 @@ struct DeclarationTests {
                 switch 1 { default: func f() {} }
                 """)
         #expect(
-            facts.declarations.map { "\($0.name) \($0.isLocal)" } == [
-                "outer false", "a true", "Inner true", "method true", "v false", "b true", "w false", "get false",
-                "c true", "defaults false", "d true", "e true", "f true",
+            facts.declarations.map { "\($0.name) \(spelled($0.scope))" } == [
+                "outer outside", "a in", "Inner in", "method in", "v outside", "b in", "w outside", "get outside",
+                "c in", "defaults outside", "d unreferenced", "e unreferenced", "f unreferenced",
             ])
+    }
+
+    @Test func codeThatRunsCallsALocalFunctionOrTakesItAsAValue() {
+        let facts = FileFacts(
+            parsing: """
+                func outer() {
+                    func called() { viaCalled() }
+                    func viaCalled() {}
+                    func taken() { viaTaken() }
+                    func viaTaken() {}
+                    func recursive() { recursive() }
+                    func uncalled() { onlyFromUncalled(); _ = takenOnlyByUncalled }
+                    func onlyFromUncalled() {}
+                    func takenOnlyByUncalled() {}
+                    func calledAndTaken() {}
+                    called()
+                    _ = [taken, calledAndTaken]
+                    calledAndTaken()
+                }
+                """)
+        #expect(
+            facts.declarations.dropFirst().map { "\($0.name) \(spelled($0.scope))" } == [
+                "called called", "viaCalled called", "taken value", "viaTaken called", "recursive unreferenced",
+                "uncalled unreferenced", "onlyFromUncalled unreferenced", "takenOnlyByUncalled unreferenced",
+                "calledAndTaken value",
+            ])
+    }
+
+    @Test func selectorsAndCalleesThatAreNoNamesAreWhereTheyAreWritten() {
+        let facts = FileFacts(
+            parsing: """
+                let s = #selector(T.act(_:))
+                let a = [Int](repeating: 0, count: f(1)) + { [1] }() + g.h(2)
+                """)
+        #expect(facts.selectors == [Position(line: 1, column: 9)..<Position(line: 1, column: 29)])
+        #expect(facts.unnamedCallees == [Position(line: 2, column: 9), Position(line: 2, column: 44)])
     }
 
     @Test func aDeclarationInAnABIAttributeIsNotOneOfTheFiles() {
@@ -190,6 +226,23 @@ struct DeclarationTests {
                 Written("P", inheritance: ["AnyObject 8:13"]),
                 Written("T", inheritance: ["Equatable 8:43", "Hashable 8:54"]),
                 Written("K", inheritance: ["P 9:14"]),
+            ])
+    }
+
+    @Test func genericParametersAreThoseADeclarationsOwnClauseDeclares() {
+        let facts = FileFacts(
+            parsing: """
+                struct Box<Element, `Key`: Hashable> {
+                    func map<T>(_ transform: (Element) -> T) -> Box<T> { fatalError() }
+                    init<each V>(_ values: repeat each V) {}
+                    subscript<I: BinaryInteger>(i: I) -> Element { fatalError() }
+                    func plain() {}
+                }
+                typealias Pair<A> = (A, A)
+                """)
+        #expect(
+            facts.declarations.map { "\($0.name) \($0.genericParameters.joined(separator: " "))" } == [
+                "Box Element Key", "map T", "init V", "subscript I", "get ", "plain ", "Pair A",
             ])
     }
 
@@ -306,6 +359,16 @@ struct Named: Equatable, CustomStringConvertible {
     }
 
     var description: String { "\(kind) \(name) \(position.line):\(position.column)" }
+}
+
+private func spelled(_ scope: Declaration.Scope) -> String {
+    switch scope {
+    case .outsideCode: "outside"
+    case .inCode: "in"
+    case .localFunction(.unreferenced): "unreferenced"
+    case .localFunction(.called): "called"
+    case .localFunction(.asValue): "value"
+    }
 }
 
 /// A declaration's name, range, parent and locality.

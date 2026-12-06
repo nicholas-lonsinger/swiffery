@@ -12,3 +12,8 @@ public func twinIgnored() {
     onlyInTwinB()
     #endif
 }
+
+// The parameters module calls TwinA's copy; the parameter is reported once.
+public func twinTakes(_ value: Int) -> Int { // expect: parameter 'value' of 'twinTakes(_:)'
+    1
+}

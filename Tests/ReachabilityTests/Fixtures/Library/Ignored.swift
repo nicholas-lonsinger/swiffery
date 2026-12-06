@@ -17,7 +17,7 @@ struct HolderOfIgnored {
 
 public func usedAnyway() {} // swiffery:ignore - the tool calls it // expect: superfluous-ignore
 
-// swiffery:ignore:parameters value - read by a later milestone
+// swiffery:ignore:parameters value - kept for callers that pass it
 public func usedWithIgnoredParameters(value: Int) {}
 
 struct Steps { // expect: unused struct 'Steps'
