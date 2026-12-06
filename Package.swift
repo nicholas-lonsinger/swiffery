@@ -24,6 +24,10 @@ let package = Package(
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .target(
+            name: "ResourceReferences",
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
+        .target(
             name: "Reachability",
             dependencies: ["IndexStoreReader"],
             swiftSettings: [.treatAllWarnings(as: .error)]
@@ -47,6 +51,11 @@ let package = Package(
             name: "SourceFactsTests",
             dependencies: ["SourceFacts", "IndexStoreReader"],
             exclude: ["Fixtures"],
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
+        .testTarget(
+            name: "ResourceReferencesTests",
+            dependencies: ["ResourceReferences"],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
