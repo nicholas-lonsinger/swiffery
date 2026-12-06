@@ -7,6 +7,8 @@ public struct FileFacts: Sendable, Equatable, Codable {
     public let declarations: [Declaration]
     public let imports: [Import]
     /// Every `#if`, `#elseif` and `#else` clause in the file, in source order.
+    ///
+    /// Two clauses' ranges are disjoint or one contains the other.
     public let clauses: [Clause]
     /// Every `// swiffery:` comment, in source order.
     public let directives: [Directive]
@@ -16,18 +18,83 @@ public struct FileFacts: Sendable, Equatable, Codable {
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
+        declarations.innermost(containing: position, range: \.range)
+    }
+
+    /// The index in `clauses` of the innermost clause whose range contains `position`.
+    public func innermostClause(containing position: Position) -> Int? {
+        clauses.innermost(containing: position, range: \.range)
+    }
+
+    /// Whether a build without the compilation flag `flag` leaves out the code written in `clause`, or outside every
+    /// clause when it is `nil`, and compiles nothing in its place: whatever else holds, that build compiles no clause
+    /// of the `#if` block of the clause or of a clause around it.
+    public func isLeftOut(without flag: String, in clause: Int?) -> Bool {
+        var current = clause
+        while let index = current {
+            let block = clauses.indices.filter { clauses[$0].block == clauses[index].block }
+            // A clause compiles when its own condition holds and none of the earlier ones in its block does.
+            let mayCompile = block.indices.contains { position in
+                clauses[block[position]].condition?.expression.value(unsetting: flag) != false
+                    && !block[..<position].contains { clauses[$0].condition?.expression.value(unsetting: flag) == true }
+            }
+            if !mayCompile {
+                return true
+            }
+            current = clauses[index].parent
+        }
+        return false
+    }
+}
+
+extension Array {
+    /// The index of the innermost element whose range contains `position`, for elements sorted by where their ranges
+    /// start whose ranges nest or are disjoint.
+    fileprivate func innermost(containing position: Position, range: (Element) -> Range<Position>) -> Int? {
         // The innermost container is the one that starts last, so search back from the last start at or before it.
         var low = 0
-        var high = declarations.count
+        var high = count
         while low < high {
             let middle = (low + high) / 2
-            if declarations[middle].range.lowerBound <= position {
+            if range(self[middle]).lowerBound <= position {
                 low = middle + 1
             } else {
                 high = middle
             }
         }
-        return declarations[..<low].lastIndex { $0.range.contains(position) }
+        return self[..<low].lastIndex { range($0).contains(position) }
+    }
+}
+
+extension Condition.Expression {
+    /// The expression's value when `flag` is unset; `nil` when it depends on anything else.
+    fileprivate func value(unsetting flag: String) -> Bool? {
+        switch self {
+        case .flag(let name):
+            name == flag ? false : nil
+        case .boolean(let value):
+            value
+        case .not(let operand):
+            operand.value(unsetting: flag).map(!)
+        case .all(let operands):
+            operands.reduce(true as Bool?) { conjunction, operand in
+                switch (conjunction, operand.value(unsetting: flag)) {
+                case (false, _), (_, false): false
+                case (true, true): true
+                default: nil
+                }
+            }
+        case .any(let operands):
+            operands.reduce(false as Bool?) { disjunction, operand in
+                switch (disjunction, operand.value(unsetting: flag)) {
+                case (true, _), (_, true): true
+                case (false, false): false
+                default: nil
+                }
+            }
+        case .call, .unrecognized:
+            nil
+        }
     }
 }
 
@@ -74,6 +141,9 @@ public struct Declaration: Sendable, Equatable, Codable {
     /// The inheritance clause's entries as written, such as `Equatable` or `@unchecked Sendable`.
     public let inheritance: [String]
     public let body: Body
+    /// Whether the declaration is an initializer whose body calls `super.init` or `self.init`, other than in a
+    /// declaration written inside it.
+    public let delegates: Bool
     /// For a function, initializer, subscript, macro, enum case or accessor: the parameters in its parameter
     /// clause.
     public let parameters: [Parameter]
@@ -133,6 +203,9 @@ public struct Parameter: Sendable, Equatable, Codable {
 public struct Attribute: Sendable, Equatable, Codable {
     /// The name after `@` as written, such as `objc`, `MainActor` or `Testing.Test`.
     public let name: String
+    /// Where the index records a reference to the declaration the attribute names: its name, or the last name of a
+    /// qualified one.
+    public let position: Position
     /// The text between the parentheses as written; `nil` without parentheses.
     public let arguments: String?
     /// The index in `clauses` of the innermost `#if` clause the attribute is written in.
@@ -164,14 +237,14 @@ public struct Import: Sendable, Equatable, Codable {
 /// One clause of an `#if` block: the code it encloses is compiled when its own condition holds and none of the
 /// earlier clauses' conditions do.
 public struct Clause: Sendable, Equatable, Codable {
-    /// Where its `#if`, `#elseif` or `#else` is.
-    public let position: Position
+    /// From its `#if`, `#elseif` or `#else` to the end of the code it encloses.
+    public let range: Range<Position>
     /// The index in `clauses` of the clause its `#if` block is written in.
     public let parent: Int?
+    /// The index in `clauses` of its block's `#if` clause: the clauses of one block are those with the same `block`.
+    public let block: Int
     /// `nil` for `#else`.
     public let condition: Condition?
-    /// The conditions of the earlier clauses of the same `#if` block, in source order.
-    public let excluded: [Condition]
 }
 
 public struct Condition: Sendable, Equatable, Codable {

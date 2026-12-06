@@ -21,3 +21,10 @@ let containers: [any Container] = []
 print(Leaf(k: 1), Suit.self, Weekday.self, Dial.self, Tier.self, isOn(.on))
 print(Received.self, Sent.self, Renamed.self, Aliased.self, Packet.self, Figure.self)
 print(EncodedByHand.self, DecodedByHand.self, CodedByHand.self, DecodedBySynthesis.self)
+print(chain(), Volume().level, Model().count, Adder()(1, 2))
+runDebugHooks()
+print(describeBuild())
+print(Settings(), Spur(size: 2), usedAnyway(), usedWithIgnoredParameters(value: 1))
+#if DEBUG
+print(debugToolHook())
+#endif

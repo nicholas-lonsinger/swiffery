@@ -36,17 +36,15 @@ struct ClauseTable {
         }
 
         override func visit(_ node: IfConfigDeclSyntax) -> SyntaxVisitorContinueKind {
-            var earlier: [Condition] = []
+            let block = table.clauses.count
             for clause in node.clauses {
-                let condition = clause.condition.map(Condition.init)
                 table.indices[clause.id] = table.clauses.count
                 table.clauses.append(
                     Clause(
-                        position: locations.position(of: clause.poundKeyword),
+                        range: locations.range(of: clause),
                         parent: enclosing.last,
-                        condition: condition,
-                        excluded: earlier))
-                earlier += condition.map { [$0] } ?? []
+                        block: block,
+                        condition: clause.condition.map(Condition.init)))
                 enclosing.append(table.clauses.count - 1)
                 if let elements = clause.elements {
                     walk(elements)

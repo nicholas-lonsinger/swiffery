@@ -49,7 +49,7 @@ public struct Renamed: Codable {
 public struct Aliased: Codable {
     let field: Int
 
-    enum Field: String, CodingKey {
+    enum Field: CodingKey {
         case field
     }
 

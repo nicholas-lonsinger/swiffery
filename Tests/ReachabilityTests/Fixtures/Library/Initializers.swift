@@ -25,3 +25,21 @@ public final class Leaf: Top {
         super.init(x: k)
     }
 }
+
+open class Gear {
+    public init(teeth: Int) {}
+}
+
+open class Wheel: Gear {
+    // Runs as the implicit `super.init()` of `Spur`'s initializer, which builds a `Gear` without delegating.
+    public init() {
+        super.init(teeth: 1)
+    }
+}
+
+public final class Spur: Wheel {
+    public init(size: Int) {
+        let spare = Gear(teeth: size)
+        _ = spare
+    }
+}

@@ -15,7 +15,10 @@ struct FixtureScan: Sendable {
     struct Module: Sendable {
         enum Role {
             case library
+            /// A program whose entry point is a file's top-level code.
             case executable
+            /// A program whose entry point is a type marked `@main`.
+            case mainType
             case tests
         }
 
@@ -44,9 +47,17 @@ struct FixtureScan: Sendable {
             Module(name: "ProgramCore", directory: "ProgramCore", role: .library),
             Module(name: "Program", directory: "Program", role: .executable),
             Module(name: "ProgramTests", directory: "ProgramTests", role: .tests),
+            Module(name: "CommandCore", directory: "CommandCore", role: .library),
+            Module(name: "Command", directory: "Command", role: .mainType),
+            Module(name: "CommandTests", directory: "CommandTests", role: .tests),
+            Module(name: "Script", directory: "Script", role: .executable),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
+        modules.append(Module(name: "LegacyApp", directory: "LegacyApp", role: .mainType))
+        #endif
+        #if canImport(AppIntents)
+        modules.append(Module(name: "Intents", directory: "Intents", role: .library))
         #endif
         return modules
     }()
@@ -70,7 +81,7 @@ struct FixtureScan: Sendable {
     let contents: IndexStoreContents
     let scan: Scan
 
-    static func build(in directory: URL) throws -> FixtureScan {
+    static func build(in directory: URL) async throws -> FixtureScan {
         let root = directory.appendingPathComponent("sources")
         let modulesDirectory = directory.appendingPathComponent("modules")
         let store = directory.appendingPathComponent("store").fileSystemPath
@@ -84,7 +95,8 @@ struct FixtureScan: Sendable {
         for module in modules {
             let objects = directory.appendingPathComponent("objects").appendingPathComponent(module.name)
             try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
-            var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath]
+            // A debug build, as the stores the scan reads are.
+            var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath, "-D", "DEBUG"]
             arguments += ["-index-store-path", store, "-c"]
             arguments += module.directories.flatMap { sources(in: root, $0) }
                 .map { root.appendingPathComponent($0).fileSystemPath }
@@ -95,6 +107,11 @@ struct FixtureScan: Sendable {
             case .executable:
                 // A test module imports the executable it tests with `@testable import`.
                 arguments += ["-emit-module", "-emit-module-path", interface.fileSystemPath, "-enable-testing"]
+            case .mainType:
+                arguments += [
+                    "-parse-as-library", "-emit-module", "-emit-module-path", interface.fileSystemPath,
+                    "-enable-testing",
+                ]
             case .tests:
                 arguments += ["-parse-as-library"] + testingArguments
             }
@@ -108,7 +125,8 @@ struct FixtureScan: Sendable {
             root: root.fileSystemPath,
             store: store,
             contents: contents,
-            scan: try Scan(store: contents, tree: SourceTree(root: root.fileSystemPath), testModules: namedTestModules))
+            scan: try await Scan(
+                store: contents, tree: SourceTree(root: root.fileSystemPath), testModules: namedTestModules))
     }
 
     /// The Swift sources directly in a directory of `root`, relative to `root`.
@@ -188,7 +206,7 @@ struct FixtureScanTrait: SuiteTrait, TestScoping {
                 Issue.record(error, "could not remove the fixture scan's directory")
             }
         }
-        let fixture = try FixtureScan.build(in: directory)
+        let fixture = try await FixtureScan.build(in: directory)
         try await FixtureScan.$current.withValue(fixture) { try await function() }
     }
 }

@@ -48,7 +48,8 @@ final class Collector: SyntaxVisitor {
     private func add(
         _ kind: Declaration.Kind, _ name: String, at namePosition: AbsolutePosition, range: Range<Position>,
         writtenIn node: some SyntaxProtocol, attributes: AttributeListSyntax?, modifiers: [Modifier] = [],
-        inheritance: InheritanceClauseSyntax? = nil, body: Body = .none, parameters: [Parameter] = []
+        inheritance: InheritanceClauseSyntax? = nil, body: Body = .none, delegates: Bool = false,
+        parameters: [Parameter] = []
     ) -> Int {
         declarations.append(
             Declaration(
@@ -63,6 +64,7 @@ final class Collector: SyntaxVisitor {
                 modifiers: modifiers,
                 inheritance: inheritance?.inheritedTypes.map { $0.type.trimmedDescription } ?? [],
                 body: body,
+                delegates: delegates,
                 parameters: parameters))
         return declarations.count - 1
     }
@@ -72,21 +74,22 @@ final class Collector: SyntaxVisitor {
         _ kind: Declaration.Kind, _ node: some SyntaxProtocol, name: String, at nameToken: TokenSyntax,
         attributes: AttributeListSyntax?, modifiers: DeclModifierListSyntax,
         inheritance: InheritanceClauseSyntax? = nil,
-        body: Body = .none, parameters: [Parameter] = []
+        body: Body = .none, delegates: Bool = false, parameters: [Parameter] = []
     ) -> SyntaxVisitorContinueKind {
         open(
             kind, node, name: name, at: nameToken.positionAfterSkippingLeadingTrivia, attributes: attributes,
-            modifiers: modifiers.map(Modifier.init), inheritance: inheritance, body: body, parameters: parameters)
+            modifiers: modifiers.map(Modifier.init), inheritance: inheritance, body: body, delegates: delegates,
+            parameters: parameters)
     }
 
     private func open(
         _ kind: Declaration.Kind, _ node: some SyntaxProtocol, name: String, at namePosition: AbsolutePosition,
         attributes: AttributeListSyntax?, modifiers: [Modifier], inheritance: InheritanceClauseSyntax? = nil,
-        body: Body = .none, parameters: [Parameter] = []
+        body: Body = .none, delegates: Bool = false, parameters: [Parameter] = []
     ) -> SyntaxVisitorContinueKind {
         let index = add(
             kind, name, at: namePosition, range: locations.range(of: node), writtenIn: node, attributes: attributes,
-            modifiers: modifiers, inheritance: inheritance, body: body, parameters: parameters)
+            modifiers: modifiers, inheritance: inheritance, body: body, delegates: delegates, parameters: parameters)
         written[node.id] = Written(.declarations([index]), node, nameAt: namePosition)
         enclosing.append(index)
         return .visitChildren
@@ -159,7 +162,7 @@ final class Collector: SyntaxVisitor {
         let body = Body(node.body)
         return open(
             .initializer, node, name: node.initKeyword.text, at: node.initKeyword, attributes: node.attributes,
-            modifiers: node.modifiers, body: body,
+            modifiers: node.modifiers, body: body, delegates: node.body.map(DelegationFinder.delegates) ?? false,
             parameters: parameters(node.signature.parameterClause, labeled: true, body: body))
     }
 
@@ -337,6 +340,7 @@ final class Collector: SyntaxVisitor {
                 return [
                     Attribute(
                         name: attribute.attributeName.trimmedDescription,
+                        position: locations.position(attribute.attributeName.namePosition),
                         arguments: attribute.arguments?.trimmedDescription,
                         clause: clauses.clause(enclosing: attribute))
                 ]
@@ -489,6 +493,31 @@ extension Body {
         case nil:
             self = .none
         }
+    }
+}
+
+/// Finds a call of `super.init` or `self.init` in an initializer's body, outside the declarations written in it.
+private final class DelegationFinder: SyntaxAnyVisitor {
+    private var found = false
+
+    static func delegates(_ body: CodeBlockSyntax) -> Bool {
+        let finder = DelegationFinder(viewMode: .sourceAccurate)
+        finder.walk(body)
+        return finder.found
+    }
+
+    override func visitAny(_ node: Syntax) -> SyntaxVisitorContinueKind {
+        if found || node.is(DeclSyntax.self) {
+            return .skipChildren
+        }
+        if let access = node.as(MemberAccessExprSyntax.self), access.declName.baseName.tokenKind == .keyword(.`init`),
+            let base = access.base,
+            base.is(SuperExprSyntax.self)
+                || base.as(DeclReferenceExprSyntax.self)?.baseName.tokenKind == .keyword(.self)
+        {
+            found = true
+        }
+        return .visitChildren
     }
 }
 

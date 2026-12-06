@@ -225,6 +225,38 @@ struct DeclarationTests {
             ])
     }
 
+    @Test func anAttributeIsWhereItsNameOrItsLastNameIs() {
+        let facts = FileFacts(parsing: "@objc  @AppIntents.Parameter(title: \"t\") var a = 1")
+        #expect(
+            facts.declarations[0].attributes.map { "\($0.name) \($0.position.line):\($0.position.column)" } == [
+                "objc 1:2", "AppIntents.Parameter 1:20",
+            ])
+    }
+
+    @Test func anInitializerDelegatesWhenItsOwnBodyCallsSuperOrSelfInit() {
+        let facts = FileFacts(
+            parsing: """
+                class C: B {
+                    init(a: Int) { super.init(a: a) }
+                    convenience init() { try! self.init(a: 0) }
+                    init(b: Int) { if b > 0 { super.init() } else { super.init(a: b) } }
+                    init(c: Int) { let other = B(a: c); print(other) }
+                    init(d: Int) { _ = Self.init(a: d) }
+                    init(e: Int) {
+                        class Local: B { override init() { super.init() } }
+                    }
+                    func f() { super.init() }
+                }
+                """)
+        #expect(
+            facts.declarations.filter { $0.kind == .initializer || $0.kind == .function }.map {
+                "\($0.name)(\($0.parameters.map { "\($0.label ?? "_"):" }.joined())) \($0.delegates)"
+            } == [
+                "init(a:) true", "init() true", "init(b:) true", "init(c:) false", "init(d:) false", "init(e:) false",
+                "init() true", "f() false",
+            ])
+    }
+
     @Test func theInnermostDeclarationContainsAPosition() {
         let facts = FileFacts(
             parsing: """

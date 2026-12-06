@@ -29,7 +29,7 @@ let package = Package(
         ),
         .target(
             name: "Reachability",
-            dependencies: ["IndexStoreReader"],
+            dependencies: ["IndexStoreReader", "SourceFacts"],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .executableTarget(
