@@ -26,9 +26,14 @@ func passesLocalFunction() -> Int {
     return seen
 }
 
-// A call through a type written in sugar is no value: the store records it without the call role.
+// A call through a type written in sugar is no value: the store records it without the call role, with `.init` or
+// without.
 extension Array where Element == Transform {
     init(count: Int, spare: Int) { // expect: parameter 'spare' of 'init(count:spare:)'
         self.init(repeating: Transform(seed: 0), count: count)
+    }
+
+    init(size: Int, unread: Int) { // expect: parameter 'unread' of 'init(size:unread:)'
+        self.init(repeating: Transform(seed: 0), count: size)
     }
 }

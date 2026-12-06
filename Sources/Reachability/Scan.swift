@@ -13,14 +13,15 @@ extension Verdicts {
     ///   of the store, whether a compiled file is first-party cannot be read, a first-party file cannot be read, or a
     ///   file does not declare what the store defines in it.
     public init(scanning contents: IndexStoreContents, tree: SourceTree, testModules: Set<String> = []) async throws {
-        let model = try StoreModel(store: contents, tree: tree)
-        let unknown = testModules.subtracting(model.modules)
+        let store = try StoreModel(store: contents, tree: tree)
+        let unknown = testModules.subtracting(store.modules)
         guard unknown.isEmpty else {
             throw ScanError(
                 "the index store has no module named \(unknown.sorted().joined(separator: ", "))")
         }
-        let sources = try await SourceParsing.parse(model.files)
-        let codebase = try Codebase(model: model, files: sources.map(\.facts))
+        let sources = try await SourceParsing.parse(store.files)
+        let codebase = try Codebase(model: store, files: sources.map(\.facts))
+        let model = codebase.model
         let resources = ResourceFile.read(in: tree, compiled: model.files.map(\.path))
         let imports = try await ImportUse(codebase: codebase)
 

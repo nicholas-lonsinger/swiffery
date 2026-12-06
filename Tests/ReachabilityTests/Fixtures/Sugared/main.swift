@@ -1,0 +1,12 @@
+_ = Plain?(seed: 1)
+_ = (Plain?)(parenthesized: 1)
+_ = Plain?(viaProtocol: 1)
+_ = Plain??(count: 1)
+_ = [Plain]?(times: 1) {}
+_ = Swift.Int?(all: 1, 2)
+_ = ([Plain])(parenthesized: 1)
+_ = [Plain](pair: 1)
+_ = ([Int: Plain])(parenthesized: 1)
+_ = Maker<Int>().make()
+Notifier(handler: nil).notify()
+callsFromALocalFunction()

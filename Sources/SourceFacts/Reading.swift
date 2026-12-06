@@ -16,7 +16,7 @@ extension FileFacts {
             directives: Directive.all(in: tree, locations, written: written, declarations: declarations),
             hasTopLevelCode: collector.hasTopLevelCode,
             selectors: collector.selectors,
-            unnamedCallees: collector.unnamedCallees,
+            sugaredTypeCalls: collector.sugaredTypeCalls,
             memberNames: collector.memberNames)
     }
 }

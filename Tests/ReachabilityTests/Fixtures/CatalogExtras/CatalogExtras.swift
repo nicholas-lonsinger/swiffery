@@ -45,3 +45,9 @@ public func takesFormat(_: Book.Format) {}
 public func ledger() -> Ledger {
     Ledger()
 }
+
+extension Optional where Wrapped == Book {
+    public init(isbn: String) {
+        self = isbn.isEmpty ? nil : Book()
+    }
+}

@@ -146,6 +146,7 @@ struct FixtureScan: Sendable {
             Module(
                 name: "ConditionalTests", directory: "ConditionalTests", role: .tests, builds: [.debug, .release]),
             Module(name: "Parameters", directory: "Parameters", role: .executable),
+            Module(name: "Sugared", directory: "Sugared", role: .executable),
             Module(name: "Catalog", directory: "Catalog", role: .library, settings: [.testable]),
             Module(name: "CatalogOperators", directory: "CatalogOperators", role: .library),
             Module(name: "CatalogNesting", directory: "CatalogNesting", role: .library),

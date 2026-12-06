@@ -17,9 +17,8 @@ public struct FileFacts: Sendable, Equatable, Codable {
     public let hasTopLevelCode: Bool
     /// Where each `#selector` expression is written, in source order.
     public let selectors: [Range<Position>]
-    /// Where each called expression that is neither a name nor a member access starts, as the `[Int]` of
-    /// `[Int](repeating: 0, count: 2)`, in source order.
-    public let unnamedCallees: [Position]
+    /// Each call of an initializer through a type written in sugar, in source order.
+    public let sugaredTypeCalls: [SugaredTypeCall]
     /// Where the code names a member, after a `.` or in a key path's property component, in source order, at the column
     /// the index places a reference to it, after the `$` of a projection's `$name`: every such name but `self` and a
     /// tuple element's index, which name no declaration.
@@ -252,6 +251,48 @@ public struct Parameter: Sendable, Equatable, Codable {
     public let specifiers: [String]
     /// Whether an attribute is written on the parameter, which makes it a property wrapper's.
     public let isWrapped: Bool
+    /// How many arguments a call passes it.
+    public let arity: Arity
+
+    public enum Arity: Sendable, Equatable, Codable {
+        case one
+        /// One, or none where it has a default value.
+        case oneOrNone
+        /// Any number, as for a variadic parameter.
+        case any
+    }
+}
+
+/// A call of an initializer through a type written in sugar, `T?`, `[T]` or `[K: V]`, in parentheses or not:
+/// `Foo?(count: 1)`, `([Foo])(count: 1)` or `[Foo].init(count: 1)`.
+///
+/// `T?(…)` calls an initializer of `Optional<T>`, one an extension of `Optional` or of a protocol it conforms to
+/// declares, never `T`'s own: with only `T.init(a:)` declared, `T?(a: 1)` does not compile (`swiftc` 6.4.2).
+public struct SugaredTypeCall: Sendable, Equatable, Codable {
+    /// Where the type starts, inside any parentheses around it: where the index records a call through `[T]` or
+    /// `[K: V]` written without parentheses, as a reference to the initializer without the call role.
+    public let position: Position
+    /// The outermost sugar, whose type's initializer the call calls.
+    public let sugar: Sugar
+    /// Where the index records a reference to the type the sugar wraps, or to the first of the types it wraps: the
+    /// last name of `T` in `T?`, of `K` in `[K: V]`, of `A` in `(A, B)?`; `nil` where that type is written as no
+    /// name, as `Any` is.
+    public let wrappedType: Position?
+    /// The arguments in the order written, trailing closures last; `nil` for a call written with `.init`.
+    public let arguments: [Argument]?
+
+    public enum Sugar: Sendable, Hashable, Codable {
+        case optional
+        case array
+        case dictionary
+    }
+
+    public enum Argument: Sendable, Equatable, Codable {
+        /// An argument written in the parentheses, or a trailing closure after the first, with its label.
+        case labeled(String?)
+        /// The first trailing closure, whose label is the parameter's it is passed to.
+        case trailingClosure
+    }
 }
 
 public struct Attribute: Sendable, Equatable, Codable {

@@ -178,14 +178,28 @@ struct DeclarationTests {
             ])
     }
 
-    @Test func selectorsAndCalleesThatAreNoNamesAreWhereTheyAreWritten() {
+    @Test func selectorsAndCallsThroughSugaredTypesAreWhereTheyAreWritten() {
         let facts = FileFacts(
             parsing: """
                 let s = #selector(T.act(_:))
                 let a = [Int](repeating: 0, count: f(1)) + { [1] }() + g.h(2)
+                let b = (Swift.Int?)(x: 1, 2) {} y: {}
+                let c = [K: [V]].init() + (A, B)?(z: 1) + Any?(w: 0) + h?(1)
                 """)
         #expect(facts.selectors == [Position(line: 1, column: 9)..<Position(line: 1, column: 29)])
-        #expect(facts.unnamedCallees == [Position(line: 2, column: 9), Position(line: 2, column: 44)])
+        #expect(
+            facts.sugaredTypeCalls.map { call in
+                "\(call.position.line):\(call.position.column) \(call.sugar) "
+                    + "\(call.wrappedType.map { "\($0.line):\($0.column)" } ?? "-") "
+                    + "\(call.arguments.map { $0.map { "\($0)" }.joined(separator: ",") } ?? "init")"
+            } == [
+                #"2:9 array 2:10 labeled(Optional("repeating")),labeled(Optional("count"))"#,
+                #"3:10 optional 3:16 labeled(Optional("x")),labeled(nil),trailingClosure,labeled(Optional("y"))"#,
+                "4:9 dictionary 4:10 init",
+                #"4:27 optional 4:28 labeled(Optional("z"))"#,
+                #"4:43 optional - labeled(Optional("w"))"#,
+                "4:56 optional 4:56 labeled(nil)",
+            ])
     }
 
     @Test func aDeclarationInAnABIAttributeIsNotOneOfTheFiles() {
