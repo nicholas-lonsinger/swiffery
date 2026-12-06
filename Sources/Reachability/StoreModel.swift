@@ -99,8 +99,8 @@ struct StoreModel {
     /// The model of the first-party code `tree` holds, from the non-system units of `contents` whose main file still
     /// exists and the records they name.
     ///
-    /// - Throws: `ScanError` when no such unit compiles a first-party file: the root is not where the store's sources
-    ///   are.
+    /// - Throws: `ScanError` when no such unit compiles a first-party file, as the root is not where the store's
+    ///   sources are, or when whether a file is first-party cannot be read.
     init(store contents: IndexStoreContents, tree: SourceTree) throws {
         var paths = FirstPartyPaths(tree: tree)
         var recordFiles: [String: (path: String, storedPath: String, isFirstParty: Bool, modules: Set<String>)] = [:]
@@ -111,7 +111,7 @@ struct StoreModel {
             guard let mainFile = unit.mainFile, FileManager.default.fileExists(atPath: mainFile) else {
                 continue
             }
-            if paths.firstPartyPath(of: mainFile) != nil {
+            if try paths.firstPartyPath(of: mainFile) != nil {
                 compilesFirstPartyFile = true
             }
             var dependencies = moduleDependencies[unit.moduleName, default: []]
@@ -119,7 +119,7 @@ struct StoreModel {
                 if dependency.kind == .unit {
                     dependencies.insert(dependency.moduleName)
                 } else if dependency.kind == .record, !dependency.isSystem {
-                    let firstPartyPath = paths.firstPartyPath(of: dependency.filePath)
+                    let firstPartyPath = try paths.firstPartyPath(of: dependency.filePath)
                     recordFiles[
                         dependency.name,
                         default: (firstPartyPath ?? dependency.filePath, dependency.filePath, firstPartyPath != nil, [])
@@ -264,11 +264,11 @@ private struct FirstPartyPaths {
         self.tree = tree
     }
 
-    mutating func firstPartyPath(of path: String) -> String? {
+    mutating func firstPartyPath(of path: String) throws -> String? {
         if let answer = answers[path] {
             return answer
         }
-        let answer = tree.firstPartyPath(of: path)
+        let answer = try tree.firstPartyPath(of: path)
         answers[path] = answer
         return answer
     }

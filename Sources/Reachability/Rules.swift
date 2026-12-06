@@ -1,4 +1,6 @@
+import Foundation
 import IndexStoreReader
+import ResourceReferences
 import SourceFacts
 
 /// The rules that decide what keeps a first-party declaration alive, each stated over what the store records and what
@@ -351,7 +353,7 @@ enum Rules {
         }.sorted().flatMap { mains[$0]! }
     }
 
-    /// The modules that run as programs: each compiles a file with top-level code, or a type in `entryPoints`.
+    /// The modules that run as programs: each compiles a file with top-level code, or a declaration in `entryPoints`.
     static func programs(_ codebase: Codebase, entryPoints: [Root]) -> Set<ModuleID> {
         let model = codebase.model
         var programs = Set(entryPoints.flatMap { model.records[$0.location.record].modules })
@@ -361,6 +363,65 @@ enum Rules {
             }
         }
         return programs
+    }
+
+    /// A class a resource file names is a root, as the system finds it by that name and instantiates it.
+    ///
+    /// The Objective-C runtime finds a Swift class by a bare name only when that is the class's runtime name, wherever
+    /// it is declared: the name `@_objcRuntimeName(Name)` gives it, else the one `@objc(Name)` does. It finds one by
+    /// `Module.Name` only when it is a top-level class with that Swift name in that module, whatever `@objc` name it
+    /// has, and neither generic nor `private` or `fileprivate`, whose runtime names hold more (`NSClassFromString` and
+    /// `Bundle.principalClass`, `swiftc` 6.4.2 on macOS 27). No file says which module `$(PRODUCT_MODULE_NAME)` is, so
+    /// such a name matches the top-level classes of that name in every module.
+    static func classesNamed(by resources: [ResourceFile], _ codebase: Codebase) -> [Root] {
+        let model = codebase.model
+        let generic = Set(
+            model.symbols.filter { $0.isDefined && $0.info.subkind == .swiftGenericTypeParam }.compactMap(\.parent))
+        var runtimeNamed: [String: [SymbolID]] = [:]
+        var topLevel: [String: [SymbolID]] = [:]
+        for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .class {
+            let declarations = codebase.declarations[id]
+            let isFilePrivate = declarations.contains {
+                $0.modifiers.contains { $0.name == "private" || $0.name == "fileprivate" }
+            }
+            if symbol.parent == nil, !generic.contains(id), !isFilePrivate {
+                topLevel[symbol.info.name, default: []].append(id)
+            }
+            let attributes = declarations.flatMap(\.attributes)
+            let runtimeName = ["_objcRuntimeName", "objc"].lazy.compactMap { name in
+                attributes.first { $0.name == name }?.arguments?.trimmingCharacters(in: .whitespaces)
+            }.first
+            if let runtimeName {
+                runtimeNamed[runtimeName, default: []].append(id)
+            }
+        }
+        var named: Set<ClassName> = []
+        var roots: [Root] = []
+        for name in resources.flatMap(\.classNames) where named.insert(name).inserted {
+            let classes: [SymbolID]
+            var module: ModuleID?
+            switch name {
+            case .runtime(let runtimeName):
+                classes = runtimeNamed[runtimeName, default: []]
+            case .qualified(.product, let swiftName):
+                classes = topLevel[swiftName, default: []]
+            case .qualified(.named(let moduleName), let swiftName):
+                guard let id = model.modules.firstIndex(of: moduleName) else {
+                    continue
+                }
+                classes = topLevel[swiftName, default: []]
+                module = id
+            case .unresolved:
+                continue
+            }
+            for id in classes {
+                for definition in model.symbols[id].definitions
+                where module.map(model.records[definition.location.record].modules.contains) ?? true {
+                    roots.append(Root(symbol: id, location: definition.location))
+                }
+            }
+        }
+        return roots
     }
 
     /// A type that conforms, itself, through first-party protocols or through a superclass, to a protocol of a module

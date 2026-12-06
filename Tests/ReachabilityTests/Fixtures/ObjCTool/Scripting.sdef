@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="Fixture Terminology">
+	<suite name="Fixture Suite" code="Fxtr" description="Classes the scripting system instantiates.">
+		<class name="application" code="capp" description="The application.">
+			<cocoa class="NSApplication"/>
+		</class>
+		<class name="thing" code="Fthg" description="A thing.">
+			<cocoa class="ScriptedThing"/>
+			<property name="label" code="Flbl" type="text" access="r" description="Its label."/>
+		</class>
+		<class name="nested thing" code="Fnth" description="A thing declared in a type.">
+			<cocoa class="NestedScriptedThing"/>
+		</class>
+		<class name="other thing" code="Foth" description="Another thing.">
+			<cocoa class="ScriptedBySwiftName"/>
+		</class>
+		<class name="runtime-named thing" code="Frth" description="A thing a runtime name names.">
+			<cocoa class="ScriptedRuntimeName"/>
+		</class>
+		<class name="renamed thing" code="Frnt" description="A thing whose Objective-C name is not its runtime name.">
+			<cocoa class="ScriptedObjCName"/>
+		</class>
+	</suite>
+</dictionary>

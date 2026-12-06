@@ -2,8 +2,8 @@ import IndexStoreReader
 import SourceFacts
 
 /// What one index store and the first-party files it compiled show to be unused, used only by tests or by debug-only
-/// code, or left undecided by code the store's build did not compile, and the `// swiffery:` directives that are wrong
-/// or change nothing.
+/// code, or left undecided by code the store's build did not compile, the `// swiffery:` directives that are wrong or
+/// change nothing, and the first-party resource files, and class names in them, the scan cannot read.
 public struct Scan: Sendable {
     /// Sorted by kind, path, line, column and subject.
     public let findings: [Finding]
@@ -12,7 +12,8 @@ public struct Scan: Sendable {
     ///
     /// - Parameter testModules: Modules to treat as tests besides those the store shows to be.
     /// - Throws: `ScanError` when no file the store compiles is under the root, a name in `testModules` is no module
-    ///   of the store, a first-party file cannot be read, or a file does not declare what the store defines in it.
+    ///   of the store, whether a compiled file is first-party cannot be read, a first-party file cannot be read, or a
+    ///   file does not declare what the store defines in it.
     public init(store contents: IndexStoreContents, tree: SourceTree, testModules: Set<String> = []) async throws {
         let model = try StoreModel(store: contents, tree: tree)
         let unknown = testModules.subtracting(model.modules)
@@ -21,6 +22,7 @@ public struct Scan: Sendable {
                 "the index store has no module named \(unknown.sorted().joined(separator: ", "))")
         }
         let codebase = try Codebase(model: model, files: await SourceParsing.facts(of: model.files))
+        let resources = ResourceFile.read(in: tree, compiled: model.files.map(\.path))
 
         var graph = RetentionGraph(ships: codebase.ships)
         Rules.references(codebase, into: &graph)
@@ -35,7 +37,7 @@ public struct Scan: Sendable {
         Rules.synthesizedCoding(codebase, into: &graph)
         Rules.discoveredProperties(codebase, into: &graph)
 
-        let entryPoints = Rules.entryPointTypes(codebase)
+        let entryPoints = Rules.entryPointTypes(codebase) + Rules.classesNamed(by: resources, codebase)
         let tests = Rules.testDeclarations(model)
         let testModules = model.testModules(
             definingTests: Set(tests.flatMap { model.records[$0.location.record].modules }),
@@ -61,7 +63,7 @@ public struct Scan: Sendable {
                         .superfluousIgnore, at: ignore.file, ignore.directive.position, subject: ignore.directive.text))
             }
         }
-        findings = (declarations + directives).sorted()
+        findings = (declarations + directives + resources.flatMap(\.findings)).sorted()
     }
 
     /// What `swiffery scan` prints: a section for each kind of finding, less the findings in files `excluded` matches.
@@ -73,7 +75,7 @@ public struct Scan: Sendable {
     }
 }
 
-/// Something a scan reports, at the source position where it is written.
+/// Something a scan reports, at the place in a file where it is written.
 public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
     public enum Kind: Sendable, Hashable, Comparable, CaseIterable {
         /// A declaration nothing uses.
@@ -92,6 +94,12 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         /// A comment beginning `// swiffery:` that spells no directive, or an `ignore:parameters` naming a parameter
         /// the declaration it is on lacks.
         case malformedDirective
+        /// A first-party resource file that cannot be read or parsed, or a directory under the root that cannot be
+        /// listed.
+        case unreadableResource
+        /// A class name in a resource file that no declaration is matched to: only a build can resolve it, the runtime
+        /// finds no class by it, or it is a mangled name the scan does not decode.
+        case unresolvedClassName
 
         /// The title of the report's section.
         var title: String {
@@ -102,26 +110,40 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
             case .superfluousIgnore: "Superfluous ignores"
             case .unattachedDirective: "Unattached directives"
             case .malformedDirective: "Malformed directives"
+            case .unreadableResource: "Unreadable resource files"
+            case .unresolvedClassName: "Unresolved class names in resource files"
             }
         }
+    }
+
+    /// Where in its file a finding is, as precisely as what it reports is known; cases in the order they sort.
+    public enum Place: Hashable, Sendable, Comparable {
+        /// The whole file: one that cannot be read, or a value in a format without lines.
+        case file
+        /// A line in a resource file, whose reader gives no column.
+        case line(Int)
+        /// A declaration's name, or a directive's comment.
+        case position(line: Int, column: Int)
     }
 
     public let kind: Kind
     /// The file's path relative to the root, its components joined by `/`.
     public let path: String
-    public let line: Int
-    public let column: Int
-    /// What is there: a declaration's kind and name, as `instance method 'reset()'`, or a directive as written.
+    public let place: Place
+    /// What is there: a declaration's kind and name, as `instance method 'reset()'`, a directive or a class name as
+    /// written, or why a resource file cannot be read.
     public let subject: String
 
     public var description: String {
-        "\(path):\(line):\(column): \(subject)"
+        switch place {
+        case .file: "\(path): \(subject)"
+        case .line(let line): "\(path):\(line): \(subject)"
+        case .position(let line, let column): "\(path):\(line):\(column): \(subject)"
+        }
     }
 
     public static func < (lhs: Finding, rhs: Finding) -> Bool {
-        (lhs.kind, lhs.path, lhs.line, lhs.column, lhs.subject) < (
-            rhs.kind, rhs.path, rhs.line, rhs.column, rhs.subject
-        )
+        (lhs.kind, lhs.path, lhs.place, lhs.subject) < (rhs.kind, rhs.path, rhs.place, rhs.subject)
     }
 }
 
@@ -360,8 +382,8 @@ private struct Listing {
 
     func finding(_ kind: Finding.Kind, at file: FileID, _ position: Position, subject: String) -> Finding {
         Finding(
-            kind: kind, path: codebase.model.files[file].path, line: position.line, column: position.column,
-            subject: subject)
+            kind: kind, path: codebase.model.files[file].path,
+            place: .position(line: position.line, column: position.column), subject: subject)
     }
 }
 

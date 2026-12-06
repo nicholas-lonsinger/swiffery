@@ -3,6 +3,7 @@ import Testing
 
 @testable import IndexStoreReader
 @testable import Reachability
+import ResourceReferences
 
 /// The modules in `Fixtures`, compiled by `swiftc` into an index store for each build, and the scan of each store.
 ///
@@ -59,6 +60,8 @@ struct FixtureScan: Sendable {
             Module(name: "TestSupport", directory: "TestSupport", role: .library),
             Module(name: "Tool", directory: "Tool", role: .executable),
             Module(name: "TestHost", directory: "TestHost", role: .executable),
+            Module(name: "Plugin", directory: "Plugin", role: .library),
+            Module(name: "Observer", directory: "Observer", role: .library),
             Module(name: "LibraryTests", directory: "LibraryTests", role: .tests),
             Module(name: "ProgramCore", directory: "ProgramCore", role: .library),
             Module(name: "Program", directory: "Program", role: .executable),
@@ -86,13 +89,29 @@ struct FixtureScan: Sendable {
     }()
 
     /// The modules the scan is told are tests.
-    static let namedTestModules: Set<String> = ["TestHost"]
+    static let namedTestModules: Set<String> = ["TestHost", "Observer"]
 
     /// The fixture sources each build compiles, relative to `Fixtures`.
     static func sourcePaths(_ build: Build) -> [String] {
         let modules = modules.filter { $0.builds.contains(build) }
         return Set(modules.flatMap { $0.directories.flatMap { sources(in: fixtures, $0) } }).sorted()
     }
+
+    /// The files in `Fixtures` in a format `ResourceFormat` reads, relative to `Fixtures`, which every scan reads.
+    static let resourcePaths: [String] = {
+        func files(in directory: String) -> [String] {
+            let directoryURL = directory.isEmpty ? fixtures : fixtures.appendingPathComponent(directory)
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: directoryURL.fileSystemPath)) ?? []
+            return names.flatMap { name in
+                let path = directory.isEmpty ? name : "\(directory)/\(name)"
+                var isDirectory: ObjCBool = false
+                _ = FileManager.default.fileExists(
+                    atPath: fixtures.appendingPathComponent(path).fileSystemPath, isDirectory: &isDirectory)
+                return isDirectory.boolValue ? files(in: path) : ResourceFormat(fileName: name) == nil ? [] : [path]
+            }
+        }
+        return files(in: "").sorted()
+    }()
 
     /// A Library source the build writes, compiles and deletes.
     static let deletedSource = "Library/Deleted.swift"
