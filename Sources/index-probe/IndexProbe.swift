@@ -5,7 +5,7 @@ struct IndexProbe: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "index-probe",
     abstract: "Print what a Swift index store holds.",
-    subcommands: [Summary.self, SymbolSearch.self, Units.self]
+    subcommands: [Summary.self, SymbolSearch.self, Units.self, FileDump.self, Sweep.self]
   )
 }
 
