@@ -14,8 +14,8 @@ extension Swiffery {
         static let configuration = CommandConfiguration(
             commandName: "scan",
             abstract: """
-                Print the first-party declarations nothing uses, those only tests or debug-only code reach, and the \
-                swiffery: directives that change nothing or are wrong.
+                Print the first-party declarations nothing uses, those only tests or debug-only code use, those code \
+                the build did not compile may use, and the swiffery: directives that change nothing or are wrong.
                 """)
 
         @Option(help: "The index store a build wrote.")

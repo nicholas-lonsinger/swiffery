@@ -1,8 +1,9 @@
 import IndexStoreReader
 import SourceFacts
 
-/// What one index store and the first-party files it compiled show to be unused, or reached only by tests or by code
-/// a release build leaves out, and the `// swiffery:` directives that are wrong or change nothing.
+/// What one index store and the first-party files it compiled show to be unused, used only by tests or by debug-only
+/// code, or left undecided by code the store's build did not compile, and the `// swiffery:` directives that are wrong
+/// or change nothing.
 public struct Scan: Sendable {
     /// Sorted by kind, path, line, column and subject.
     public let findings: [Finding]
@@ -42,23 +43,24 @@ public struct Scan: Sendable {
             programs: Rules.programs(codebase, entryPoints: entryPoints))
         let roots = Rules.topLevelCode(codebase) + entryPoints + Rules.discoveredTypes(codebase) + tests
         let ignores = codebase.ignores
+        let ignoredRoots = Rules.ignoredDeclarations(codebase, ignores)
 
-        // Declarations outside the analyzed code are alive, whatever uses them.
-        let outside = model.symbols.indices.filter { !model.symbols[$0].isDefined }
-        func liveness(from roots: [Rules.Root]) -> Liveness {
-            let production = roots.filter { root in
-                !model.records[root.location.record].modules.allSatisfy(testModules.contains)
-                    && codebase.ships(at: root.location)
-            }
-            return Liveness(
-                used: graph.alive(from: outside + production.map(\.symbol), onlyWhatShips: true),
-                reached: graph.alive(from: outside + roots.map(\.symbol), onlyWhatShips: false))
-        }
+        let traversals = Traversals(graph: graph, codebase: codebase, testModules: testModules)
         let listing = Listing(codebase: codebase, testModules: testModules)
-        let ignored = Rules.ignoredDeclarations(codebase, ignores)
-        let declarations = listing.findings(in: listing.sections(liveness(from: roots + ignored)))
-        let withoutIgnores = listing.sections(liveness(from: roots))
-        let directives = listing.directiveFindings(ignores: ignores, sectionsWithoutThem: withoutIgnores)
+        let liveness = traversals.liveness(from: roots + ignoredRoots.joined())
+        let declarations = listing.findings(in: listing.sections(liveness))
+        var withoutIgnores = traversals.liveness(from: roots)
+        let sectionsWithoutIgnores = listing.sections(withoutIgnores)
+        var directives = listing.malformedAndUnattachedDirectives()
+        for (ignore, roots) in zip(ignores, ignoredRoots) where ignore.coversCompiledCode {
+            if !listing.changesSections(
+                from: sectionsWithoutIgnores, keepingAlive: roots, besides: &withoutIgnores, traversals)
+            {
+                directives.append(
+                    listing.finding(
+                        .superfluousIgnore, at: ignore.file, ignore.directive.position, subject: ignore.directive.text))
+            }
+        }
         findings = (declarations + directives).sorted()
     }
 
@@ -76,20 +78,27 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
     public enum Kind: Sendable, Hashable, Comparable, CaseIterable {
         /// A declaration nothing uses.
         case unused
-        /// A declaration a release build compiles that only tests, or code only a debug build compiles, reach.
-        case reachedOnlyByTests
-        /// An ignore directive on code that is used without it.
+        /// A declaration a release build may compile that, of the code the store's build compiled, only tests or code
+        /// a release build leaves out use.
+        case usedOnlyByTestsOrDebugCode
+        /// A declaration this store gives no verdict on: no code it compiled uses it in the build the verdict is about,
+        /// and code it did not compile may, as that code names it, or names a declaration that uses it.
+        case undecided
+        /// An ignore directive on code this store compiled that changes no declaration's finding when it is the only
+        /// one.
         case superfluousIgnore
         /// A directive written where nothing takes it.
         case unattachedDirective
-        /// A comment beginning `// swiffery:` that spells no directive.
+        /// A comment beginning `// swiffery:` that spells no directive, or an `ignore:parameters` naming a parameter
+        /// the declaration it is on lacks.
         case malformedDirective
 
         /// The title of the report's section.
         var title: String {
             switch self {
             case .unused: "Unused"
-            case .reachedOnlyByTests: "Reached only by tests"
+            case .usedOnlyByTestsOrDebugCode: "Used only by tests or debug-only code"
+            case .undecided: "Undecided, as code this build did not compile may use them"
             case .superfluousIgnore: "Superfluous ignores"
             case .unattachedDirective: "Unattached directives"
             case .malformedDirective: "Malformed directives"
@@ -116,42 +125,119 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
     }
 }
 
-/// What a traversal from a set of roots keeps alive: in a release build, from the roots that are not tests, and in a
-/// debug build, from all of them.
+/// What the scan's traversals keep alive, in each build a verdict is about.
 private struct Liveness {
-    let used: [Bool]
-    let reached: [Bool]
+    /// In a build without `DEBUG`, from the roots that are not tests: what the compiled code that ships uses.
+    var used: [Bool]
+    /// As `used`, with each declaration named in code this store did not compile that such a build may compile, outside
+    /// the test modules, as a root besides.
+    var possiblyUsed: [Bool]
+    /// In this store's build, from every root.
+    var reached: [Bool]
+    /// As `reached`, with each declaration named in code this store did not compile as a root besides.
+    var possiblyReached: [Bool]
+}
+
+/// The retention graph, and the roots that every traversal of it starts from.
+private struct Traversals {
+    private let graph: RetentionGraph
+    private let codebase: Codebase
+    private let testModules: Set<ModuleID>
+    /// The declarations outside the analyzed code, alive whatever uses them.
+    private let outside: [SymbolID]
+    /// What the names in the clauses this store did not compile may refer to: those a build without `DEBUG` may
+    /// compile outside the test modules, and all of them.
+    private let namedWhereShipping: [SymbolID]
+    private let namedAnywhere: [SymbolID]
+
+    init(graph: RetentionGraph, codebase: Codebase, testModules: Set<ModuleID>) {
+        self.graph = graph
+        self.codebase = codebase
+        self.testModules = testModules
+        let model = codebase.model
+        outside = model.symbols.indices.filter { !model.symbols[$0].isDefined }
+        let productionFiles = Set(
+            model.records.filter { !$0.modules.allSatisfy(testModules.contains) }.compactMap(\.file))
+        let files = codebase.files
+        namedWhereShipping = Rules.namedDeclarations(
+            model,
+            codebase.namesInUncompiledClauses { file, clause in
+                productionFiles.contains(file) && !files[file].isLeftOut(without: Codebase.debugFlag, in: clause)
+            })
+        namedAnywhere = Rules.namedDeclarations(model, codebase.namesInUncompiledClauses { _, _ in true })
+    }
+
+    func liveness(from roots: [Rules.Root]) -> Liveness {
+        let used = graph.alive(from: outside + roots.filter(isProduction).map(\.symbol), onlyWhatShips: true)
+        var possiblyUsed = used
+        graph.keepAlive(from: namedWhereShipping, in: &possiblyUsed, onlyWhatShips: true)
+        let reached = graph.alive(from: outside + roots.map(\.symbol), onlyWhatShips: false)
+        var possiblyReached = reached
+        graph.keepAlive(from: namedAnywhere, in: &possiblyReached, onlyWhatShips: false)
+        return Liveness(used: used, possiblyUsed: possiblyUsed, reached: reached, possiblyReached: possiblyReached)
+    }
+
+    /// Marks in `liveness` what `roots` keep alive besides, and returns what it marked in each view.
+    func keepAlive(from roots: [Rules.Root], in liveness: inout Liveness) -> Liveness.Marks {
+        let production = roots.filter(isProduction).map(\.symbol)
+        let all = roots.map(\.symbol)
+        return Liveness.Marks(
+            used: graph.keepAlive(from: production, in: &liveness.used, onlyWhatShips: true),
+            possiblyUsed: graph.keepAlive(from: production, in: &liveness.possiblyUsed, onlyWhatShips: true),
+            reached: graph.keepAlive(from: all, in: &liveness.reached, onlyWhatShips: false),
+            possiblyReached: graph.keepAlive(from: all, in: &liveness.possiblyReached, onlyWhatShips: false))
+    }
+
+    /// Whether a root keeps what it roots alive in a build without `DEBUG`: it is outside the test modules, and such a
+    /// build may compile the code that makes it a root.
+    private func isProduction(_ root: Rules.Root) -> Bool {
+        !codebase.model.records[root.location.record].modules.allSatisfy(testModules.contains)
+            && codebase.ships(at: root.location)
+    }
+}
+
+extension Liveness {
+    /// What one traversal marked in each view.
+    struct Marks {
+        let used: [SymbolID]
+        let possiblyUsed: [SymbolID]
+        let reached: [SymbolID]
+        let possiblyReached: [SymbolID]
+
+        var all: some Sequence<SymbolID> {
+            [used, possiblyUsed, reached, possiblyReached].joined()
+        }
+    }
+
+    mutating func unmark(_ marks: Marks) {
+        marks.used.forEach { used[$0] = false }
+        marks.possiblyUsed.forEach { possiblyUsed[$0] = false }
+        marks.reached.forEach { reached[$0] = false }
+        marks.possiblyReached.forEach { possiblyReached[$0] = false }
+    }
 }
 
 /// The declarations a report can list, by the place they are written; a file compiled into two modules defines a
 /// declaration twice at one place.
 private struct Listing {
-    fileprivate struct Place: Hashable {
-        let file: FileID
-        let position: Position
-
-        init(_ definition: StoreModel.Definition) {
-            file = definition.file
-            position = definition.location.position
-        }
-    }
-
     private let codebase: Codebase
     private let testModules: Set<ModuleID>
     /// Every declaration defined at each place, implicit ones included.
-    private var declared: [Place: [SymbolID]] = [:]
+    private var declared: [FilePosition: [SymbolID]] = [:]
     /// The declarations at each place a finding can name.
-    private var listed: [Place: [SymbolID]] = [:]
-    /// Whether a build without `DEBUG` compiles what is written at each listed place.
-    private var ships: [Place: Bool] = [:]
+    private var listed: [FilePosition: [SymbolID]] = [:]
+    /// Whether what is written at each listed place is production code: a build without `DEBUG` may compile it, and a
+    /// declaration there is outside the test modules.
+    private var isProduction: [FilePosition: Bool] = [:]
 
     init(codebase: Codebase, testModules: Set<ModuleID>) {
         self.codebase = codebase
         self.testModules = testModules
+        var ships: [FilePosition: Bool] = [:]
         for (id, symbol) in codebase.model.symbols.enumerated() {
             let isListed = symbol.info.reportedKind != nil && !symbol.isAccessor
             for definition in symbol.definitions {
-                let place = Place(definition)
+                let place = FilePosition(definition)
                 declared[place, default: []].append(id)
                 if isListed, !definition.isImplicit {
                     listed[place, default: []].append(id)
@@ -159,26 +245,61 @@ private struct Listing {
                 }
             }
         }
+        for (place, symbols) in listed {
+            isProduction[place] = ships[place]! && !symbols.allSatisfy(isInTestModules)
+        }
     }
 
     /// The section each listed place belongs in, before a listed type stands for its members; a place that belongs in
     /// none is left out.
-    ///
-    /// A place is unused when nothing reaches a declaration there. It is reached only by tests when something does,
-    /// nothing that ships does, a release build compiles it, and a declaration there is outside the test modules.
-    func sections(_ liveness: Liveness) -> [Place: Finding.Kind] {
-        var sections: [Place: Finding.Kind] = [:]
-        for (place, symbols) in listed {
-            let declarations = declared[place]!
-            if declarations.contains(where: { liveness.used[$0] }) {
-                continue
-            } else if !declarations.contains(where: { liveness.reached[$0] }) {
-                sections[place] = .unused
-            } else if ships[place]!, !symbols.allSatisfy(isInTestModules) {
-                sections[place] = .reachedOnlyByTests
-            }
+    func sections(_ liveness: Liveness) -> [FilePosition: Finding.Kind] {
+        var sections: [FilePosition: Finding.Kind] = [:]
+        for place in listed.keys {
+            sections[place] = section(of: place, liveness)
         }
         return sections
+    }
+
+    /// The section a listed place belongs in.
+    ///
+    /// Production code is used when what ships keeps a declaration there alive; else undecided when code this store did
+    /// not compile that may ship may use it; else used only by tests or debug-only code when something compiled keeps
+    /// it alive. Any other code, which no release build uses, is listed only when nothing compiled keeps it alive. Code
+    /// nothing compiled keeps alive is undecided when code this store did not compile may use it, and unused otherwise.
+    private func section(of place: FilePosition, _ liveness: Liveness) -> Finding.Kind? {
+        let declarations = declared[place]!
+        func isAlive(in view: [Bool]) -> Bool {
+            declarations.contains { view[$0] }
+        }
+        if isAlive(in: liveness.used) {
+            return nil
+        }
+        if isProduction[place]! {
+            if isAlive(in: liveness.possiblyUsed) {
+                return .undecided
+            }
+            if isAlive(in: liveness.reached) {
+                return .usedOnlyByTestsOrDebugCode
+            }
+        } else if isAlive(in: liveness.reached) {
+            return nil
+        }
+        return isAlive(in: liveness.possiblyReached) ? .undecided : .unused
+    }
+
+    /// Whether keeping alive what `roots` keep alive, besides what `liveness` holds, moves a listed place out of the
+    /// section `sections`, the sections of `liveness`, put it in; `liveness` is left as it was.
+    func changesSections(
+        from sections: [FilePosition: Finding.Kind], keepingAlive roots: [Rules.Root], besides liveness: inout Liveness,
+        _ traversals: Traversals
+    ) -> Bool {
+        let marks = traversals.keepAlive(from: roots, in: &liveness)
+        defer { liveness.unmark(marks) }
+        return marks.all.contains { symbol in
+            codebase.model.symbols[symbol].definitions.map(FilePosition.init).contains { place in
+                listed[place] != nil && section(of: place, liveness) != sections[place]
+            }
+        }
     }
 
     private func isInTestModules(_ symbol: SymbolID) -> Bool {
@@ -189,13 +310,13 @@ private struct Listing {
 
     /// The findings of each section; a member of a type listed in the same section goes unlisted, the type standing
     /// for it.
-    func findings(in sections: [Place: Finding.Kind]) -> [Finding] {
+    func findings(in sections: [FilePosition: Finding.Kind]) -> [Finding] {
         let model = codebase.model
         func isListedType(around symbol: SymbolID, in kind: Finding.Kind) -> Bool {
             var type = model.enclosingType(of: symbol)
             while let enclosing = type {
                 if model.symbols[enclosing].definitions.contains(where: {
-                    !$0.isImplicit && sections[Place($0)] == kind
+                    !$0.isImplicit && sections[FilePosition($0)] == kind
                 }) {
                     return true
                 }
@@ -206,16 +327,20 @@ private struct Listing {
         return sections.filter { place, kind in !listed[place]!.contains { isListedType(around: $0, in: kind) } }
             .map { place, kind in
                 listed[place]!.map { symbol in
-                    let info = model.symbols[symbol].info
-                    return finding(
-                        kind, at: place.file, place.position, subject: "\(info.reportedKind!) '\(info.name)'")
+                    finding(kind, at: place.file, place.position, subject: subject(of: symbol))
                 }.min()!
             }
     }
 
-    /// Each malformed and unattached directive, and each ignore directive that covers declarations a report could list
-    /// but that, in `sectionsWithoutThem`, which no ignore directive kept alive, are in no section.
-    func directiveFindings(ignores: [Ignore], sectionsWithoutThem sections: [Place: Finding.Kind]) -> [Finding] {
+    /// A declaration's kind, as the source writes it where the store's kind covers several, and its name.
+    private func subject(of symbol: SymbolID) -> String {
+        let info = codebase.model.symbols[symbol].info
+        let kind = codebase.declarations[symbol].contains { $0.kind == .actor } ? "actor" : info.reportedKind!
+        return "\(kind) '\(info.name)'"
+    }
+
+    /// Each malformed and unattached directive.
+    func malformedAndUnattachedDirectives() -> [Finding] {
         var findings: [Finding] = []
         for (file, facts) in codebase.files.enumerated() {
             for directive in facts.directives {
@@ -223,26 +348,17 @@ private struct Listing {
                 case .unattached:
                     findings.append(
                         finding(.unattachedDirective, at: file, directive.position, subject: directive.text))
-                case .malformed:
+                case .malformed, .missingParameters:
                     findings.append(finding(.malformedDirective, at: file, directive.position, subject: directive.text))
-                case .file, .declarations, .import, .parameters, .missingParameters:
+                case .file, .declarations, .import, .parameters:
                     break
                 }
-            }
-        }
-        let places = Dictionary(grouping: listed.keys, by: \.file)
-        for ignore in ignores {
-            let covered = places[ignore.file, default: []].filter { ignore.covers($0.position) }
-            if !covered.isEmpty, covered.allSatisfy({ sections[$0] == nil }) {
-                findings.append(
-                    finding(
-                        .superfluousIgnore, at: ignore.file, ignore.directive.position, subject: ignore.directive.text))
             }
         }
         return findings
     }
 
-    private func finding(_ kind: Finding.Kind, at file: FileID, _ position: Position, subject: String) -> Finding {
+    func finding(_ kind: Finding.Kind, at file: FileID, _ position: Position, subject: String) -> Finding {
         Finding(
             kind: kind, path: codebase.model.files[file].path, line: position.line, column: position.column,
             subject: subject)

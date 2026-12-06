@@ -5,6 +5,9 @@ struct Ignore {
     let file: FileID
     let directive: Directive
     let extent: Extent
+    /// Whether this store compiled any of what it covers: `false` for one whose declarations are all in clauses this
+    /// store did not compile.
+    let coversCompiledCode: Bool
 
     enum Extent {
         case file
@@ -28,11 +31,12 @@ extension Codebase {
             facts.directives.compactMap { directive -> Ignore? in
                 switch directive.effect {
                 case .file:
-                    Ignore(file: file, directive: directive, extent: .file)
+                    Ignore(file: file, directive: directive, extent: .file, coversCompiledCode: true)
                 case .declarations(let indices):
                     Ignore(
                         file: file, directive: directive,
-                        extent: .declarations(indices.map { facts.declarations[$0].range }))
+                        extent: .declarations(indices.map { facts.declarations[$0].range }),
+                        coversCompiledCode: indices.contains { isCompiled(facts.declarations[$0].clause, in: file) })
                 case .import, .parameters, .unattached, .malformed, .missingParameters:
                     nil
                 }

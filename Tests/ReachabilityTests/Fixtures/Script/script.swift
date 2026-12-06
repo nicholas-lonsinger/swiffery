@@ -6,3 +6,9 @@ print("script")
 func scriptWarmUp() -> Int {
     1
 }
+
+#if os(FreeBSD)
+import CommandCore
+
+coreNamedOnAnotherOS()
+#endif

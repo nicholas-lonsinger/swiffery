@@ -27,18 +27,20 @@ public struct FileFacts: Sendable, Equatable, Codable {
     }
 
     /// Whether a build without the compilation flag `flag` leaves out the code written in `clause`, or outside every
-    /// clause when it is `nil`, and compiles nothing in its place: whatever else holds, that build compiles no clause
-    /// of the `#if` block of the clause or of a clause around it.
+    /// clause when it is `nil`, whatever else holds: with `flag` unset, the condition under which the clause, or a
+    /// clause around it, is compiled cannot hold.
+    ///
+    /// A clause is compiled when its own condition holds and that of no earlier clause of its block does. Each such
+    /// condition is evaluated in three-valued logic, every condition but `flag` unknown; so one that fails only because
+    /// two unknown conditions contradict each other, as `X && !X` does, is taken as one that may hold.
     public func isLeftOut(without flag: String, in clause: Int?) -> Bool {
         var current = clause
         while let index = current {
-            let block = clauses.indices.filter { clauses[$0].block == clauses[index].block }
-            // A clause compiles when its own condition holds and none of the earlier ones in its block does.
-            let mayCompile = block.indices.contains { position in
-                clauses[block[position]].condition?.expression.value(unsetting: flag) != false
-                    && !block[..<position].contains { clauses[$0].condition?.expression.value(unsetting: flag) == true }
-            }
-            if !mayCompile {
+            let earlier = clauses[clauses[index].block..<index].filter { $0.block == clauses[index].block }
+            let compiles = Condition.Expression.all(
+                [clauses[index].condition?.expression ?? .boolean(true)]
+                    + earlier.map { .not($0.condition?.expression ?? .boolean(true)) })
+            if compiles.value(unsetting: flag) == false {
                 return true
             }
             current = clauses[index].parent
@@ -138,8 +140,8 @@ public struct Declaration: Sendable, Equatable, Codable {
     /// The attributes written on the declaration, those inside an `#if` in the attribute list included.
     public let attributes: [Attribute]
     public let modifiers: [Modifier]
-    /// The inheritance clause's entries as written, such as `Equatable` or `@unchecked Sendable`.
-    public let inheritance: [String]
+    /// The inheritance clause's entries.
+    public let inheritance: [InheritedType]
     public let body: Body
     /// Whether the declaration is an initializer whose body calls `super.init` or `self.init`, other than in a
     /// declaration written inside it.
@@ -212,6 +214,14 @@ public struct Attribute: Sendable, Equatable, Codable {
     public let clause: Int?
 }
 
+public struct InheritedType: Sendable, Equatable, Codable {
+    /// The type as written, such as `Equatable` or `@unchecked Sendable`.
+    public let name: String
+    /// Where the index records a reference to the declaration the type names: its name, or the last name of a
+    /// qualified one.
+    public let position: Position
+}
+
 public struct Modifier: Sendable, Equatable, Codable {
     /// The keyword, such as `private`, `static` or `override`.
     public let name: String
@@ -245,6 +255,10 @@ public struct Clause: Sendable, Equatable, Codable {
     public let block: Int
     /// `nil` for `#else`.
     public let condition: Condition?
+    /// The names the code the clause encloses may refer to a declaration by, outside the `#if` blocks inside it: each
+    /// identifier or operator other than a declaration's, a parameter's or a label's own name, as written without
+    /// backticks; `init` and `Self` where they are referred to; and `subscript` where a subscript is called.
+    public let names: Set<String>
 }
 
 public struct Condition: Sendable, Equatable, Codable {

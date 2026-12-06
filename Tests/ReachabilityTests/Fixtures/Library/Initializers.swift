@@ -43,3 +43,33 @@ public final class Spur: Wheel {
         _ = spare
     }
 }
+
+open class Frame {
+    // Runs as the initializer a class declared in a body inherits.
+    public init() {}
+}
+
+open class Pane {
+    // Runs as the implicit `super.init()` of an initializer a class declared in a body writes.
+    public init() {}
+}
+
+open class Sheet {
+    public init() {} // expect: unused initializer 'init()'
+
+    public init(margin: Int) {}
+}
+
+public func buildLocalSubclasses() -> Int {
+    class Window: Frame {}
+    class Split: Pane {
+        init(size: Int) {}
+    }
+    class Page: Sheet {
+        init(size: Int) {
+            super.init(margin: size)
+        }
+    }
+    _ = (Window(), Split(size: 1), Page(size: 2))
+    return 1
+}

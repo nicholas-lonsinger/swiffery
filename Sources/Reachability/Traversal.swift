@@ -3,11 +3,11 @@
 struct RetentionGraph {
     private struct Edge {
         let kept: SymbolID
-        /// Whether a build without `DEBUG` compiles the code that makes the edge.
+        /// Whether a build without `DEBUG` may compile the code that makes the edge.
         let ships: Bool
     }
 
-    /// For each declaration, whether a build without `DEBUG` compiles it.
+    /// For each declaration, whether a build without `DEBUG` may compile it.
     private let ships: [Bool]
     private var keeps: [[Edge]]
     private var keepsWithPartner: [[(partner: SymbolID, kept: SymbolID)]]
@@ -31,15 +31,26 @@ struct RetentionGraph {
     /// declaration nor an edge such a build does not compile keeps anything alive.
     func alive(from roots: some Sequence<SymbolID>, onlyWhatShips: Bool) -> [Bool] {
         var isAlive = [Bool](repeating: false, count: keeps.count)
-        var pending: [SymbolID] = []
+        keepAlive(from: roots, in: &isAlive, onlyWhatShips: onlyWhatShips)
+        return isAlive
+    }
+
+    /// Marks in `isAlive`, which holds what the same traversal keeps alive from other roots, what `roots` keep alive
+    /// besides, and returns what it marked.
+    @discardableResult
+    func keepAlive(from roots: some Sequence<SymbolID>, in isAlive: inout [Bool], onlyWhatShips: Bool) -> [SymbolID] {
+        var marked: [SymbolID] = []
         func mark(_ symbol: SymbolID) {
             if !isAlive[symbol], !onlyWhatShips || ships[symbol] {
                 isAlive[symbol] = true
-                pending.append(symbol)
+                marked.append(symbol)
             }
         }
         roots.forEach(mark)
-        while let symbol = pending.popLast() {
+        var next = 0
+        while next < marked.count {
+            let symbol = marked[next]
+            next += 1
             for edge in keeps[symbol] where !onlyWhatShips || edge.ships {
                 mark(edge.kept)
             }
@@ -47,6 +58,6 @@ struct RetentionGraph {
                 mark(kept)
             }
         }
-        return isAlive
+        return marked
     }
 }

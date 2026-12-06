@@ -4,12 +4,20 @@ import Testing
 @testable import IndexStoreReader
 @testable import Reachability
 
-/// The modules in `Fixtures`, compiled by `swiftc` into one index store, and the scan of that store.
+/// The modules in `Fixtures`, compiled by `swiftc` into an index store for each build, and the scan of each store.
 ///
-/// The fixtures are copied to a temporary directory, which is the scan's root, so that a file can be compiled and then
+/// The fixtures are copied to a temporary directory, which is the scans' root, so that a file can be compiled and then
 /// deleted, as an incremental build leaves its unit behind.
 struct FixtureScan: Sendable {
     @TaskLocal static var current: FixtureScan?
+
+    /// A build the fixtures compile in, into a store of its own.
+    enum Build: String, Sendable, CaseIterable {
+        /// With `-D DEBUG`, as the stores the scan reads usually are: every module compiles in it.
+        case debug
+        /// Without `DEBUG`: the modules whose findings depend on it compile in it too.
+        case release
+    }
 
     /// A fixture module: the directories of `Fixtures` that hold its sources, and how it compiles.
     struct Module: Sendable {
@@ -25,11 +33,19 @@ struct FixtureScan: Sendable {
         let name: String
         let directories: [String]
         let role: Role
+        /// The compilation flags it sets besides `DEBUG`.
+        let flags: [String]
+        let builds: Set<Build>
 
-        init(name: String, directory: String, role: Role, alsoCompiling otherDirectories: [String] = []) {
+        init(
+            name: String, directory: String, role: Role, alsoCompiling otherDirectories: [String] = [],
+            flags: [String] = [], builds: Set<Build> = [.debug]
+        ) {
             self.name = name
             directories = [directory] + otherDirectories
             self.role = role
+            self.flags = flags
+            self.builds = builds
         }
     }
 
@@ -39,7 +55,7 @@ struct FixtureScan: Sendable {
             Module(name: "Dependency", directory: "SourcePackages/checkouts/Dependency", role: .library),
             Module(name: "Library", directory: "Library", role: .library, alsoCompiling: ["DerivedSources.noindex"]),
             Module(name: "TwinA", directory: "Twin", role: .library),
-            Module(name: "TwinB", directory: "Twin", role: .library),
+            Module(name: "TwinB", directory: "Twin", role: .library, alsoCompiling: ["TwinB"], flags: ["TWIN_B"]),
             Module(name: "TestSupport", directory: "TestSupport", role: .library),
             Module(name: "Tool", directory: "Tool", role: .executable),
             Module(name: "TestHost", directory: "TestHost", role: .executable),
@@ -50,7 +66,14 @@ struct FixtureScan: Sendable {
             Module(name: "CommandCore", directory: "CommandCore", role: .library),
             Module(name: "Command", directory: "Command", role: .mainType),
             Module(name: "CommandTests", directory: "CommandTests", role: .tests),
+            Module(name: "MainOwn", directory: "MainOwn", role: .mainType),
+            Module(name: "MainExtension", directory: "MainExtension", role: .mainType),
+            Module(name: "MainSuperclass", directory: "MainSuperclass", role: .mainType),
+            Module(name: "MainRefined", directory: "MainRefined", role: .mainType),
             Module(name: "Script", directory: "Script", role: .executable),
+            Module(name: "Conditional", directory: "Conditional", role: .executable, builds: [.debug, .release]),
+            Module(
+                name: "ConditionalTests", directory: "ConditionalTests", role: .tests, builds: [.debug, .release]),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
@@ -65,68 +88,82 @@ struct FixtureScan: Sendable {
     /// The modules the scan is told are tests.
     static let namedTestModules: Set<String> = ["TestHost"]
 
-    /// The fixture sources this platform compiles, relative to `Fixtures`.
-    static let sourcePaths: [String] = Set(
-        modules.flatMap { $0.directories.flatMap { sources(in: fixtures, $0) } }
-    ).sorted()
+    /// The fixture sources each build compiles, relative to `Fixtures`.
+    static func sourcePaths(_ build: Build) -> [String] {
+        let modules = modules.filter { $0.builds.contains(build) }
+        return Set(modules.flatMap { $0.directories.flatMap { sources(in: fixtures, $0) } }).sorted()
+    }
 
     /// A Library source the build writes, compiles and deletes.
     static let deletedSource = "Library/Deleted.swift"
 
     static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
 
-    /// Where the fixtures were copied: the scan's root.
+    /// Where the fixtures were copied: the scans' root.
     let root: String
-    let store: String
+    /// What the debug build's store holds.
     let contents: IndexStoreContents
-    let scan: Scan
+    let scans: [Build: Scan]
+
+    /// The scan of the debug build's store.
+    var scan: Scan {
+        scans[.debug]!
+    }
 
     static func build(in directory: URL) async throws -> FixtureScan {
         let root = directory.appendingPathComponent("sources")
-        let modulesDirectory = directory.appendingPathComponent("modules")
-        let store = directory.appendingPathComponent("store").fileSystemPath
-        try FileManager.default.createDirectory(at: modulesDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixtures, to: root)
         let deleted = root.appendingPathComponent(deletedSource)
         try "public typealias Deleted = NamedOnlyByADeletedFile\n".write(to: deleted, atomically: true, encoding: .utf8)
 
         let compiler = try Toolchain.swiftcOnPath()
         let testingArguments = try Self.testingArguments(swiftc: compiler)
-        for module in modules {
-            let objects = directory.appendingPathComponent("objects").appendingPathComponent(module.name)
-            try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
-            // A debug build, as the stores the scan reads are.
-            var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath, "-D", "DEBUG"]
-            arguments += ["-index-store-path", store, "-c"]
-            arguments += module.directories.flatMap { sources(in: root, $0) }
-                .map { root.appendingPathComponent($0).fileSystemPath }
-            let interface = modulesDirectory.appendingPathComponent("\(module.name).swiftmodule")
-            switch module.role {
-            case .library:
-                arguments += ["-parse-as-library", "-emit-module", "-emit-module-path", interface.fileSystemPath]
-            case .executable:
-                // A test module imports the executable it tests with `@testable import`.
-                arguments += ["-emit-module", "-emit-module-path", interface.fileSystemPath, "-enable-testing"]
-            case .mainType:
-                arguments += [
-                    "-parse-as-library", "-emit-module", "-emit-module-path", interface.fileSystemPath,
-                    "-enable-testing",
-                ]
-            case .tests:
-                arguments += ["-parse-as-library"] + testingArguments
+        for build in Build.allCases {
+            let output = directory.appendingPathComponent(build.rawValue)
+            let modulesDirectory = output.appendingPathComponent("modules")
+            try FileManager.default.createDirectory(at: modulesDirectory, withIntermediateDirectories: true)
+            for module in modules where module.builds.contains(build) {
+                let objects = output.appendingPathComponent("objects").appendingPathComponent(module.name)
+                try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
+                var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath]
+                arguments += ((build == .debug ? ["DEBUG"] : []) + module.flags).flatMap { ["-D", $0] }
+                arguments += ["-index-store-path", output.appendingPathComponent("store").fileSystemPath, "-c"]
+                arguments += module.directories.flatMap { sources(in: root, $0) }
+                    .map { root.appendingPathComponent($0).fileSystemPath }
+                let interface = modulesDirectory.appendingPathComponent("\(module.name).swiftmodule")
+                switch module.role {
+                case .library:
+                    arguments += ["-parse-as-library", "-emit-module", "-emit-module-path", interface.fileSystemPath]
+                case .executable:
+                    // A test module imports the executable it tests with `@testable import`.
+                    arguments += ["-emit-module", "-emit-module-path", interface.fileSystemPath, "-enable-testing"]
+                case .mainType:
+                    arguments += [
+                        "-parse-as-library", "-emit-module", "-emit-module-path", interface.fileSystemPath,
+                        "-enable-testing",
+                    ]
+                case .tests:
+                    arguments += ["-parse-as-library"] + testingArguments
+                }
+                let result = try Toolchain.run(compiler, arguments, in: objects.fileSystemPath)
+                try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
             }
-            let result = try Toolchain.run(compiler, arguments, in: objects.fileSystemPath)
-            try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
         }
         try FileManager.default.removeItem(at: deleted)
 
-        let contents = try IndexStoreLibrary().readStore(at: store, includingSystemRecords: false)
-        return FixtureScan(
-            root: root.fileSystemPath,
-            store: store,
-            contents: contents,
-            scan: try await Scan(
-                store: contents, tree: SourceTree(root: root.fileSystemPath), testModules: namedTestModules))
+        let tree = try SourceTree(root: root.fileSystemPath)
+        var contents: [Build: IndexStoreContents] = [:]
+        var scans: [Build: Scan] = [:]
+        for build in Build.allCases {
+            let store = directory.appendingPathComponent(build.rawValue).appendingPathComponent("store")
+            contents[build] = try IndexStoreLibrary().readStore(at: store.fileSystemPath, includingSystemRecords: false)
+            let testModules = namedTestModules.filter { name in
+                modules.contains { $0.name == name && $0.builds.contains(build) }
+            }
+            scans[build] = try await Scan(store: contents[build]!, tree: tree, testModules: testModules)
+        }
+        return FixtureScan(root: root.fileSystemPath, contents: contents[.debug]!, scans: scans)
     }
 
     /// The Swift sources directly in a directory of `root`, relative to `root`.

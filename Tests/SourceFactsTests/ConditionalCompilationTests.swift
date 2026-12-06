@@ -35,11 +35,11 @@ struct ConditionalCompilationTests {
         }
         #expect(
             facts.clauses == [
-                Clause(range: range(1, 1, 2, 12), parent: nil, block: 0, condition: debug),
-                Clause(range: range(3, 1, 11, 2), parent: nil, block: 0, condition: platform),
-                Clause(range: range(6, 5, 7, 16), parent: 1, block: 2, condition: swift6),
-                Clause(range: range(8, 5, 9, 16), parent: 1, block: 2, condition: nil),
-                Clause(range: range(12, 1, 13, 12), parent: nil, block: 0, condition: nil),
+                Clause(range: range(1, 1, 2, 12), parent: nil, block: 0, condition: debug, names: []),
+                Clause(range: range(3, 1, 11, 2), parent: nil, block: 0, condition: platform, names: ["AppKit"]),
+                Clause(range: range(6, 5, 7, 16), parent: 1, block: 2, condition: swift6, names: []),
+                Clause(range: range(8, 5, 9, 16), parent: 1, block: 2, condition: nil, names: []),
+                Clause(range: range(12, 1, 13, 12), parent: nil, block: 0, condition: nil, names: []),
             ])
         func innermost(_ line: Int, _ column: Int) -> Int? {
             facts.innermostClause(containing: Position(line: line, column: column))
@@ -62,20 +62,24 @@ struct ConditionalCompilationTests {
 
     /// Each case is code written inside nested `#if` blocks, innermost last, and whether a build without `DEBUG`
     /// leaves it out.
-    @Test(arguments: [
+    static let nestedConditions: [([String], Bool)] = [
         (["DEBUG"], true),
         (["!DEBUG"], false),
         (["DEBUG && os(macOS)"], true),
         (["DEBUG || os(macOS)"], false),
         (["!(!DEBUG || TESTING)"], true),
+        (["!(DEBUG || TESTING)"], false),
         (["(DEBUG)"], true),
         (["true && DEBUG"], true),
         (["false || DEBUG"], true),
+        (["false"], true),
         (["DEBUG_TOOLS"], false),
         (["os(macOS)", "DEBUG"], true),
         (["DEBUG", "os(macOS)"], true),
         (["os(macOS)"], false),
-    ])
+    ]
+
+    @Test(arguments: nestedConditions)
     func codeIsLeftOutWithoutAFlagWhenItsConditionsFailWithoutIt(_ conditions: [String], _ isLeftOut: Bool) throws {
         let source =
             conditions.map { "#if \($0)\n" }.joined() + "func f() {}\n"
@@ -85,28 +89,37 @@ struct ConditionalCompilationTests {
         #expect(facts.isLeftOut(without: "DEBUG", in: clause) == isLeftOut)
     }
 
-    @Test func codeIsLeftOutWithoutAFlagOnlyWhenNoClauseOfItsBlockMayCompileInItsPlace() {
+    @Test func aClauseIsLeftOutWithoutAFlagWhenItsConditionOrOneBeforeItInItsBlockDecidesSo() {
         let facts = FileFacts(
             parsing: """
                 #if DEBUG
-                func replaced() {}
+                func debug() {}
                 #else
-                func replacement() {}
+                func notDebug() {}
                 #endif
                 #if !DEBUG
                 func release() {}
                 #elseif os(Linux)
                 func linuxDebug() {}
+                #else
+                func otherDebug() {}
                 #endif
                 #if DEBUG
-                func debugOnly() {}
-                #elseif DEBUG && os(Linux)
-                func linuxDebugOnly() {}
+                func debugFirst() {}
+                #elseif TESTING
+                func testing() {}
+                #else
+                func neither() {}
                 #endif
                 #if os(Linux)
                 func linux() {}
                 #elseif DEBUG
-                func otherDebug() {}
+                func debugAfterLinux() {}
+                #endif
+                #if true
+                func always() {}
+                #else
+                func never() {}
                 #endif
                 #if DEBUG
                 #if os(Linux)
@@ -119,9 +132,41 @@ struct ConditionalCompilationTests {
                 """)
         #expect(
             facts.declarations.map { "\($0.name) \(facts.isLeftOut(without: "DEBUG", in: $0.clause))" } == [
-                "replaced false", "replacement false", "release false", "linuxDebug false", "debugOnly true",
-                "linuxDebugOnly true", "linux false", "otherDebug false", "nested true", "nestedElse true",
-                "outside false",
+                "debug true", "notDebug false", "release false", "linuxDebug true", "otherDebug true",
+                "debugFirst true", "testing false", "neither false", "linux false", "debugAfterLinux true",
+                "always false", "never true", "nested true", "nestedElse true", "outside false",
+            ])
+    }
+
+    @Test func aClauseNamesWhatItsCodeMayReferTo() {
+        let facts = FileFacts(
+            parsing: #"""
+                #if os(Linux)
+                import Glibc
+                func run(count: Int, _ values: [Int]) -> Int {
+                    let total = helper(label: count) + values[0]
+                    if let cached { return 1 }
+                    for item in values where item > 0 { _ = item }
+                    let make = Widget.init
+                    _ = { (parameter: Int) in 0 }
+                    _ = { shorthand in 0 }
+                    _ = (\Model.items[0], $wrapped, $0)
+                    return Self.compute(total) ?? `default`
+                }
+                struct Local<T>: Proto where T: Other { var stored: Kind }
+                #if DEBUG
+                nested()
+                #endif
+                #endif
+                """#)
+        #expect(
+            facts.clauses.map(\.names) == [
+                [
+                    "Glibc", "Int", "helper", "count", "+", "values", "subscript", "cached", "item", ">", "Widget",
+                    "init", "Model", "items", "wrapped", "Self", "compute", "total", "??", "default", "Proto", "T",
+                    "Other", "Kind",
+                ],
+                ["nested"],
             ])
     }
 

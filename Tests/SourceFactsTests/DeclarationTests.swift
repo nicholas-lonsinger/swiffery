@@ -173,23 +173,23 @@ struct DeclarationTests {
                 declaration.name,
                 attributes: declaration.attributes.map { "\($0.name)(\($0.arguments ?? "-"))" },
                 modifiers: declaration.modifiers.map { "\($0.name)(\($0.detail ?? "-"))" },
-                inheritance: declaration.inheritance)
+                inheritance: declaration.inheritance.map { "\($0.name) \($0.position.line):\($0.position.column)" })
         }
         #expect(
             written == [
                 Written(
                     "K", attributes: ["objc(Named)", "available(*, deprecated)"], modifiers: ["public(-)", "final(-)"],
-                    inheritance: ["NSObject", "@unchecked Sendable"]),
+                    inheritance: ["NSObject 1:62", "@unchecked Sendable 1:83"]),
                 Written("count", modifiers: ["private(set)", "static(-)"]),
                 Written("tap", attributes: ["IBAction(-)"], modifiers: ["nonisolated(-)"]),
                 Written("init", attributes: ["Foo()"], modifiers: ["override(-)", "required(-)", "convenience(-)"]),
                 Written("value"),
                 Written("get", modifiers: ["mutating(-)"]),
-                Written("E", inheritance: ["Int"]),
+                Written("E", inheritance: ["Int 7:9"]),
                 Written("a", modifiers: ["indirect(-)"]),
-                Written("P", inheritance: ["AnyObject"]),
-                Written("T", inheritance: ["Equatable", "Hashable"]),
-                Written("K", inheritance: ["P"]),
+                Written("P", inheritance: ["AnyObject 8:13"]),
+                Written("T", inheritance: ["Equatable 8:43", "Hashable 8:54"]),
+                Written("K", inheritance: ["P 9:14"]),
             ])
     }
 
@@ -340,7 +340,8 @@ struct Placed: Equatable, CustomStringConvertible {
     }
 }
 
-/// A declaration's name and the attributes, modifiers and inherited types written on it.
+/// A declaration's name and the attributes, modifiers and inherited types written on it, each inherited type with
+/// where its name is.
 struct Written: Equatable {
     let name: String
     let attributes: [String]

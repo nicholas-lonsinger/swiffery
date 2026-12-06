@@ -29,6 +29,6 @@ protocol Subcommand {
     func run() -> Int
 }
 
-func commandOnlyTested() -> Int { // expect: test-only function 'commandOnlyTested()'
+func commandOnlyTested() -> Int { // expect: tests-or-debug function 'commandOnlyTested()'
     1
 }

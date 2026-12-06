@@ -2,16 +2,19 @@ internal import SwiftSyntax
 
 /// Every `#if` clause of a tree, in source order, and where each is in `clauses`.
 struct ClauseTable {
-    private(set) var clauses: [Clause] = []
-    private var indices: [SyntaxIdentifier: Int] = [:]
+    let clauses: [Clause]
+    private let indices: [SyntaxIdentifier: Int]
 
     init(_ tree: SourceFileSyntax, _ locations: Locations) {
         let finder = ClauseFinder(locations)
         finder.walk(tree)
-        self = finder.table
+        clauses = zip(finder.clauses, finder.names).map { clause, names in
+            Clause(
+                range: clause.range, parent: clause.parent, block: clause.block, condition: clause.condition,
+                names: names)
+        }
+        indices = finder.indices
     }
-
-    private init() {}
 
     /// The index of the innermost clause `node` is written in.
     func clause(enclosing node: some SyntaxProtocol) -> Int? {
@@ -27,7 +30,9 @@ struct ClauseTable {
 
     private final class ClauseFinder: SyntaxVisitor {
         let locations: Locations
-        var table = ClauseTable()
+        private(set) var clauses: [(range: Range<Position>, parent: Int?, block: Int, condition: Condition?)] = []
+        private(set) var names: [Set<String>] = []
+        private(set) var indices: [SyntaxIdentifier: Int] = [:]
         private var enclosing: [Int] = []
 
         init(_ locations: Locations) {
@@ -36,16 +41,13 @@ struct ClauseTable {
         }
 
         override func visit(_ node: IfConfigDeclSyntax) -> SyntaxVisitorContinueKind {
-            let block = table.clauses.count
+            let block = clauses.count
             for clause in node.clauses {
-                table.indices[clause.id] = table.clauses.count
-                table.clauses.append(
-                    Clause(
-                        range: locations.range(of: clause),
-                        parent: enclosing.last,
-                        block: block,
-                        condition: clause.condition.map(Condition.init)))
-                enclosing.append(table.clauses.count - 1)
+                indices[clause.id] = clauses.count
+                clauses.append(
+                    (locations.range(of: clause), enclosing.last, block, clause.condition.map(Condition.init)))
+                names.append([])
+                enclosing.append(clauses.count - 1)
                 if let elements = clause.elements {
                     walk(elements)
                 }
@@ -53,7 +55,70 @@ struct ClauseTable {
             }
             return .skipChildren
         }
+
+        override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+            if let clause = enclosing.last, let name = token.referenceName {
+                names[clause].insert(name)
+            }
+            return .visitChildren
+        }
     }
+}
+
+extension TokenSyntax {
+    /// The name by which the token may refer to a declaration: an identifier or operator that names no declaration,
+    /// parameter or label where it is written; `init` and `Self` referred to; `subscript` for the `[` of a subscript
+    /// call. `nil` for any other token.
+    fileprivate var referenceName: String? {
+        switch tokenKind {
+        case .identifier:
+            // `$name` reads the projection of the wrapped property `name`.
+            guard !isDeclaredName, let name = identifier?.name else {
+                return nil
+            }
+            return name.hasPrefix("$") ? String(name.dropFirst()) : name
+        case .binaryOperator(let text), .prefixOperator(let text), .postfixOperator(let text):
+            return isDeclaredName ? nil : text
+        case .keyword(.`init`), .keyword(.Self):
+            return parent?.is(DeclReferenceExprSyntax.self) == true || parent?.is(IdentifierTypeSyntax.self) == true
+                ? text : nil
+        case .leftSquare:
+            return parent?.is(SubscriptCallExprSyntax.self) == true
+                || parent?.is(KeyPathSubscriptComponentSyntax.self) == true ? "subscript" : nil
+        default:
+            return nil
+        }
+    }
+
+    /// Whether the token is the name a declaration, a parameter or a label is written with, rather than a use of one.
+    private var isDeclaredName: Bool {
+        guard let keyPath = keyPathInParent else {
+            return false
+        }
+        if keyPath == \IdentifierPatternSyntax.identifier {
+            // A `var` or `let` declares the names of its pattern; a condition's or a loop's pattern may refer to one,
+            // as `if let name` does.
+            var node = parent?.parent
+            while let current = node, current.is(TuplePatternSyntax.self) || current.is(TuplePatternElementSyntax.self)
+                || current.is(TuplePatternElementListSyntax.self)
+            {
+                node = current.parent
+            }
+            return node?.is(PatternBindingSyntax.self) == true
+        }
+        return Self.declaredNameKeyPaths.contains { $0 == keyPath }
+    }
+
+    private static let declaredNameKeyPaths: [AnyKeyPath & Sendable] = [
+        \FunctionDeclSyntax.name, \StructDeclSyntax.name, \ClassDeclSyntax.name, \EnumDeclSyntax.name,
+        \ActorDeclSyntax.name, \ProtocolDeclSyntax.name, \TypeAliasDeclSyntax.name, \AssociatedTypeDeclSyntax.name,
+        \MacroDeclSyntax.name, \OperatorDeclSyntax.name, \PrecedenceGroupDeclSyntax.name, \EnumCaseElementSyntax.name,
+        \GenericParameterSyntax.name, \PrimaryAssociatedTypeSyntax.name, \FunctionParameterSyntax.firstName,
+        \FunctionParameterSyntax.secondName, \EnumCaseParameterSyntax.firstName, \EnumCaseParameterSyntax.secondName,
+        \ClosureParameterSyntax.firstName, \ClosureParameterSyntax.secondName, \ClosureShorthandParameterSyntax.name,
+        \LabeledExprSyntax.label, \LabeledStmtSyntax.label, \TupleTypeElementSyntax.firstName,
+        \TupleTypeElementSyntax.secondName, \MultipleTrailingClosureElementSyntax.label,
+    ]
 }
 
 extension Condition {

@@ -19,9 +19,4 @@ import Testing
     #expect(swiftTestingOnly() == 2)
 }
 
-@Test func debugHooks() {
-    testHook()
-    #expect(Settings().dump() + maybeShips() == 3)
-}
-
 func unusedTestHelper() {} // expect: unused function 'unusedTestHelper()'

@@ -5,13 +5,14 @@ import SourceFacts
 ///
 /// Each definition the compiler did not write is joined to the declaration its file writes where the store places
 /// it. Only parameters and generic parameters have no declaration of their own in a file's facts; any other
-/// definition without one means the file changed after the build that wrote the store, and fails the join.
+/// definition without one means the store and the file disagree, and fails the join.
 ///
-/// A declaration with no definition where it is written is not compiled as a declaration in this build: it is in an
-/// inactive `#if` clause, is local to a body, is an operator or an empty extension, or a macro's expansion replaced it.
-/// It holds no symbol, so neither an ignore directive on it nor a reference written in it that the store attributes to
-/// no declaration, as an empty extension's reference to its type, keeps anything alive. The store attributes the
-/// references written in a local declaration to the declaration around it, and records none in the other kinds.
+/// A declaration with no definition where it is written is not compiled as a declaration in this build: it is in a
+/// clause this build did not compile, is local to a body, is an operator or an empty extension, or a macro's expansion
+/// replaced it. It holds no symbol, so neither an ignore directive on it nor a reference written in it that the store
+/// attributes to no declaration, as an empty extension's reference to its type, keeps anything alive. The store
+/// attributes the references written in a local declaration to the declaration around it, and records none in the
+/// other kinds.
 struct Codebase {
     /// The flag a debug build sets and a release build does not.
     static let debugFlag = "DEBUG"
@@ -28,9 +29,16 @@ struct Codebase {
     /// The references no relation attributes that are written outside every declaration — top-level code, or a
     /// freestanding macro's arguments at file scope — or in a file outside the first-party ones.
     let unattributedReferences: [StoreModel.UnattributedReference]
-    /// For each symbol, whether a build without `debugFlag` compiles it: it is outside the analyzed code, or one of its
-    /// definitions is written where such a build compiles code.
+    /// For each symbol, whether a build without `debugFlag` may compile it: it is outside the analyzed code, or one of
+    /// its definitions is written where such a build may compile code.
     let ships: [Bool]
+    /// For each file, whether a record of it compiled each of its clauses, in the order of `FileFacts.clauses`.
+    ///
+    /// A clause is compiled when the store holds an occurrence written in its range: the compiler indexes only the code
+    /// it type-checks, which in an `#if` block is the code of the one clause whose condition held, and a clause nested
+    /// in another is compiled only if that one is. A clause in which the compiler records nothing, as one holding only
+    /// literals, counts as not compiled.
+    let compiledClauses: [[Bool]]
 
     /// - Throws: `ScanError` when a file does not declare what the store defines in it.
     init(model: StoreModel, files: [FileFacts]) throws {
@@ -50,9 +58,9 @@ struct Codebase {
                 let location = definition.location
                 guard let index = declarationsByName[definition.file][location.position] else {
                     throw ScanError(
-                        "\(model.files[definition.file].path):\(location.line):\(location.column): the file declares "
-                            + "no '\(symbol.info.name)' where the index store defines it; it changed after the build "
-                            + "that wrote the store")
+                        "\(model.files[definition.file].path):\(location.line):\(location.column): the index store "
+                            + "defines '\(symbol.info.name)' here, and the file declares nothing at this position; "
+                            + "rebuild so that the store matches the source files")
                 }
                 declarations[id].append(files[definition.file].declarations[index])
                 definedAt[location.record][index] = id
@@ -79,6 +87,24 @@ struct Codebase {
         ships = model.symbols.map { symbol in
             symbol.definitions.isEmpty || symbol.definitions.contains { Self.ships(at: $0.location, files, model) }
         }
+
+        var compiledClauses = files.map { [Bool](repeating: false, count: $0.clauses.count) }
+        func noteCompiled(at location: StoreModel.Location) {
+            guard let file = model.records[location.record].file, !files[file].clauses.isEmpty else {
+                return
+            }
+            var clause = files[file].innermostClause(containing: location.position)
+            while let index = clause, !compiledClauses[file][index] {
+                compiledClauses[file][index] = true
+                clause = files[file].clauses[index].parent
+            }
+        }
+        for symbol in model.symbols {
+            symbol.definitions.forEach { noteCompiled(at: $0.location) }
+        }
+        model.uses.forEach { noteCompiled(at: $0.location) }
+        model.unattributedReferences.forEach { noteCompiled(at: $0.location) }
+        self.compiledClauses = compiledClauses
     }
 
     /// Where a reference the store attributes to no declaration is written.
@@ -103,8 +129,7 @@ struct Codebase {
         }
     }
 
-    /// Whether a build without `debugFlag` compiles the code at `location`, or may compile other code in its place:
-    /// a store records one build, so what an `#else` of `#if DEBUG` uses is unknown.
+    /// Whether a build without `debugFlag` may compile the code at `location`.
     func ships(at location: StoreModel.Location) -> Bool {
         Self.ships(at: location, files, model)
     }
@@ -115,6 +140,45 @@ struct Codebase {
         }
         let facts = files[file]
         return !facts.isLeftOut(without: debugFlag, in: facts.innermostClause(containing: location.position))
+    }
+
+    /// Whether this store compiled the code written in `clause` of `file`, or outside every clause when it is `nil`.
+    func isCompiled(_ clause: Int?, in file: FileID) -> Bool {
+        clause.map { compiledClauses[file][$0] } ?? true
+    }
+
+    /// For each module, the names written in the clauses this store did not compile, of those `including` takes, in
+    /// the files whose code can refer to the module's declarations: those of the module and of each module that
+    /// depends on it, and those that import it, or a module that depends on it, in a clause this store did not compile.
+    func namesInUncompiledClauses(including: (FileID, Int) -> Bool) -> [Set<String>] {
+        var fileModules = [Set<ModuleID>](repeating: [], count: files.count)
+        for record in model.records {
+            if let file = record.file {
+                fileModules[file].formUnion(record.modules)
+            }
+        }
+        let moduleIDs = Dictionary(uniqueKeysWithValues: model.modules.enumerated().map { ($1, $0) })
+        var names = [Set<String>](repeating: [], count: model.modules.count)
+        for (file, facts) in files.enumerated() {
+            let written = compiledClauses[file].indices.filter { !compiledClauses[file][$0] && including(file, $0) }
+                .reduce(into: Set<String>()) { $0.formUnion(facts.clauses[$1].names) }
+            guard !written.isEmpty else {
+                continue
+            }
+            let imported = facts.imports.filter { !isCompiled($0.clause, in: file) }
+                .compactMap { moduleIDs[$0.path[0]] }
+            var visible = fileModules[file].union(imported)
+            var pending = Array(visible)
+            while let module = pending.popLast() {
+                for dependency in model.dependencies[module] where visible.insert(dependency).inserted {
+                    pending.append(dependency)
+                }
+            }
+            for module in visible {
+                names[module].formUnion(written)
+            }
+        }
+        return names
     }
 }
 

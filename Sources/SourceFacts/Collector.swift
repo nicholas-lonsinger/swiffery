@@ -62,7 +62,10 @@ final class Collector: SyntaxVisitor {
                 isLocal: codeDepth > 0,
                 attributes: attributes.map(self.attributes) ?? [],
                 modifiers: modifiers,
-                inheritance: inheritance?.inheritedTypes.map { $0.type.trimmedDescription } ?? [],
+                inheritance: inheritance?.inheritedTypes.map {
+                    InheritedType(
+                        name: $0.type.trimmedDescription, position: locations.position($0.type.namePosition))
+                } ?? [],
                 body: body,
                 delegates: delegates,
                 parameters: parameters))
@@ -528,9 +531,11 @@ extension Modifier {
 }
 
 extension TypeSyntax {
-    /// Where the index defines an extension of this type.
+    /// Where the index records a reference to the declaration the type names, or defines an extension of it.
     fileprivate var namePosition: AbsolutePosition {
-        if let identifier = self.as(IdentifierTypeSyntax.self) {
+        if let attributed = self.as(AttributedTypeSyntax.self) {
+            attributed.baseType.namePosition
+        } else if let identifier = self.as(IdentifierTypeSyntax.self) {
             identifier.name.positionAfterSkippingLeadingTrivia
         } else if let member = self.as(MemberTypeSyntax.self) {
             member.name.positionAfterSkippingLeadingTrivia

@@ -78,3 +78,5 @@ public final class Meter {
 
     public init() {}
 }
+
+public actor UnusedActor {} // expect: unused actor 'UnusedActor'

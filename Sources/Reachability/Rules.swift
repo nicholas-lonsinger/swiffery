@@ -22,15 +22,20 @@ enum Rules {
         }
     }
 
-    /// A member keeps alive the declaration it belongs to, and a type keeps its extensions alive, so that the
-    /// conformances they declare hold. Belonging to a type does not by itself keep a member alive.
+    /// A member keeps alive the declaration it belongs to; belonging to a type does not by itself keep a member alive.
+    ///
+    /// An extension is alive while a member of it is, or while a conformance it declares is used: as for a witness,
+    /// while both its type and the protocol are alive. Only then do the references it writes itself, in its
+    /// constraints and its inheritance clause, keep anything alive.
     static func membership(_ model: StoreModel, into graph: inout RetentionGraph) {
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             if let parent = symbol.parent {
                 graph.keep(parent, aliveWith: id)
             }
             if let type = symbol.extendedType {
-                graph.keep(id, aliveWith: type)
+                for conformance in symbol.supertypes {
+                    graph.keep(id, aliveWithBoth: type, and: conformance)
+                }
             }
         }
     }
@@ -54,12 +59,20 @@ enum Rules {
     /// A class's initializer runs one of its superclass's. One the compiler synthesizes to inherit an initializer runs
     /// the one it overrides. One written in the class that calls neither `super.init` nor `self.init` runs the
     /// superclass's `init()` through the `super.init()` the compiler inserts, which the store does not record.
+    ///
+    /// A class declared in a body holds no symbol, and neither do its initializers, so the store records no call of
+    /// one: the declaration around it, which the reference to its superclass is attributed to, keeps alive every
+    /// initializer of the superclass when the local class writes no designated initializer and so inherits them, and
+    /// the superclass's `init()` when one it writes does not delegate.
     static func superclassInitializers(_ codebase: Codebase, into graph: inout RetentionGraph) {
         let model = codebase.model
+        var initializers: [SymbolID: [SymbolID]] = [:]
         var argumentlessInitializers: [SymbolID: [SymbolID]] = [:]
-        for (id, symbol) in model.symbols.enumerated()
-        where symbol.isDefined && symbol.info.kind == .constructor && symbol.info.name == "init()" {
-            if let type = symbol.parent {
+        for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .constructor {
+            if let type = model.enclosingType(of: id) {
+                initializers[type, default: []].append(id)
+            }
+            if symbol.info.name == "init()", let type = symbol.parent {
                 argumentlessInitializers[type, default: []].append(id)
             }
         }
@@ -75,6 +88,33 @@ enum Rules {
                 for initializer in argumentlessInitializers[superclass, default: []] {
                     graph.keep(initializer, aliveWith: id)
                 }
+            }
+        }
+
+        var localClasses: [FilePosition: [Declaration]] = [:]
+        for (file, facts) in codebase.files.enumerated() {
+            for (index, declaration) in facts.declarations.enumerated()
+            where declaration.isLocal && declaration.kind == .class {
+                guard let superclass = declaration.inheritance.first else {
+                    continue
+                }
+                localClasses[FilePosition(file: file, position: superclass.position)] = facts.declarations
+                    .filter { $0.parent == index && $0.kind == .initializer }
+            }
+        }
+        for use in codebase.uses where model.symbols[use.target].info.kind == .class {
+            guard let file = model.records[use.location.record].file,
+                let written = localClasses[FilePosition(file: file, position: use.location.position)]
+            else {
+                continue
+            }
+            let designated = written.filter { !$0.modifiers.contains { $0.name == "convenience" } }
+            let run =
+                designated.isEmpty
+                ? initializers[use.target, default: []]
+                : designated.contains { !$0.delegates } ? argumentlessInitializers[use.target, default: []] : []
+            for initializer in run {
+                graph.keep(initializer, aliveWith: use.user)
             }
         }
     }
@@ -265,9 +305,8 @@ enum Rules {
     /// The attributes that mark a type as its program's entry point.
     private static let entryPointAttributes: Set<String> = ["main", "NSApplicationMain", "UIApplicationMain"]
 
-    /// A type marked as its program's entry point runs when the program starts. It is a root, and so is the static
-    /// `main()` the compiler calls on it: its own, else one a first-party superclass declares, else one an extension
-    /// of a protocol it conforms to provides.
+    /// A type marked as its program's entry point runs when the program starts: it, or the extension of it that
+    /// carries the mark, is a root, and so is the static `main()` the compiler calls on the type.
     static func entryPointTypes(_ codebase: Codebase) -> [Root] {
         let model = codebase.model
         var mains: [SymbolID: [SymbolID]] = [:]
@@ -285,13 +324,31 @@ enum Rules {
         where declarations.contains(where: { $0.attributes.contains { entryPointAttributes.contains($0.name) } }) {
             let location = model.symbols[id].definitions[0].location
             roots.append(Root(symbol: id, location: location))
-            let superclasses = sequence(first: id, next: model.superclass(of:)).dropFirst()
-            let candidates = [id] + superclasses + conformances.protocols(of: id)
-            if let main = candidates.lazy.compactMap({ mains[$0] }).first {
-                roots += main.map { Root(symbol: $0, location: location) }
-            }
+            let type = model.symbols[id].extendedType ?? id
+            roots += calledMain(of: type, mains, model, conformances).map { Root(symbol: $0, location: location) }
         }
         return roots
+    }
+
+    /// The first-party `main()` declarations a call of `type.main()` resolves to, as the call the compiler writes for
+    /// an entry point does: the type's own, else the nearest superclass's, else those an extension of each most refined
+    /// protocol the type or a superclass conforms to provides.
+    ///
+    /// The ranking was established with `swiftc` 6.4.2: a superclass's `main()` wins over a protocol extension's, even
+    /// one of a protocol the type itself conforms to; a protocol extension's wins over that of a protocol it refines,
+    /// directly or not, whichever class declares the conformance; two from unrelated protocols do not compile. Only a
+    /// constraint on an extension, which this does not read, tells two of one protocol apart, so both are kept.
+    private static func calledMain(
+        of type: SymbolID, _ mains: [SymbolID: [SymbolID]], _ model: StoreModel, _ conformances: Conformances
+    ) -> [SymbolID] {
+        let classes = Array(sequence(first: type, next: model.superclass(of:)))
+        if let own = classes.lazy.compactMap({ mains[$0] }).first {
+            return own
+        }
+        let candidates = Set(classes.flatMap(conformances.protocols(of:))).filter { mains[$0] != nil }
+        return candidates.filter { candidate in
+            !candidates.contains { $0 != candidate && conformances.protocols(of: $0).contains(candidate) }
+        }.sorted().flatMap { mains[$0]! }
     }
 
     /// The modules that run as programs: each compiles a file with top-level code, or a type in `entryPoints`.
@@ -306,16 +363,18 @@ enum Rules {
         return programs
     }
 
-    /// A type that conforms, itself or through first-party protocols, to a protocol of a module in
-    /// `discoveringModules` is a root: the module's framework finds it at run time.
+    /// A type that conforms, itself, through first-party protocols or through a superclass, to a protocol of a module
+    /// in `discoveringModules` is a root: the module's framework finds it at run time.
     static func discoveredTypes(_ codebase: Codebase) -> [Root] {
         let model = codebase.model
         let conformances = Conformances(model)
         var roots: [Root] = []
         for (id, symbol) in model.symbols.enumerated()
         where symbol.isDefined && [.struct, .class, .enum].contains(symbol.info.kind) {
-            let discovered = conformances.protocols(of: id).contains { protocolID in
-                model.symbols[protocolID].info.swiftModule.map(discoveringModules.contains) == true
+            let discovered = sequence(first: id, next: model.superclass(of:)).contains { type in
+                conformances.protocols(of: type).contains { protocolID in
+                    model.symbols[protocolID].info.swiftModule.map(discoveringModules.contains) == true
+                }
             }
             if discovered {
                 roots.append(Root(symbol: id, location: symbol.definitions[0].location))
@@ -346,17 +405,61 @@ enum Rules {
     }
 
     /// What an ignore directive covers is used, with everything it uses: every declaration written in the
-    /// declarations it is on, or in its file.
-    static func ignoredDeclarations(_ codebase: Codebase, _ ignores: [Ignore]) -> [Root] {
-        let byFile = Dictionary(grouping: ignores, by: \.file)
-        var roots: [Root] = []
+    /// declarations it is on, or in its file. The roots of each of `ignores`, in their order.
+    static func ignoredDeclarations(_ codebase: Codebase, _ ignores: [Ignore]) -> [[Root]] {
+        var definitions: [FileID: [Root]] = [:]
         for (id, symbol) in codebase.model.symbols.enumerated() {
-            for definition in symbol.definitions
-            where byFile[definition.file]?.contains(where: { $0.covers(definition.location.position) }) == true {
-                roots.append(Root(symbol: id, location: definition.location))
+            for definition in symbol.definitions {
+                definitions[definition.file, default: []].append(Root(symbol: id, location: definition.location))
             }
         }
-        return roots
+        return ignores.map { ignore in
+            definitions[ignore.file, default: []].filter { ignore.covers($0.location.position) }
+        }
+    }
+
+    /// The declarations code that writes `names`, the names of each module's declarations it may use, may refer to:
+    /// each whose base name is among them, an initializer also when its type's name, `init` or `Self` is, and a
+    /// subscript when `subscript` is. A type it names stands for its members, which code that only writes the type's
+    /// name may call by other names, as through a typealias it declares.
+    static func namedDeclarations(_ model: StoreModel, _ names: [Set<String>]) -> [SymbolID] {
+        func baseName(_ symbol: SymbolID) -> String {
+            String(model.symbols[symbol].info.name.prefix { $0 != "(" })
+        }
+        let candidates = model.symbols.indices.filter { id in
+            let symbol = model.symbols[id]
+            return symbol.isDefined && !symbol.isAccessor && symbol.info.kind != .parameter
+                && symbol.info.kind != .extension && symbol.info.subkind != .swiftGenericTypeParam
+        }
+        var isNamed = [Bool](repeating: false, count: model.symbols.count)
+        for id in candidates {
+            let symbol = model.symbols[id]
+            isNamed[id] = symbol.definitions.contains { definition in
+                model.records[definition.location.record].modules.contains { module in
+                    let names = names[module]
+                    return symbol.info.kind == .constructor
+                        ? names.contains("init") || names.contains("Self")
+                            || model.enclosingType(of: id).map { names.contains(baseName($0)) } == true
+                        : names.contains(baseName(id))
+                }
+            }
+        }
+        return candidates.filter { id in
+            isNamed[id] || sequence(first: id, next: model.enclosingType(of:)).dropFirst().contains { isNamed[$0] }
+        }
+    }
+}
+
+/// A position in a first-party file.
+struct FilePosition: Hashable {
+    let file: FileID
+    let position: Position
+}
+
+extension FilePosition {
+    /// Where a definition is written.
+    init(_ definition: StoreModel.Definition) {
+        self.init(file: definition.file, position: definition.location.position)
     }
 }
 

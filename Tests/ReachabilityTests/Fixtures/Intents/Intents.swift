@@ -26,3 +26,16 @@ struct CloseThing: ThingIntent {
 struct NotAnIntent { // expect: unused struct 'NotAnIntent'
     var unread = 0
 }
+
+class BaseIntent: AppIntent {
+    static let title: LocalizedStringResource = "Base"
+
+    required init() {}
+
+    func perform() async throws -> some IntentResult {
+        .result()
+    }
+}
+
+// The system finds it too, as it conforms through its superclass.
+final class SubclassIntent: BaseIntent {}
