@@ -25,8 +25,8 @@ extension Swiffery {
         @Option(
             help: """
                 The directory the store's sources and resource files are under. Its files are first-party, except \
-                those under a directory named .build or SourcePackages or ending in .noindex, or under Build/Products; \
-                findings name them relative to it.
+                those under a directory named .build or SourcePackages or ending in .noindex, one Xcode's build \
+                system created, or another checkout no compiled file is in; findings name them relative to it.
                 """)
         var root: String
 

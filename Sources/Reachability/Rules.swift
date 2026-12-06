@@ -367,23 +367,32 @@ enum Rules {
 
     /// A class a resource file names is a root, as the system finds it by that name and instantiates it.
     ///
-    /// The Objective-C runtime finds a Swift class by a bare name only when `@objc(Name)` gives it that name, wherever
-    /// it is declared, and by `Module.Name` only when it is a top-level class with that Swift name in that module,
-    /// whatever `@objc` name it has (`NSClassFromString` and `Bundle.principalClass`, `swiftc` 6.4.2 on macOS 27). No
-    /// file says which module `$(PRODUCT_MODULE_NAME)` is, so such a name matches the top-level classes of that name in
-    /// every module.
+    /// The Objective-C runtime finds a Swift class by a bare name only when that is the class's runtime name, wherever
+    /// it is declared: the name `@_objcRuntimeName(Name)` gives it, else the one `@objc(Name)` does. It finds one by
+    /// `Module.Name` only when it is a top-level class with that Swift name in that module, whatever `@objc` name it
+    /// has, and neither generic nor `private` or `fileprivate`, whose runtime names hold more (`NSClassFromString` and
+    /// `Bundle.principalClass`, `swiftc` 6.4.2 on macOS 27). No file says which module `$(PRODUCT_MODULE_NAME)` is, so
+    /// such a name matches the top-level classes of that name in every module.
     static func classesNamed(by resources: [ResourceFile], _ codebase: Codebase) -> [Root] {
         let model = codebase.model
+        let generic = Set(
+            model.symbols.filter { $0.isDefined && $0.info.subkind == .swiftGenericTypeParam }.compactMap(\.parent))
         var runtimeNamed: [String: [SymbolID]] = [:]
         var topLevel: [String: [SymbolID]] = [:]
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .class {
-            if symbol.parent == nil {
+            let declarations = codebase.declarations[id]
+            let isFilePrivate = declarations.contains {
+                $0.modifiers.contains { $0.name == "private" || $0.name == "fileprivate" }
+            }
+            if symbol.parent == nil, !generic.contains(id), !isFilePrivate {
                 topLevel[symbol.info.name, default: []].append(id)
             }
-            for attribute in codebase.declarations[id].flatMap(\.attributes) where attribute.name == "objc" {
-                if let name = attribute.arguments?.trimmingCharacters(in: .whitespaces) {
-                    runtimeNamed[name, default: []].append(id)
-                }
+            let attributes = declarations.flatMap(\.attributes)
+            let runtimeName = ["_objcRuntimeName", "objc"].lazy.compactMap { name in
+                attributes.first { $0.name == name }?.arguments?.trimmingCharacters(in: .whitespaces)
+            }.first
+            if let runtimeName {
+                runtimeNamed[runtimeName, default: []].append(id)
             }
         }
         var named: Set<ClassName> = []

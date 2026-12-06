@@ -61,6 +61,7 @@ struct FixtureScan: Sendable {
             Module(name: "Tool", directory: "Tool", role: .executable),
             Module(name: "TestHost", directory: "TestHost", role: .executable),
             Module(name: "Plugin", directory: "Plugin", role: .library),
+            Module(name: "Observer", directory: "Observer", role: .library),
             Module(name: "LibraryTests", directory: "LibraryTests", role: .tests),
             Module(name: "ProgramCore", directory: "ProgramCore", role: .library),
             Module(name: "Program", directory: "Program", role: .executable),
@@ -88,7 +89,7 @@ struct FixtureScan: Sendable {
     }()
 
     /// The modules the scan is told are tests.
-    static let namedTestModules: Set<String> = ["TestHost"]
+    static let namedTestModules: Set<String> = ["TestHost", "Observer"]
 
     /// The fixture sources each build compiles, relative to `Fixtures`.
     static func sourcePaths(_ build: Build) -> [String] {

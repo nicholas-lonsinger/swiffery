@@ -10,6 +10,18 @@
 			<key>NSDocumentClass</key>
 			<string>NamedWithoutModule</string>
 		</dict>
+		<dict>
+			<key>NSDocumentClass</key>
+			<string>_TtC7Library15NamedByMangling</string>
+		</dict>
+		<dict>
+			<key>NSDocumentClass</key>
+			<string>Library.GenericNamed</string>
+		</dict>
+		<dict>
+			<key>NSDocumentClass</key>
+			<string>Library.FilePrivateNamed</string>
+		</dict>
 	</array>
 	<key>NSExtension</key>
 	<dict>

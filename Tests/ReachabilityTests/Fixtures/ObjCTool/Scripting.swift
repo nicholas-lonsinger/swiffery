@@ -18,6 +18,15 @@ enum ScriptingTerms {
     final class Nested: NSObject {}
 }
 
+// Scripting.sdef names it by the runtime name `@_objcRuntimeName` gives it.
+@_objcRuntimeName(ScriptedRuntimeName)
+final class ScriptedByRuntimeName: NSObject {}
+
+// Scripting.sdef names it by the name `@objc` gives it, by which the runtime does not find it: `@_objcRuntimeName`
+// gives the runtime name.
+@objc(ScriptedObjCName) @_objcRuntimeName(RenamedAtRunTime)
+final class ScriptedByObjCName: NSObject {} // expect: unused class 'ScriptedByObjCName'
+
 // Scripting.sdef names it by its Swift name, by which the runtime does not find it.
 final class ScriptedBySwiftName: NSObject {} // expect: unused class 'ScriptedBySwiftName'
 

@@ -7,7 +7,7 @@ swift run swiffery scan --index-store .build/out --root .
 swiffery scan --index-store DerivedData/Index.noindex/DataStore --root . --test-module AppTestHost --exclude 'Sources/Generated'
 ```
 
-Each finding is a line `<path>:<line>:<column>: <what is there>`, a declaration's kind and name or a directive as written, its path relative to `--root`. `swiffery scan --help` describes the options.
+Each finding is a line `<path>:<line>:<column>: <what is there>`, a declaration's kind and name or a directive as written, its path relative to `--root`; one in a resource file has no column, and no line where the file has none. `swiffery scan --help` describes the options.
 
 `// swiffery:ignore` on a declaration, or `// swiffery:ignore:all` as a file's first comment, makes the code it covers used, with everything that code uses.
 

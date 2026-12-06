@@ -65,6 +65,8 @@ struct ScanTests {
         let kept = fixture.scan.findings.filter {
             !$0.path.hasPrefix("Library/") && $0.path != "TestSupport/Fakes.swift"
         }
+        let excludedKinds = Set(fixture.scan.findings.filter { $0.path.hasPrefix("Library/") }.map(\.kind))
+        #expect(excludedKinds.isSuperset(of: [.unused, .unreadableResource, .unresolvedClassName]))
         #expect(excluded.split(separator: "\n").count == kept.count + Finding.Kind.allCases.count)
         #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
     }
@@ -127,12 +129,12 @@ private func markedFindings(path: String, contents: Data, build: FixtureScan.Bui
             if kind == .unreadableResource {
                 let format = try #require(ResourceFormat(fileName: path), "\(path) is no resource file")
                 let error = try #require(throws: ResourceError.self) { try format.classReferences(in: contents) }
-                findings.append(Finding(kind: kind, path: path, line: index + 1, column: nil, subject: error.message))
+                findings.append(Finding(kind: kind, path: path, place: .line(index + 1), subject: error.message))
                 continue
             }
             if kind == .unresolvedClassName {
                 let name = try #require(words.count == 2 ? words.last : nil, "no class name at \(location)")
-                findings.append(Finding(kind: kind, path: path, line: index + 1, column: nil, subject: String(name)))
+                findings.append(Finding(kind: kind, path: path, place: .line(index + 1), subject: String(name)))
                 continue
             }
             let subject: Substring
@@ -150,8 +152,9 @@ private func markedFindings(path: String, contents: Data, build: FixtureScan.Bui
             }
             findings.append(
                 Finding(
-                    kind: kind, path: path, line: index + 1,
-                    column: line.distance(from: line.startIndex, to: column) + 1, subject: String(subject)))
+                    kind: kind, path: path,
+                    place: .position(line: index + 1, column: line.distance(from: line.startIndex, to: column) + 1),
+                    subject: String(subject)))
         }
     }
     return findings.sorted()

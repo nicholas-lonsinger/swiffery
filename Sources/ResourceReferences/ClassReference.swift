@@ -73,14 +73,15 @@ public struct ClassReference: Sendable, Hashable {
 
 /// A class name as the Objective-C runtime looks it up, from a value as written.
 public enum ClassName: Sendable, Hashable, CustomStringConvertible {
-    /// A value with no `$` and no `.` between two names, looked up as written: the name of an Objective-C class, or
-    /// the name `@objc(Name)` gives a Swift class.
+    /// A value with no `$`, no `.` between two names and no `_Tt` prefix, looked up as written: the name of an
+    /// Objective-C class, or the name `@objc(Name)` or `@_objcRuntimeName(Name)` gives a Swift class.
     case runtime(String)
-    /// A value `Module.Name` with one `.`: the Swift class named `name` at the top level of `module`.
+    /// A value `Module.Name` with one `.`, or a mangled name `_TtC<length><module><length><name>`: the Swift class
+    /// named `name` at the top level of `module`, a name the runtime spells in backticks taken without them.
     case qualified(module: Module, name: String)
-    /// A value kept as written because no declaration can be matched to it: it refers to a build setting other than
-    /// the product module name, which only a build can resolve, or it has more than one `.`, for which the runtime
-    /// finds no class.
+    /// A value kept as written because no declaration is matched to it: it refers to a build setting other than the
+    /// product module name, which only a build can resolve; it has more than one `.`, for which the runtime finds no
+    /// class; or it is a mangled name of another form, as a nested, generic or private class has, which is not decoded.
     case unresolved(String)
 
     public enum Module: Sendable, Hashable {
@@ -96,20 +97,57 @@ public enum ClassName: Sendable, Hashable, CustomStringConvertible {
             let name = written.dropFirst(prefix.count)
             self =
                 name.isEmpty || name.contains(where: { $0 == "$" || $0 == "." })
-                ? .unresolved(written) : .qualified(module: .product, name: String(name))
+                ? .unresolved(written) : .qualified(module: .product, name: Self.swiftName(name))
+            return
+        }
+        if written.hasPrefix("_Tt") {
+            self =
+                Self.mangled(written.utf8.dropFirst(3)).map { .qualified(module: .named($0), name: Self.swiftName($1)) }
+                ?? .unresolved(written)
             return
         }
         let parts = written.split(separator: ".", omittingEmptySubsequences: false)
         if written.contains("$") || parts.count > 2 {
             self = .unresolved(written)
         } else if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
-            self = .qualified(module: .named(String(parts[0])), name: String(parts[1]))
+            self = .qualified(module: .named(String(parts[0])), name: Self.swiftName(parts[1]))
         } else {
             self = .runtime(written)
         }
     }
 
-    /// The name written back as a value would spell it.
+    /// The module and name of a top-level class's mangled name past `_Tt`: `C`, then the module and the name, each as
+    /// its length in UTF-8 bytes followed by those bytes; `nil` for any other form.
+    ///
+    /// The runtime reads a length with leading zeros as its value (`NSClassFromString`, macOS 27.2).
+    private static func mangled(_ text: Substring.UTF8View) -> (module: String, name: String)? {
+        guard text.first == UInt8(ascii: "C") else { return nil }
+        var rest = text.dropFirst()
+        func identifier() -> String? {
+            let digits = rest.prefix { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+            guard let length = Int(String(decoding: digits, as: UTF8.self)), length > 0,
+                rest.count - digits.count >= length
+            else {
+                return nil
+            }
+            let bytes = rest.dropFirst(digits.count).prefix(length)
+            rest = rest.dropFirst(digits.count + length)
+            // A length that ends inside a character leaves bytes that decode to replacement characters.
+            let identifier = String(decoding: bytes, as: UTF8.self)
+            return identifier.utf8.elementsEqual(bytes) ? identifier : nil
+        }
+        guard let module = identifier(), let name = identifier(), rest.isEmpty else { return nil }
+        return (module, name)
+    }
+
+    /// The Swift name of a class as the runtime spells it after the module: a raw identifier, as `` `8Bit` ``, in
+    /// backticks, which the index's name for it lacks (`NSStringFromClass`, macOS 27.2).
+    private static func swiftName(_ spelled: some StringProtocol) -> String {
+        spelled.count > 2 && spelled.first == "`" && spelled.last == "`"
+            ? String(spelled.dropFirst().dropLast()) : String(spelled)
+    }
+
+    /// The name written back, a qualified one as `Module.Name`.
     public var description: String {
         switch self {
         case .runtime(let name): name

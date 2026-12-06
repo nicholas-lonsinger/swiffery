@@ -15,5 +15,11 @@
 		<class name="other thing" code="Foth" description="Another thing.">
 			<cocoa class="ScriptedBySwiftName"/>
 		</class>
+		<class name="runtime-named thing" code="Frth" description="A thing a runtime name names.">
+			<cocoa class="ScriptedRuntimeName"/>
+		</class>
+		<class name="renamed thing" code="Frnt" description="A thing whose Objective-C name is not its runtime name.">
+			<cocoa class="ScriptedObjCName"/>
+		</class>
 	</suite>
 </dictionary>

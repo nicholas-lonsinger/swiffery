@@ -1,7 +1,7 @@
 import Foundation
 import ResourceReferences
 
-/// A first-party file in a format `ResourceFormat` reads, or a directory under the root that could not be listed, and
+/// A first-party file in a format `ResourceFormat` reads, or an entry under the root that could not be examined, and
 /// what reading it gave.
 struct ResourceFile {
     /// Relative to the root, its components joined by `/`; `.` for the root.
@@ -10,14 +10,21 @@ struct ResourceFile {
 
     enum Contents {
         case references([ClassReference])
-        /// The file could not be read or parsed, or the directory could not be listed: why, with the line the reader
-        /// found the problem on when it says.
+        /// The file could not be read or parsed, the directory could not be listed, or the entry's attributes could
+        /// not be read: why, with the line the reader found the problem on when it says.
         case unreadable(line: Int?, message: String)
     }
 
-    /// Every first-party file under `tree`'s root in a format `ResourceFormat` reads, and every directory there that
-    /// could not be listed, sorted by path. A symbolic link to a directory is not followed.
-    static func read(in tree: SourceTree) -> [ResourceFile] {
+    /// Every first-party file under `tree`'s root in a format `ResourceFormat` reads, and every entry there that could
+    /// not be examined, sorted by path. A symbolic link to a directory is not followed.
+    ///
+    /// - Parameter compiled: The first-party files the store compiled, relative to the root.
+    static func read(in tree: SourceTree, compiled: [String]) -> [ResourceFile] {
+        let compiledDirectories = Set(
+            compiled.flatMap { path in
+                let components = path.split(separator: "/")
+                return components.indices.dropFirst().map { components[..<$0].joined(separator: "/") }
+            })
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
         var files: [ResourceFile] = []
         var pending = [(directory: URL(fileURLWithPath: tree.root, isDirectory: true), components: [String]())]
@@ -33,16 +40,26 @@ struct ResourceFile {
                     ))
                 continue
             }
+            if !components.isEmpty, entries.contains(where: { $0.lastPathComponent == ".git" }),
+                !compiledDirectories.contains(components.joined(separator: "/"))
+            {
+                continue
+            }
             for entry in entries {
                 let name = entry.lastPathComponent
-                let values = try? entry.resourceValues(forKeys: Set(keys))
-                if values?.isDirectory == true, values?.isSymbolicLink != true {
-                    let child = components + [name]
-                    if !SourceTree.holdsBuildOutput(child[...]) {
-                        pending.append((entry, child))
+                let child = components + [name]
+                do {
+                    let values = try entry.resourceValues(forKeys: Set(keys))
+                    if values.isDirectory == true, values.isSymbolicLink != true {
+                        if try !SourceTree.holdsBuildOutput(entry) {
+                            pending.append((entry, child))
+                        }
+                    } else if let format = ResourceFormat(fileName: name) {
+                        files.append(ResourceFile(child, read(entry, as: format)))
                     }
-                } else if let format = ResourceFormat(fileName: name) {
-                    files.append(ResourceFile(components + [name], read(entry, as: format)))
+                } catch {
+                    let message = "its attributes cannot be read: \(error.localizedDescription)"
+                    files.append(ResourceFile(child, .unreadable(line: nil, message: message)))
                 }
             }
         }
@@ -81,14 +98,19 @@ struct ResourceFile {
     var findings: [Finding] {
         switch contents {
         case .unreadable(let line, let message):
-            return [Finding(kind: .unreadableResource, path: path, line: line, column: nil, subject: message)]
+            return [
+                Finding(
+                    kind: .unreadableResource, path: path, place: line.map(Finding.Place.line) ?? .file,
+                    subject: message)
+            ]
         case .references(let references):
             return references.compactMap { reference in
                 guard case .unresolved(let written) = reference.name else {
                     return nil
                 }
                 return Finding(
-                    kind: .unresolvedClassName, path: path, line: reference.line, column: nil, subject: written)
+                    kind: .unresolvedClassName, path: path, place: reference.line.map(Finding.Place.line) ?? .file,
+                    subject: written)
             }
         }
     }
