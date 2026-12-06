@@ -6,9 +6,9 @@ struct ClassNameTests {
     @Test(arguments: [
         ("NSApplication", ClassName.runtime("NSApplication")),
         ("App.Delegate", .qualified(module: .named("App"), name: "Delegate")),
-        ("App.Outer.Inner", .qualified(module: .named("App"), name: "Outer.Inner")),
+        ("App.Outer.Inner", .unresolved("App.Outer.Inner")),
         ("$(PRODUCT_MODULE_NAME).Delegate", .qualified(module: .product, name: "Delegate")),
-        ("${PRODUCT_MODULE_NAME}.Outer.Inner", .qualified(module: .product, name: "Outer.Inner")),
+        ("${PRODUCT_MODULE_NAME}.Outer.Inner", .unresolved("${PRODUCT_MODULE_NAME}.Outer.Inner")),
         ("$(PRODUCT_MODULE_NAME)", .unresolved("$(PRODUCT_MODULE_NAME)")),
         ("$(PRODUCT_MODULE_NAME).$(SUFFIX)", .unresolved("$(PRODUCT_MODULE_NAME).$(SUFFIX)")),
         (

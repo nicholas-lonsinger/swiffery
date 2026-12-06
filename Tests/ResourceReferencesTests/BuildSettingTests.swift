@@ -21,23 +21,50 @@ struct BuildSettingTests {
             """
         #expect(
             try ResourceFormat.buildConfiguration.classReferences(in: Data(xcconfig.utf8)) == [
-                ClassReference(name: .runtime("FixtureApplication"), line: 6, origin: .buildSetting(.principalClass)),
+                ClassReference(name: .runtime("FixtureApplication"), line: 6, origin: .buildSetting(["NSPrincipalClass"])),
                 ClassReference(
                     name: .qualified(module: .product, name: "DebugApplication"), line: 7,
-                    origin: .buildSetting(.principalClass)),
+                    origin: .buildSetting(["NSPrincipalClass"])),
                 ClassReference(
                     name: .qualified(module: .named("Watch"), name: "ComplicationSource"), line: 8,
-                    origin: .buildSetting(.complicationPrincipalClass)),
+                    origin: .buildSetting(["CLKComplicationPrincipalClass"])),
                 ClassReference(
-                    name: .unresolved("$(inherited)"), line: 9, origin: .buildSetting(.extensionDelegateClassName)),
+                    name: .unresolved("$(inherited)"), line: 9, origin: .buildSetting(["WKExtensionDelegateClassName"])),
             ])
     }
 
-    @Test func aLineThatAssignsNoSettingIsAnError() {
-        let xcconfig = "PRODUCT_NAME = Fixture\nINFOPLIST_KEY_NSPrincipalClass FixtureApplication\n"
+    @Test func aBuildConfigurationFileIsReadByXcodesGrammar() throws {
+        let xcconfig =
+            "\u{FEFF}// Fixture.xcconfig\r\n"
+            + "INFOPLIST_KEY_NSPrincipalClass = FixtureApplication;\r\n"
+            + "INFOPLIST_KEY_NSPrincipalClass [sdk=macosx*] = MacApplication ; // comment\r"
+            + "INFOPLIST_KEY_CLKComplicationPrincipalClass = Complication \\\n"
+            + "    Source\u{2028}"
+            + "INFOPLIST_KEY_WKExtensionDelegateClassName = ExtensionDelegate\n"
+        #expect(
+            try ResourceFormat.buildConfiguration.classReferences(in: Data(xcconfig.utf8)) == [
+                ClassReference(
+                    name: .runtime("FixtureApplication"), line: 2, origin: .buildSetting(["NSPrincipalClass"])),
+                ClassReference(name: .runtime("MacApplication"), line: 3, origin: .buildSetting(["NSPrincipalClass"])),
+                ClassReference(
+                    name: .runtime("Complication Source"), line: 4,
+                    origin: .buildSetting(["CLKComplicationPrincipalClass"])),
+                ClassReference(
+                    name: .runtime("ExtensionDelegate"), line: 6, origin: .buildSetting(["WKExtensionDelegateClassName"])),
+            ])
+    }
+
+    @Test(arguments: [
+        ("PRODUCT_NAME = Fixture\nINFOPLIST_KEY_NSPrincipalClass FixtureApplication\n", 2),
+        ("PRODUCT_NAME = Fixture\n#import \"Base.xcconfig\"\n", 2),
+        ("PRODUCT_NAME = Fixture\n#include Base.xcconfig\n", 2),
+        ("PRODUCT_NAME = Fixture\r\nINFOPLIST_KEY_NSPrincipalClass[sdk=macosx*\r\n", 2),
+        ("PRODUCT_NAME = Fixture\rINFOPLIST_KEY_NSPrincipalClass[sdk] = Fixture\r", 2),
+    ])
+    func aLineOutsideTheGrammarIsAnErrorOnItsLine(xcconfig: String, line: Int) {
         #expect {
             try ResourceFormat.buildConfiguration.classReferences(in: Data(xcconfig.utf8))
-        } throws: { ($0 as? ResourceError)?.line == 2 }
+        } throws: { ($0 as? ResourceError)?.line == line }
     }
 
     @Test func anXcodeProjectAssignsClassNamingSettingsInItsBuildSettings() throws {
@@ -51,7 +78,7 @@ struct BuildSettingTests {
                         isa = XCBuildConfiguration;
                         buildSettings = {
                             INFOPLIST_KEY_NSPrincipalClass = "$(PRODUCT_MODULE_NAME).ProjectApplication";
-                            "INFOPLIST_KEY_WKExtensionDelegateClassName[sdk=watchos*]" = "Watch.\U0045xtensionDelegate";
+                            "INFOPLIST_KEY_WKExtensionDelegateClassName[sdk=watchos*]" = "Watch.\U0045xtension\UD83D\UDE00Delegate";
                             OTHER_LDFLAGS = (
                                 "-lfixture",
                                 "-ObjC",
@@ -63,7 +90,7 @@ struct BuildSettingTests {
                     A2 /* Release */ = {
                         isa = XCBuildConfiguration;
                         buildSettings = {
-                            INFOPLIST_KEY_CLKComplicationPrincipalClass = ComplicationSource;
+                            INFOPLIST_KEY_CLKComplicationPrincipalClass = "\103omplicationSource";
                             // A line comment.
                             INFOPLIST_KEY_NSPrincipalClass = "";
                         };
@@ -71,7 +98,6 @@ struct BuildSettingTests {
                     };
                     A3 = {
                         isa = PBXNativeTarget;
-                        INFOPLIST_KEY_NSPrincipalClass = OutsideBuildSettings;
                     };
             /* End XCBuildConfiguration section */
                 };
@@ -82,12 +108,12 @@ struct BuildSettingTests {
             try ResourceFormat.xcodeProject.classReferences(in: Data(project.utf8)) == [
                 ClassReference(
                     name: .qualified(module: .product, name: "ProjectApplication"), line: 9,
-                    origin: .buildSetting(.principalClass)),
+                    origin: .buildSetting(["NSPrincipalClass"])),
                 ClassReference(
-                    name: .qualified(module: .named("Watch"), name: "ExtensionDelegate"), line: 10,
-                    origin: .buildSetting(.extensionDelegateClassName)),
+                    name: .qualified(module: .named("Watch"), name: "Extension😀Delegate"), line: 10,
+                    origin: .buildSetting(["WKExtensionDelegateClassName"])),
                 ClassReference(
-                    name: .runtime("ComplicationSource"), line: 22, origin: .buildSetting(.complicationPrincipalClass)),
+                    name: .runtime("ComplicationSource"), line: 22, origin: .buildSetting(["CLKComplicationPrincipalClass"])),
             ])
     }
 
@@ -95,6 +121,7 @@ struct BuildSettingTests {
         ("{\n    buildSettings = {\n        INFOPLIST_KEY_NSPrincipalClass = \"Fixture;\n    };\n}", 3),
         ("{\n    /* objects\n    buildSettings = {};\n}", 2),
         ("{\n    buildSettings = {\n        INFOPLIST_KEY_NSPrincipalClass = Fixture\n    };\n}", 4),
+        ("{\n    buildSettings = {\n        INFOPLIST_KEY_NSPrincipalClass = (\n            Fixture,\n        );\n    };\n}", 3),
     ])
     func aMalformedXcodeProjectIsAnErrorOnItsLine(project: String, line: Int) {
         #expect {

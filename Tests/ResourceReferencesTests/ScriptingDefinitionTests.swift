@@ -73,6 +73,8 @@ struct ScriptingDefinitionTests {
                 <suite name="Fixture Suite" code="Fixt">
                     <cocoa class="FixtureSuite"/>
             </dictionary>
+            <!-- More lines follow the error. -->
+
             """
         #expect {
             try ResourceFormat.scriptingDefinition.classReferences(in: Data(sdef.utf8))

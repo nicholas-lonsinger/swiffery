@@ -4,83 +4,96 @@ import Foundation
     import FoundationXML
 #endif
 
-/// An XML element, with the elements written in it and the text written directly in it.
-struct MarkupElement {
-    /// The qualified name, prefix included.
-    let name: String
-    let attributes: [String: String]
-    /// The line the start tag ends on.
-    let line: Int
-    var children: [MarkupElement] = []
-    var text = ""
-
-    /// The root element of an XML document. External entities are not loaded.
-    init(document: Data) throws(ResourceError) {
-        let builder = TreeBuilder()
-        let parser = XMLParser(data: document)
-        parser.delegate = builder
-        guard parser.parse(), let root = builder.root else {
-            let code = (parser.parserError as NSError?)?.code
-            throw ResourceError(
-                line: parser.lineNumber > 0 ? parser.lineNumber : nil,
-                message: "malformed XML" + (code.map { " (XMLParser error \($0))" } ?? ""))
-        }
-        self = root
-    }
-
-    init(name: String, attributes: [String: String], line: Int) {
-        self.name = name
-        self.attributes = attributes
-        self.line = line
-    }
+/// Receives an XML document's elements in document order. A handler that throws stops the parse.
+protocol MarkupHandler: AnyObject {
+    /// An element starts; `line` is the line its start tag ends on.
+    func start(_ name: String, attributes: [String: String], line: Int) throws(ResourceError)
+    func end(line: Int) throws(ResourceError)
+    /// Text or CDATA written directly in the innermost open element.
+    func text(_ text: String)
 }
 
-private final class TreeBuilder: NSObject, XMLParserDelegate {
-    private var open: [MarkupElement] = []
-    private(set) var root: MarkupElement?
+/// Streams the XML document `contents` into `handler`. External entities are not loaded.
+func parseMarkup(_ contents: Data, into handler: any MarkupHandler) throws(ResourceError) {
+    let delegate = MarkupDelegate(handler)
+    let parser = XMLParser(data: contents)
+    parser.delegate = delegate
+    let parsed = parser.parse()
+    if let error = delegate.error { throw error }
+    guard parsed else { throw ResourceError(line: nil, message: "the file is not well-formed XML") }
+}
+
+private final class MarkupDelegate: NSObject, XMLParserDelegate {
+    private let handler: any MarkupHandler
+    /// The first problem the parser or the handler found, with the line it was found on.
+    private(set) var error: ResourceError?
+
+    init(_ handler: any MarkupHandler) {
+        self.handler = handler
+    }
 
     func parser(
         _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?,
         attributes: [String: String]
     ) {
-        open.append(MarkupElement(name: elementName, attributes: attributes, line: parser.lineNumber))
-    }
-
-    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
-        let element = open.removeLast()
-        if open.isEmpty {
-            root = element
-        } else {
-            open[open.count - 1].children.append(element)
+        call(parser) { () throws(ResourceError) in
+            try handler.start(elementName, attributes: attributes, line: parser.lineNumber)
         }
     }
 
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+        call(parser) { () throws(ResourceError) in try handler.end(line: parser.lineNumber) }
+    }
+
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if !open.isEmpty { open[open.count - 1].text += string }
+        if error == nil { handler.text(string) }
     }
 
     func parser(_ parser: XMLParser, foundCDATA block: Data) {
-        if !open.isEmpty { open[open.count - 1].text += String(decoding: block, as: UTF8.self) }
+        if error == nil { handler.text(String(decoding: block, as: UTF8.self)) }
+    }
+
+    // Outside Apple platforms `lineNumber` has moved to the end of the input once `parse()` returns.
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: any Error) {
+        if error == nil { error = ResourceError(line: parser.lineNumber, message: "the file is not well-formed XML") }
+    }
+
+    private func call(_ parser: XMLParser, _ body: () throws(ResourceError) -> Void) {
+        guard error == nil else { return }
+        do {
+            try body()
+        } catch {
+            self.error = error
+            parser.abortParsing()
+        }
     }
 }
 
 extension ClassReference {
     /// The `class` attribute of every `cocoa` element in a scripting definition. An `xi:include` is not followed.
     static func inScriptingDefinition(_ contents: Data) throws(ResourceError) -> [ClassReference] {
-        var references: [ClassReference] = []
-        func visit(_ element: MarkupElement) {
-            for child in element.children {
-                if child.name == "cocoa", let written = child.attributes["class"],
-                    let name = ClassName(written: written)
-                {
-                    references.append(
-                        ClassReference(
-                            name: name, line: child.line, origin: .scriptingDefinition(element: element.name)))
-                }
-                visit(child)
-            }
-        }
-        visit(try MarkupElement(document: contents))
-        return references
+        let classes = CocoaClasses()
+        try parseMarkup(contents, into: classes)
+        return classes.references
     }
+}
+
+private final class CocoaClasses: MarkupHandler {
+    private(set) var references: [ClassReference] = []
+    private var open: [String] = []
+
+    func start(_ name: String, attributes: [String: String], line: Int) {
+        if name == "cocoa", let parent = open.last, let written = attributes["class"],
+            let className = ClassName(written: written)
+        {
+            references.append(ClassReference(name: className, line: line, origin: .scriptingDefinition(element: parent)))
+        }
+        open.append(name)
+    }
+
+    func end(line: Int) {
+        open.removeLast()
+    }
+
+    func text(_ text: String) {}
 }
