@@ -490,8 +490,11 @@ enum Rules {
     /// The declarations code that writes `names`, the names of each module's declarations it may use, may refer to:
     /// each whose base name is among them, an initializer also when its type's name, `init` or `Self` is, and a
     /// subscript when `subscript` is. A type it names stands for its members, which code that only writes the type's
-    /// name may call by other names, as through a typealias it declares.
-    static func namedDeclarations(_ model: StoreModel, _ names: [Set<String>]) -> [SymbolID] {
+    /// name may call by other names, as through a typealias it declares. Each with the clauses that write a name that
+    /// refers to it.
+    static func namedDeclarations(
+        _ model: StoreModel, _ names: [[String: Set<ClauseID>]]
+    ) -> [SymbolID: Set<ClauseID>] {
         func baseName(_ symbol: SymbolID) -> String {
             String(model.symbols[symbol].info.name.prefix { $0 != "(" })
         }
@@ -500,22 +503,32 @@ enum Rules {
             return symbol.isDefined && !symbol.isAccessor && symbol.info.kind != .parameter
                 && symbol.info.kind != .extension && symbol.info.subkind != .swiftGenericTypeParam
         }
-        var isNamed = [Bool](repeating: false, count: model.symbols.count)
+        var naming = [Set<ClauseID>](repeating: [], count: model.symbols.count)
         for id in candidates {
             let symbol = model.symbols[id]
-            isNamed[id] = symbol.definitions.contains { definition in
-                model.records[definition.location.record].modules.contains { module in
+            for definition in symbol.definitions {
+                for module in model.records[definition.location.record].modules {
                     let names = names[module]
-                    return symbol.info.kind == .constructor
-                        ? names.contains("init") || names.contains("Self")
-                            || model.enclosingType(of: id).map { names.contains(baseName($0)) } == true
-                        : names.contains(baseName(id))
+                    if symbol.info.kind == .constructor {
+                        for name in ["init", "Self"] + (model.enclosingType(of: id).map { [baseName($0)] } ?? []) {
+                            naming[id].formUnion(names[name, default: []])
+                        }
+                    } else {
+                        naming[id].formUnion(names[baseName(id), default: []])
+                    }
                 }
             }
         }
-        return candidates.filter { id in
-            isNamed[id] || sequence(first: id, next: model.enclosingType(of:)).dropFirst().contains { isNamed[$0] }
+        var named: [SymbolID: Set<ClauseID>] = [:]
+        for id in candidates {
+            let clauses = sequence(first: id, next: model.enclosingType(of:)).reduce(into: Set<ClauseID>()) {
+                $0.formUnion(naming[$1])
+            }
+            if !clauses.isEmpty {
+                named[id] = clauses
+            }
         }
+        return named
     }
 }
 

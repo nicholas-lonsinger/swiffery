@@ -14,10 +14,26 @@ struct FixtureScan: Sendable {
 
     /// A build the fixtures compile in, into a store of its own.
     enum Build: String, Sendable, CaseIterable {
-        /// With `-D DEBUG`, as the stores the scan reads usually are: every module compiles in it.
+        /// With `-D DEBUG`, as the stores the scan reads usually are: every module but the two platforms' compiles in
+        /// it.
         case debug
         /// Without `DEBUG`: the modules whose findings depend on it compile in it too.
         case release
+        /// With `-D DEBUG -D LEFT`, as one platform's debug build: the modules whose scans are combined with the right
+        /// build's compile in it.
+        case left
+        /// With `-D DEBUG -D RIGHT`, as another platform's.
+        case right
+
+        /// The compilation flags every module of the build sets.
+        var flags: [String] {
+            switch self {
+            case .debug: ["DEBUG"]
+            case .release: []
+            case .left: ["DEBUG", "LEFT"]
+            case .right: ["DEBUG", "RIGHT"]
+            }
+        }
     }
 
     /// A fixture module: the directories of `Fixtures` that hold its sources, and how it compiles.
@@ -56,7 +72,7 @@ struct FixtureScan: Sendable {
         let name: String
         let directories: [String]
         let role: Role
-        /// The compilation flags it sets besides `DEBUG`.
+        /// The compilation flags it sets besides its build's.
         let flags: [String]
         let settings: [Setting]
         let builds: Set<Build>
@@ -157,6 +173,10 @@ struct FixtureScan: Sendable {
             Module(
                 name: "AliasReader", directory: "AliasReader", role: .library,
                 settings: [.moduleAlias("Reader=Partner")]),
+            Module(name: "Portable", directory: "Portable", role: .library, builds: [.left, .right]),
+            Module(name: "PortableTool", directory: "PortableTool", role: .executable, builds: [.left, .right]),
+            Module(name: "LeftTool", directory: "LeftTool", role: .executable, builds: [.left]),
+            Module(name: "PortableTests", directory: "PortableTests", role: .tests, builds: [.left]),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
@@ -220,13 +240,18 @@ struct FixtureScan: Sendable {
 
     /// Where the fixtures were copied: the scans' root.
     let root: String
-    /// What the debug build's store holds.
-    let contents: IndexStoreContents
-    let scans: [Build: Scan]
+    /// What each build's store holds.
+    let contents: [Build: IndexStoreContents]
+    let scans: [Build: Verdicts]
 
     /// The scan of the debug build's store.
-    var scan: Scan {
+    var scan: Verdicts {
         scans[.debug]!
+    }
+
+    /// The scans of the left and the right builds, combined.
+    var combined: Verdicts {
+        scans[.left]!.combined(with: scans[.right]!)
     }
 
     static func build(in directory: URL) async throws -> FixtureScan {
@@ -240,16 +265,16 @@ struct FixtureScan: Sendable {
 
         let tree = try SourceTree(root: root.fileSystemPath)
         var contents: [Build: IndexStoreContents] = [:]
-        var scans: [Build: Scan] = [:]
+        var scans: [Build: Verdicts] = [:]
         for build in Build.allCases {
             let store = directory.appendingPathComponent(build.rawValue).appendingPathComponent("store")
             contents[build] = try IndexStoreLibrary().readStore(at: store.fileSystemPath, includingSystemRecords: false)
             let testModules = namedTestModules.filter { name in
                 modules.contains { $0.name == name && $0.builds.contains(build) }
             }
-            scans[build] = try await Scan(store: contents[build]!, tree: tree, testModules: testModules)
+            scans[build] = try await Verdicts(scanning: contents[build]!, tree: tree, testModules: testModules)
         }
-        return FixtureScan(root: root.fileSystemPath, contents: contents[.debug]!, scans: scans)
+        return FixtureScan(root: root.fileSystemPath, contents: contents, scans: scans)
     }
 
     /// Compiles each build's modules from a copy of the fixtures at `root`, into a directory of `directory` named for
@@ -265,7 +290,7 @@ struct FixtureScan: Sendable {
                 let objects = output.appendingPathComponent("objects").appendingPathComponent(module.objectsDirectory)
                 try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
                 var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath]
-                arguments += ((build == .debug ? ["DEBUG"] : []) + module.flags).flatMap { ["-D", $0] }
+                arguments += (build.flags + module.flags).flatMap { ["-D", $0] }
                 if indexing {
                     arguments += ["-index-store-path", output.appendingPathComponent("store").fileSystemPath]
                 }

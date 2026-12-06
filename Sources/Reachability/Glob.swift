@@ -5,8 +5,18 @@ import Foundation
 /// `*` matches any characters within one component, `**` any characters across components, and `?` one character
 /// other than `/`; `**/` also matches no directory at all. A pattern that matches a directory matches every file under
 /// it.
-public struct Glob: Sendable {
+public struct Glob: Sendable, Hashable {
     private let pattern: [Character]
+
+    /// The pattern relative to the root, its components joined by `/`.
+    var relativePattern: String {
+        String(pattern)
+    }
+
+    /// The pattern `relativePattern` spells.
+    init(relativePattern: String) {
+        pattern = Array(relativePattern)
+    }
 
     /// A pattern relative to the root of `tree`, or an absolute path under it; `.` components and a trailing separator
     /// change nothing.

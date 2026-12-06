@@ -6,9 +6,11 @@ import Testing
 import ResourceReferences
 import SourceFacts
 
-/// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:` or
-/// `// expect release:` for a finding of one build's scan only; a line can hold several. For a declaration the section
-/// is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and the finding is at the name;
+/// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:`,
+/// `// expect release:`, `// expect left:` or `// expect right:` for a finding of one build's scan only, or
+/// `// expect combined:` for one of the left and right builds' verdicts combined; a line can hold several. For a
+/// declaration the section is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and the
+/// finding is at the name;
 /// for an unused parameter the marker is the finding's subject, `parameter 'name' of 'function(label:)'`, and the
 /// finding is at the parameter's name; for an import it is `unused-import`, followed by `import of` and the quoted
 /// module, and the finding is where the line's code starts; for a directive it is `superfluous-ignore`,
@@ -33,7 +35,7 @@ struct ScanTests {
         })
     func findingsAreTheMarkedOnes(build: FixtureScan.Build, path: String) throws {
         let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
-        let expected = try markedFindings(path: path, contents: contents, build: build)
+        let expected = try markedFindings(path: path, contents: contents, label: build.rawValue)
         #expect(fixture.scans[build]!.findings.filter { $0.path == path } == expected)
     }
 
@@ -43,13 +45,28 @@ struct ScanTests {
         #expect(fixture.scans[build]!.findings.filter { !paths.contains($0.path) } == [])
     }
 
+    @Test(
+        arguments: Set(FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right)).sorted()
+            + FixtureScan.resourcePaths)
+    func combinedFindingsAreTheMarkedOnes(path: String) throws {
+        let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
+        let expected = try markedFindings(path: path, contents: contents, label: "combined")
+        #expect(fixture.combined.findings.filter { $0.path == path } == expected)
+    }
+
+    @Test func combinedFindingsAreInFixtureSourcesOnly() {
+        let paths = Set(
+            FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right) + FixtureScan.resourcePaths)
+        #expect(fixture.combined.findings.filter { !paths.contains($0.path) } == [])
+    }
+
     @Test func theReportListsEachKindsFindingsInASection() throws {
         let findings = fixture.scan.findings
         func section(_ title: String, _ kind: Finding.Kind) -> String {
             "\(title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
         }
         #expect(
-            fixture.scan.report()
+            fixture.scan.report
                 == [
                     section("Unused", .unused),
                     section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
@@ -68,7 +85,9 @@ struct ScanTests {
 
     @Test func excludingPathsRemovesTheirFindingsOnly() throws {
         let tree = try SourceTree(root: fixture.root)
-        let excluded = try fixture.scan.report(excluding: [Glob("Library", in: tree), Glob("**/Fakes.swift", in: tree)])
+        var scan = fixture.scan
+        scan.excluded = [try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree)]
+        let excluded = scan.report
         let kept = fixture.scan.findings.filter {
             !$0.path.hasPrefix("Library/") && $0.path != "TestSupport/Fakes.swift"
         }
@@ -124,35 +143,38 @@ struct ScanTests {
             try? FileManager.default.removeItem(at: root)
         }
         let error = await #expect(throws: ScanError.self) {
-            try await Scan(store: fixture.contents, tree: SourceTree(root: root.fileSystemPath))
+            try await Verdicts(scanning: fixture.contents[.debug]!, tree: SourceTree(root: root.fileSystemPath))
         }
         #expect(error?.description.contains(root.fileSystemPath) == true)
-        let compiled = Set(fixture.contents.units.compactMap(\.mainFile))
+        let compiled = Set(fixture.contents[.debug]!.units.compactMap(\.mainFile))
         #expect(compiled.contains { error?.description.contains($0) == true })
     }
 
     @Test func aTestModuleTheStoreDoesNotHoldIsAnError() async {
         await #expect(throws: ScanError.self) {
-            try await Scan(
-                store: fixture.contents, tree: SourceTree(root: fixture.root), testModules: ["NoSuchModule"])
+            try await Verdicts(
+                scanning: fixture.contents[.debug]!, tree: SourceTree(root: fixture.root),
+                testModules: ["NoSuchModule"])
         }
     }
 }
 
-/// The findings a fixture file's markers expect of a build's scan, sorted as a scan sorts them.
-private func markedFindings(path: String, contents: Data, build: FixtureScan.Build) throws -> [Finding] {
+/// The findings a fixture file's markers expect of the scan `label` names, sorted as a scan sorts them.
+private func markedFindings(path: String, contents: Data, label: String) throws -> [Finding] {
     let source = String(decoding: contents, as: UTF8.self)
     var findings: [Finding] = []
     for (index, line) in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
         let location = "\(path):\(index + 1)"
         let markers = line.ranges(of: "// expect").filter { marker in
-            [":", " debug:", " release:"].contains { line[marker.upperBound...].hasPrefix($0) }
+            (FixtureScan.Build.allCases.map(\.rawValue) + ["combined"]).map { " \($0):" }.contains {
+                line[marker.upperBound...].hasPrefix($0)
+            } || line[marker.upperBound...].hasPrefix(":")
         }
         for (offset, marker) in markers.enumerated() {
             let end = offset + 1 < markers.count ? markers[offset + 1].lowerBound : line.endIndex
             let text = line[marker.upperBound..<end]
             let colon = text.firstIndex(of: ":")!
-            guard ["", " \(build.rawValue)"].contains(text[..<colon]) else {
+            guard ["", " \(label)"].contains(text[..<colon]) else {
                 continue
             }
             let marked = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)

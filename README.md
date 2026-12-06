@@ -17,6 +17,16 @@ Every import the scan reports can be deleted, all of them at once, and every mod
 
 A store holds the compilations of one build or more: a module, or a file two targets share, can be compiled more than once, with different flags, and each compilation compiles at most one clause of each `#if` block. Code in a clause whose conditions cannot hold without `DEBUG` set is debug-only, and does not ship. Code in a clause no compilation compiled is unknown: a declaration it names, or that one it names uses, gets no verdict from that store unless compiled code uses it.
 
+One build compiles one platform's and one configuration's code, so a library several platforms build is used by code no single store compiles. `swiffery scan --verdicts <file>` writes everything the scan judged to a file as well, used code included, with its verdict, and `swiffery combine <file>…` prints the report of the scans of a checkout's builds together, in the same sections:
+
+```
+swiffery scan --index-store DerivedData/Index.noindex/DataStore --root . --verdicts macos.json
+swiffery scan --index-store .build/out --root . --verdicts linux.json
+swiffery combine macos.json linux.json
+```
+
+A store is scanned where the paths it records exist, and only its verdict file travels. A verdict file names each file relative to the root, so every scan combined must be given the same directory of the checkout as its root: the checkout's own. Combined, a declaration takes the most any scan that compiles it shows: used, then used only by tests or debug-only code, then unused. One a scan leaves undecided stays undecided until a scan in the set has compiled each clause whose code may use it. A parameter or an import is reported when a scan reports it and no scan that compiles it uses it or could not judge it, and an ignore directive is superfluous when every scan that judged it finds it so. The combined report leaves out what any scan's `--exclude` leaves out. A verdict file names its format, which changes whenever what swiffery writes does, and `combine` refuses a file of another format than its own.
+
 The scan reads the store as it is, and a store an incremental build wrote can hold the units of files since deleted or moved out of a target: it drops the deleted ones but cannot tell the moved ones apart, so a clean build gives the exact answer. A store that defines a declaration where its source file declares none fails the scan; rebuilding makes them match.
 
 `IndexStoreReader` reads a Swift index store into `Sendable` values, on macOS, Linux and Windows. It loads `libIndexStore` at runtime, by default from the toolchain of the first `swiftc` on `PATH`.

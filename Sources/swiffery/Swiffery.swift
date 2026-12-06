@@ -6,7 +6,7 @@ import Reachability
 struct Swiffery: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Find unused Swift code from what an index store and the sources it compiled record.",
-        subcommands: [ScanCommand.self])
+        subcommands: [ScanCommand.self, CombineCommand.self])
 }
 
 extension Swiffery {
@@ -48,13 +48,46 @@ extension Swiffery {
                 """)
         var excludedPaths: [String] = []
 
+        @Option(
+            name: .customLong("verdicts"),
+            help: """
+                A file to write everything the scan judged to, with its verdict, for swiffery combine; the report \
+                is printed as well.
+                """)
+        var verdictsPath: String?
+
         func run() async throws {
             let library = try indexStoreLibrary.map(IndexStoreLibrary.init(path:)) ?? IndexStoreLibrary()
             let tree = try SourceTree(root: root)
             let excluded = try excludedPaths.map { try Glob($0, in: tree) }
             let contents = try library.readStore(at: indexStore, includingSystemRecords: false)
-            let scan = try await Scan(store: contents, tree: tree, testModules: Set(testModules))
-            print(scan.report(excluding: excluded), terminator: "")
+            let verdicts = try await Verdicts(
+                scanning: contents, tree: tree, testModules: Set(testModules), excluding: excluded)
+            try verdictsPath.map(verdicts.write(to:))
+            print(verdicts.report, terminator: "")
+        }
+    }
+
+    struct CombineCommand: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "combine",
+            abstract: """
+                Print the report of several scans of one checkout, each of a build that compiles code the others may \
+                not, from the verdict files swiffery scan --verdicts wrote.
+                """,
+            discussion: """
+                A declaration, parameter or import is reported only when a scan that compiled it reports it and none \
+                that compiled it shows it used or could not judge it; one a scan leaves undecided stays undecided \
+                until a scan has compiled the code that may use it. A directive is superfluous only when it is in \
+                every scan that judged it.
+                """)
+
+        @Argument(help: "The verdict files, of scans whose roots were the same directory of the checkout.")
+        var verdictFiles: [String]
+
+        func run() throws {
+            let verdicts = try verdictFiles.map(Verdicts.init(readingFrom:))
+            print(verdicts.dropFirst().reduce(verdicts[0]) { $0.combined(with: $1) }.report, terminator: "")
         }
     }
 }
