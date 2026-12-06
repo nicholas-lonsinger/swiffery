@@ -23,6 +23,9 @@ struct ImportUse {
         case unused
         /// An `@_exported` import: part of the surface of the module that writes it.
         case reexport
+        /// The file holds code no compilation compiled, in these clauses, which could use the module; but for that
+        /// code, the import is unused.
+        case undecided(by: Set<ClauseID>)
         case notJudged(Reason)
     }
 
@@ -36,8 +39,6 @@ struct ImportUse {
         case ownModule
         /// `@preconcurrency`, which can be needed for a diagnostic about a type the file uses without naming it.
         case preconcurrency
-        /// The file holds code no compilation compiled, which could use the module.
-        case uncompiledCode
         /// The file declares an `@main` type, whose `main()` can come from a protocol extension the store records
         /// no use of.
         case entryPoint
@@ -75,31 +76,43 @@ struct ImportUse {
         var verdicts: [Site: Verdict] = [:]
         for file in model.files.indices {
             let reason = Self.fileReason(file, codebase, sources, uses, modules, loading)
+            let facts = codebase.files[file]
+            let uncompiledCode = Set(
+                facts.clauses.indices.filter { clause in
+                    !facts.clauses[clause].holdsOnlyImports && !codebase.compiledClauses[file][clause]
+                }.map { ClauseID(file: file, index: $0) })
             for (index, imported) in sources.facts[file].imports.enumerated() {
-                verdicts[Site(file: file, index: index)] = modules.verdict(
+                let verdict = modules.verdict(
                     on: imported, loading: uses.importedModules[file][index], in: file, fileReason: reason, sources,
                     uses)
+                verdicts[Site(file: file, index: index)] =
+                    verdict == .unused && !uncompiledCode.isEmpty ? .undecided(by: uncompiledCode) : verdict
             }
         }
-        let unused = Set(verdicts.filter { $0.value == .unused }.keys)
+        // The imports a scan reports go all at once, and those it would report but for uncompiled code go with them;
+        // marking against both sets at once would hold back a reported import for one that is not reported.
+        var unused = Set(verdicts.filter { $0.value == .unused }.keys)
         for site in loading.loaders(toKeep: unused, sources, uses) {
+            verdicts[site] = .notJudged(.keepsModuleLoaded)
+            unused.remove(site)
+        }
+        let undecided = Set(
+            verdicts.filter {
+                if case .undecided = $0.value { true } else { false }
+            }.keys)
+        for site in loading.loaders(toKeep: unused.union(undecided), sources, uses) where undecided.contains(site) {
             verdicts[site] = .notJudged(.keepsModuleLoaded)
         }
         self.verdicts = verdicts
     }
 
-    /// Why no first-party import of a file is reported, whatever it imports: what the file writes that the store
-    /// records no use of could need any.
+    /// Why no first-party import of a file is reported, whatever it imports: what the file's compiled code writes that
+    /// the store records no use of could need any.
     private static func fileReason(
         _ file: FileID, _ codebase: Codebase, _ sources: Sources, _ uses: Uses, _ modules: Modules,
         _ loading: Loading
     ) -> Reason? {
         let facts = codebase.files[file]
-        if facts.clauses.indices.contains(where: {
-            !facts.clauses[$0].holdsOnlyImports && !codebase.compiledClauses[file][$0]
-        }) {
-            return .uncompiledCode
-        }
         if facts.declarations.contains(where: { $0.attributes.contains { $0.name == "main" } }) {
             return .entryPoint
         }
@@ -155,7 +168,7 @@ private struct Sources {
         let others = otherFiles.sorted { $0.value < $1.value }.map { path, _ in
             StoreModel.File(path: path, storedPath: path)
         }
-        facts = firstPartyFacts + (try await SourceParsing.facts(of: others))
+        facts = firstPartyFacts + (try await SourceParsing.parse(others)).map(\.facts)
         self.modules = modules.map { $0.sorted() }
         self.fileOfRecord = fileOfRecord
     }
@@ -316,16 +329,15 @@ private struct Modules {
         on imported: Import, loading: Set<String>, in file: FileID, fileReason: ImportUse.Reason?, _ sources: Sources,
         _ uses: Uses
     ) -> ImportUse.Verdict {
-        let names = loading.isEmpty ? [imported.path[0]] : loading
-        let modules = names.compactMap { ids[$0] }.filter(judged.contains)
-        guard modules.count == names.count else {
+        guard !loading.isEmpty else {
+            return .notJudged(.notCompiled)
+        }
+        let modules = loading.compactMap { ids[$0] }.filter(judged.contains)
+        guard modules.count == loading.count else {
             return .notJudged(.notFirstParty)
         }
         if imported.isExported {
             return .reexport
-        }
-        guard !loading.isEmpty else {
-            return .notJudged(.notCompiled)
         }
         if sources.modules[file].contains(where: modules.contains) {
             return .notJudged(.ownModule)

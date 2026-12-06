@@ -51,8 +51,8 @@ extension Swiffery {
         @Option(
             name: .customLong("verdicts"),
             help: """
-                A file to write everything the scan judged to, with its verdict, for swiffery combine; the report \
-                is printed as well.
+                A file to write everything the scan judged to, with its verdict, for swiffery combine; --exclude \
+                leaves nothing out of it. The report is printed as well.
                 """)
         var verdictsPath: String?
 
@@ -61,10 +61,9 @@ extension Swiffery {
             let tree = try SourceTree(root: root)
             let excluded = try excludedPaths.map { try Glob($0, in: tree) }
             let contents = try library.readStore(at: indexStore, includingSystemRecords: false)
-            let verdicts = try await Verdicts(
-                scanning: contents, tree: tree, testModules: Set(testModules), excluding: excluded)
+            let verdicts = try await Verdicts(scanning: contents, tree: tree, testModules: Set(testModules))
             try verdictsPath.map(verdicts.write(to:))
-            print(verdicts.report, terminator: "")
+            print(verdicts.report(excluding: excluded), terminator: "")
         }
     }
 
@@ -77,17 +76,32 @@ extension Swiffery {
                 """,
             discussion: """
                 A declaration, parameter or import is reported only when a scan that compiled it reports it and none \
-                that compiled it shows it used or could not judge it; one a scan leaves undecided stays undecided \
-                until a scan has compiled the code that may use it. A directive is superfluous only when it is in \
-                every scan that judged it.
+                that compiled it shows it used or could not judge it; one a scan leaves undecided, or does not judge \
+                for code it did not compile, waits until a scan has compiled that code. A directive is superfluous \
+                only when it is in every scan that judged it. Files of scans that read one path with different \
+                contents are refused.
                 """)
 
-        @Argument(help: "The verdict files, of scans whose roots were the same directory of the checkout.")
+        @Option(
+            name: .customLong("exclude"),
+            help: """
+                A glob of paths to leave out of the report, relative to the scans' root. * matches within a path \
+                component, ** across components, ? one character, and a directory covers the files under it. \
+                Repeatable.
+                """)
+        var excludedPaths: [String] = []
+
+        @Argument(help: "The verdict files, of scans of one checkout whose roots were the same directory of it.")
         var verdictFiles: [String]
 
         func run() throws {
-            let verdicts = try verdictFiles.map(Verdicts.init(readingFrom:))
-            print(verdicts.dropFirst().reduce(verdicts[0]) { $0.combined(with: $1) }.report, terminator: "")
+            let excluded = try excludedPaths.map { pattern in
+                guard let glob = Glob(rootRelative: pattern) else {
+                    throw ValidationError("--exclude takes a pattern relative to the scans' root: \(pattern)")
+                }
+                return glob
+            }
+            print(try Verdicts(combining: verdictFiles).report(excluding: excluded), terminator: "")
         }
     }
 }

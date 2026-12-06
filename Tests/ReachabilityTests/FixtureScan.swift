@@ -174,8 +174,11 @@ struct FixtureScan: Sendable {
                 name: "AliasReader", directory: "AliasReader", role: .library,
                 settings: [.moduleAlias("Reader=Partner")]),
             Module(name: "Portable", directory: "Portable", role: .library, builds: [.left, .right]),
+            Module(name: "LeftLibrary", directory: "LeftLibrary", role: .library, builds: [.left]),
             Module(name: "PortableTool", directory: "PortableTool", role: .executable, builds: [.left, .right]),
             Module(name: "LeftTool", directory: "LeftTool", role: .executable, builds: [.left]),
+            Module(name: "TestingAid", directory: "TestingAid", role: .library, builds: [.left, .right]),
+            Module(name: "RightTool", directory: "RightTool", role: .executable, builds: [.right]),
             Module(name: "PortableTests", directory: "PortableTests", role: .tests, builds: [.left]),
         ]
         #if canImport(ObjectiveC)
@@ -251,7 +254,9 @@ struct FixtureScan: Sendable {
 
     /// The scans of the left and the right builds, combined.
     var combined: Verdicts {
-        scans[.left]!.combined(with: scans[.right]!)
+        get throws {
+            try scans[.left]!.combined(with: scans[.right]!)
+        }
     }
 
     static func build(in directory: URL) async throws -> FixtureScan {

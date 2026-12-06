@@ -13,48 +13,63 @@ struct VerdictTests {
         fixture = try #require(FixtureScan.current)
     }
 
-    /// Verdicts on a few places of a few files, so that two of them often judge the same thing.
-    @Test func combiningIsCommutativeAssociativeAndIdempotent() {
+    @Test func combiningIsCommutativeAssociativeAndIdempotent() throws {
         var generator = SeededGenerator(seed: 0x5eed)
         for _ in 0..<500 {
-            let (a, b, c) = (generator.verdicts(), generator.verdicts(), generator.verdicts())
-            #expect(a.combined(with: b) == b.combined(with: a))
-            #expect(a.combined(with: b).combined(with: c) == a.combined(with: b.combined(with: c)))
-            #expect(a.combined(with: a) == a)
+            let (a, b, c) = (generator.build().verdicts, generator.build().verdicts, generator.build().verdicts)
+            #expect(try a.combined(with: b) == b.combined(with: a))
+            #expect(try a.combined(with: b).combined(with: c) == a.combined(with: b.combined(with: c)))
+            #expect(try a.combined(with: a) == a)
+        }
+    }
+
+    @Test func combinedFindingsAreWhatTheBuildsShowTogether() throws {
+        var generator = SeededGenerator(seed: 0xc0b1)
+        for _ in 0..<2000 {
+            let builds = (0..<Int.random(in: 1...3, using: &generator)).map { _ in generator.build() }
+            let combined = try builds.dropFirst().reduce(builds[0].verdicts) { try $0.combined(with: $1.verdicts) }
+            #expect(combined.findings == expectedFindings(of: builds))
         }
     }
 
     @Test func aFileHoldsTheVerdictsWrittenToIt() throws {
         var generator = SeededGenerator(seed: 0xf11e)
         for _ in 0..<500 {
-            let verdicts = generator.verdicts()
+            let verdicts = generator.build().verdicts
             let read = try Verdicts(decoding: verdicts.encoded(), from: "verdicts.json")
             #expect(read == verdicts)
-            #expect(read.report == verdicts.report)
+            #expect(read.report() == verdicts.report())
         }
     }
 
     @Test(arguments: FixtureScan.Build.allCases)
     func writingWhatAFileHoldsWritesTheSameBytes(build: FixtureScan.Build) throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiffery-verdicts-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: directory)
+        try withTemporaryDirectory { directory in
+            let first = directory.appendingPathComponent("first.json").fileSystemPath
+            let second = directory.appendingPathComponent("second.json").fileSystemPath
+            try fixture.scans[build]!.write(to: first)
+            let read = try Verdicts(readingFrom: first)
+            try read.write(to: second)
+            #expect(read.report() == fixture.scans[build]!.report())
+            #expect(try Data(contentsOf: URL(fileURLWithPath: first)) == Data(contentsOf: URL(fileURLWithPath: second)))
         }
-        let first = directory.appendingPathComponent("first.json").fileSystemPath
-        let second = directory.appendingPathComponent("second.json").fileSystemPath
-        try fixture.scans[build]!.write(to: first)
-        let read = try Verdicts(readingFrom: first)
-        try read.write(to: second)
-        #expect(read.report == fixture.scans[build]!.report)
-        #expect(try Data(contentsOf: URL(fileURLWithPath: first)) == Data(contentsOf: URL(fileURLWithPath: second)))
     }
 
     @Test func twoScansOfAStoreWriteTheSameBytes() async throws {
         let again = try await Verdicts(
             scanning: fixture.contents[.left]!, tree: SourceTree(root: fixture.root))
         #expect(again.encoded() == fixture.scans[.left]!.encoded())
+    }
+
+    @Test func combiningOneFileReportsWhatItsScanReports() throws {
+        let tree = try SourceTree(root: fixture.root)
+        try withTemporaryDirectory { directory in
+            let file = directory.appendingPathComponent("debug.json").fileSystemPath
+            try fixture.scan.write(to: file)
+            let excluded = [try Glob("Library", in: tree), try #require(Glob(rootRelative: "**/Fakes.swift"))]
+            #expect(
+                try Verdicts(combining: [file]).report(excluding: excluded) == fixture.scan.report(excluding: excluded))
+        }
     }
 
     @Test func aFileOfAnotherFormatIsRefused() throws {
@@ -70,10 +85,223 @@ struct VerdictTests {
         #expect(error?.description.contains(other) == true)
         #expect(error?.description.contains(Verdicts.format) == true)
     }
+
+    @Test func aFileCutShortIsRefusedAsOne() throws {
+        let encoded = fixture.scans[.left]!.encoded()
+        let error = #expect(throws: VerdictFileError.self) {
+            try Verdicts(decoding: encoded.prefix(200), from: "cut.json")
+        }
+        #expect(error?.description == "cut.json is not a verdict file: it is not JSON, or is cut short")
+    }
+
+    /// What no scan writes, written into a file of the format.
+    enum Malformation: CaseIterable {
+        case placeTwice
+        case negativeLine
+        case noteOfADeclarationsKind
+        case undecidedByNoClause
+
+        func apply(to file: inout [String: Any]) {
+            switch self {
+            case .placeTwice:
+                var declarations = file["declarations"] as! [String: Any]
+                let listed = declarations["listed"] as! [[String: Any]]
+                declarations["used"] = (declarations["used"] as! [Any]) + [listed[0]["at"]!]
+                file["declarations"] = declarations
+            case .negativeLine:
+                var declarations = file["declarations"] as! [String: Any]
+                declarations["used"] = (declarations["used"] as! [Any]) + [[0, -5, 1]]
+                file["declarations"] = declarations
+            case .noteOfADeclarationsKind:
+                file["notes"] =
+                    (file["notes"] as! [Any]) + [
+                        ["kind": "unused", "path": 0, "line": 1, "column": 1, "subject": "struct 'S'"]
+                    ]
+            case .undecidedByNoClause:
+                var parameters = file["parameters"] as! [String: Any]
+                parameters["undecided"] = [["at": [0, 1, 1], "by": [Any](), "subject": "parameter 'a' of 'f(a:)'"]]
+                file["parameters"] = parameters
+            }
+        }
+    }
+
+    @Test(arguments: Malformation.allCases)
+    func aFileHoldingWhatNoScanWritesIsRefused(malformation: Malformation) throws {
+        var file = try #require(
+            try JSONSerialization.jsonObject(with: fixture.scans[.left]!.encoded()) as? [String: Any])
+        malformation.apply(to: &file)
+        let error = #expect(throws: VerdictFileError.self) {
+            try Verdicts(decoding: JSONSerialization.data(withJSONObject: file), from: "changed.json")
+        }
+        #expect(error?.description.hasPrefix("changed.json is not a verdict file of its format: ") == true)
+    }
+
+    @Test func digestsAreFNV1aOfTheContentsWithLineFeeds() {
+        // Published FNV-1a 64-bit test vectors.
+        #expect(ContentDigest(of: Data()).hex == "cbf29ce484222325")
+        #expect(ContentDigest(of: Data("a".utf8)).hex == "af63dc4c8601ec8c")
+        #expect(ContentDigest(of: Data("foobar".utf8)).hex == "85944171f73967e8")
+        let lineFeeds = ContentDigest(of: Data("a\nb\n\nc".utf8))
+        #expect(ContentDigest(of: Data("a\r\nb\r\n\r\nc".utf8)) == lineFeeds)
+        #expect(ContentDigest(of: Data("a\rb\r\rc".utf8)) == lineFeeds)
+        #expect(ContentDigest(of: Data("a\nb\nc".utf8)) != lineFeeds)
+    }
+
+    @Test func filesOfScansThatReadAFileDifferentlyAreRefused() throws {
+        let left = fixture.scans[.left]!
+        var other = fixture.scans[.right]!
+        other.digests["Portable/Portable.swift"] = ContentDigest(value: 1)
+        try withTemporaryDirectory { directory in
+            let leftFile = directory.appendingPathComponent("left.json").fileSystemPath
+            let otherFile = directory.appendingPathComponent("other.json").fileSystemPath
+            try left.write(to: leftFile)
+            try other.write(to: otherFile)
+            let error = #expect(throws: VerdictFileError.self) {
+                try Verdicts(combining: [leftFile, otherFile])
+            }
+            for named in ["Portable/Portable.swift", leftFile, otherFile] {
+                #expect(error?.description.contains(named) == true)
+            }
+        }
+        other.digests = other.digests.filter { left.digests[$0.key] == nil }
+        #expect(try left.combined(with: other).digests.count == left.digests.count + other.digests.count)
+    }
+
+    @Test func anUnreadableResourceIsDescribedAlikeInEveryLanguage() {
+        func error(_ description: String) -> NSError {
+            NSError(domain: NSCocoaErrorDomain, code: 257, userInfo: [NSLocalizedDescriptionKey: description])
+        }
+        let english = ResourceFile.reason(error("The file couldn’t be opened."))
+        #expect(english == ResourceFile.reason(error("Le fichier n’a pas pu être ouvert.")))
+        #expect(!english.contains("opened"))
+    }
+
+    private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiffery-verdicts-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try body(directory)
+    }
+}
+
+/// One build's verdicts as the generator draws them, before `Verdicts` holds them.
+private struct GeneratedBuild {
+    enum Declaration {
+        case used
+        case usedTestOrDebugCode
+        case listed(
+            DeclarationVerdict.Use, mayUse: Set<PathPosition>, inTests: Set<PathPosition>, subject: String,
+            within: Set<PathPosition>)
+    }
+
+    var compiledClauses: Set<PathPosition>
+    var declarations: [PathPosition: Declaration]
+    var parameters: [PathPosition: Need]
+    var imports: [PathPosition: Need]
+    var ignores: [IgnoreSite: IgnoreVerdict]
+    var notes: Set<Note>
+
+    var verdicts: Verdicts {
+        Verdicts(
+            digests: Dictionary(
+                uniqueKeysWithValues: SeededGenerator.paths.enumerated().map { index, path in
+                    (path, ContentDigest(value: UInt64(index)))
+                }),
+            compiledClauses: compiledClauses,
+            declarations: declarations.mapValues { declaration in
+                switch declaration {
+                case .used: .used
+                case .usedTestOrDebugCode: .usedTestOrDebugCode
+                case .listed(let use, let mayUse, let inTests, let subject, let within):
+                    .listed(use, mayUse: mayUse, mayUseInTestsOrDebugCode: inTests, subject: subject, within: within)
+                }
+            },
+            parameters: parameters, imports: imports, ignores: ignores, notes: notes)
+    }
+}
+
+/// What the combined report of `builds` lists, read off each build's verdicts as a combined finding is defined: listed
+/// only if some build lists it and no build uses it or cannot judge it, in the section the most any build shows puts
+/// it in, undecided while a clause no build compiled may raise it, and left out for a type it is within only where
+/// every build that lists it is within that type.
+private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
+    let compiled = builds.reduce(into: Set<PathPosition>()) { $0.formUnion($1.compiledClauses) }
+    var sections: [PathPosition: (kind: Finding.Kind, subject: String, within: Set<PathPosition>)] = [:]
+    for place in Set(builds.flatMap(\.declarations.keys)) {
+        var isUsed = false
+        var isKeptAlive = false
+        var isProduction = false
+        var mayUse = Set<PathPosition>()
+        var mayKeepAlive = Set<PathPosition>()
+        var subjects: [String] = []
+        var within: Set<PathPosition>?
+        for build in builds {
+            switch build.declarations[place] {
+            case nil:
+                continue
+            case .used:
+                isUsed = true
+            case .usedTestOrDebugCode:
+                isKeptAlive = true
+            case .listed(let use, let clauses, let otherClauses, let subject, let types):
+                let ships = use == .unused || use == .usedOnlyByTestsOrDebugCode
+                isKeptAlive = isKeptAlive || use == .usedOnlyByTestsOrDebugCode || use == .usedTestOrDebugCode
+                isProduction = isProduction || ships
+                // Only a build that may ship it can show it used; any build can show it kept alive.
+                mayUse.formUnion(ships ? clauses : [])
+                mayKeepAlive.formUnion(clauses.union(otherClauses))
+                subjects.append(subject)
+                within = within?.intersection(types) ?? types
+            }
+        }
+        guard !isUsed, let subject = subjects.min(), let within, isProduction || !isKeptAlive else {
+            continue
+        }
+        let kind: Finding.Kind =
+            switch (isKeptAlive, (isKeptAlive ? mayUse : mayKeepAlive).isSubset(of: compiled)) {
+            case (_, false): .undecided
+            case (true, true): .usedOnlyByTestsOrDebugCode
+            case (false, true): .unused
+            }
+        sections[place] = (kind, subject, within)
+    }
+    var findings = builds.reduce(into: Set<Note>()) { $0.formUnion($1.notes) }.map(\.finding)
+    for (place, section) in sections where !section.within.contains(where: { sections[$0]?.kind == section.kind }) {
+        findings.append(Finding(section.kind, at: place, subject: section.subject))
+    }
+    let needs = [(Finding.Kind.unusedParameter, builds.map(\.parameters)), (.unusedImport, builds.map(\.imports))]
+    for (kind, builds) in needs {
+        for place in Set(builds.flatMap(\.keys)) {
+            let verdicts = builds.compactMap { $0[place] }
+            var subjects: [String] = []
+            var mayNeed = Set<PathPosition>()
+            for case .unneeded(let subject) in verdicts {
+                subjects.append(subject)
+            }
+            for case .undecided(let subject, let clauses) in verdicts {
+                subjects += subject.map { [$0] } ?? []
+                mayNeed.formUnion(clauses)
+            }
+            let isVetoed = verdicts.contains { $0 == .needed || $0 == .notJudged }
+            if !isVetoed, let subject = subjects.min(), mayNeed.isSubset(of: compiled) {
+                findings.append(Finding(kind, at: place, subject: subject))
+            }
+        }
+    }
+    for site in Set(builds.flatMap(\.ignores.keys))
+    where builds.allSatisfy({ ($0.ignores[site] ?? .superfluous) == .superfluous }) {
+        findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
+    }
+    return findings.sorted()
 }
 
 /// SplitMix64, so that each run generates the same verdicts.
 private struct SeededGenerator: RandomNumberGenerator {
+    static let paths = ["A.swift", "B/C.swift", "B/D.plist"]
+
     private var state: UInt64
 
     init(seed: UInt64) {
@@ -88,56 +316,67 @@ private struct SeededGenerator: RandomNumberGenerator {
         return mixed ^ (mixed >> 31)
     }
 
-    mutating func verdicts() -> Verdicts {
-        let paths = ["A.swift", "B/C.swift", "B/D.plist"]
-        func place() -> PathPosition {
-            PathPosition(
-                path: paths.randomElement(using: &self)!,
-                Position(line: Int.random(in: 1...5, using: &self), column: Int.random(in: 1...2, using: &self)))
+    /// A build's verdicts on a few places of two files, so that two builds often judge the same thing and a member is
+    /// often within a type another verdict lists, and on a few clauses of each.
+    mutating func build() -> GeneratedBuild {
+        let declared = (1...3).flatMap { line in
+            Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: line, column: 1)) }
         }
-        func places(_ most: Int) -> Set<PathPosition> {
-            Set((0..<Int.random(in: 0...most, using: &self)).map { _ in place() })
+        let clauses = (1...2).flatMap { line in
+            Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: 10 + line, column: 1)) }
         }
         func pick<Element>(_ elements: [Element]) -> Element {
             elements.randomElement(using: &self)!
         }
-        func entries<Key: Hashable, Value>(_ key: () -> Key, _ value: () -> Value) -> [Key: Value] {
+        func some(_ places: [PathPosition], most: Int) -> Set<PathPosition> {
+            Set((0..<Int.random(in: 0...most, using: &self)).map { _ in pick(places) })
+        }
+        func entries<Key: Hashable, Value>(_ key: () -> Key, _ value: (Key) -> Value) -> [Key: Value] {
             var entries: [Key: Value] = [:]
-            for _ in 0..<Int.random(in: 0...8, using: &self) {
-                entries[key()] = value()
+            for _ in 0..<Int.random(in: 0...6, using: &self) {
+                let key = key()
+                entries[key] = value(key)
             }
             return entries
         }
-        func need() -> Need {
-            pick([.needed, .notJudged, .unneeded("parameter 'a' of 'f(a:)'"), .unneeded("import of 'M'")])
+        func need(_: PathPosition) -> Need {
+            switch Int.random(in: 0..<5, using: &self) {
+            case 0: .needed
+            case 1: .notJudged
+            case 2: .unneeded(pick(["parameter 'a' of 'f(a:)'", "import of 'M'"]))
+            default:
+                .undecided(
+                    subject: pick([nil, "parameter 'a' of 'f(a:)'", "import of 'M'"]),
+                    by: some(clauses, most: 2).union([pick(clauses)]))
+            }
         }
         let subjects = ["class property 'p'", "static property 'p'", "struct 'S'"]
-        return Verdicts(
-            compiledClauses: places(4),
-            declarations: entries(place) {
-                Bool.random(using: &self)
-                    ? .used
-                    : .listed(
-                        pick(DeclarationVerdict.Use.allCases), mayUse: places(2), mayUseInTestsOrDebugCode: places(2),
-                        subject: pick(subjects), within: places(2))
+        return GeneratedBuild(
+            compiledClauses: some(clauses, most: 3),
+            declarations: entries({ pick(declared) }) { place in
+                switch Int.random(in: 0..<4, using: &self) {
+                case 0: .used
+                case 1: .usedTestOrDebugCode
+                default:
+                    .listed(
+                        pick([.unused, .usedOnlyByTestsOrDebugCode, .unusedTestOrDebugCode]),
+                        mayUse: some(clauses, most: 2), inTests: some(clauses, most: 2), subject: pick(subjects),
+                        within: some(declared.filter { $0 != place }, most: 2))
+                }
             },
-            parameters: entries(place, need),
-            imports: entries(place, need),
+            parameters: entries({ pick(declared) }, need),
+            imports: entries({ pick(declared) }, need),
             ignores: entries({
                 IgnoreSite(
-                    place: place(),
+                    place: pick(declared),
                     subject: pick(["// swiffery:ignore", "parameter 'a' in // swiffery:ignore:parameters a"]))
-            }) { pick([IgnoreVerdict.superfluous, .needed]) },
+            }) { _ in pick([IgnoreVerdict.superfluous, .needed]) },
             notes: Set(
                 entries({
-                    Finding(
-                        kind: pick([
-                            .malformedDirective, .unattachedDirective, .unreadableResource, .unresolvedClassName,
-                        ]),
-                        path: pick(paths),
+                    Note(
+                        kind: pick(Note.Kind.allCases), path: pick(Self.paths),
                         place: pick([.file, .line(Int.random(in: 1...3, using: &self)), .position(line: 1, column: 1)]),
                         subject: pick(["// swiffery: x", "NSApplication"]))
-                }) { () }.keys),
-            excluded: Set(pick([[], [Glob(relativePattern: "B")]])))
+                }) { _ in () }.keys))
     }
 }

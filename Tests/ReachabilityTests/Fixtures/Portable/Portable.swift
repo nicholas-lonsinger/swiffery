@@ -41,3 +41,15 @@ public func takes(_ value: Int, unread: Int) -> Int { value } // expect right: p
 public func ignoredAndUsedOnTheLeft() {} // swiffery:ignore - the left build's tool calls it // expect left: superfluous-ignore
 
 public func usedOnBothAndIgnored() {} // swiffery:ignore - both builds' tool calls it // expect: superfluous-ignore
+
+// Declared once in each build; a tool only the right build compiles uses it.
+#if LEFT
+public struct Twin {} // expect left: unused struct 'Twin' // expect combined: unused struct 'Twin'
+#else
+public struct Twin {}
+#endif
+
+// A member of each build's type: listed with it on the left, and on its own on the right, where the type is used.
+extension Twin {
+    public func unusedInEitherTwin() {} // expect right: unused instance method 'unusedInEitherTwin()' // expect combined: unused instance method 'unusedInEitherTwin()'
+}

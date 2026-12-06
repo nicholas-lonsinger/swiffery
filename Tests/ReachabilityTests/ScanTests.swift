@@ -51,13 +51,13 @@ struct ScanTests {
     func combinedFindingsAreTheMarkedOnes(path: String) throws {
         let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
         let expected = try markedFindings(path: path, contents: contents, label: "combined")
-        #expect(fixture.combined.findings.filter { $0.path == path } == expected)
+        #expect(try fixture.combined.findings.filter { $0.path == path } == expected)
     }
 
-    @Test func combinedFindingsAreInFixtureSourcesOnly() {
+    @Test func combinedFindingsAreInFixtureSourcesOnly() throws {
         let paths = Set(
             FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right) + FixtureScan.resourcePaths)
-        #expect(fixture.combined.findings.filter { !paths.contains($0.path) } == [])
+        #expect(try fixture.combined.findings.filter { !paths.contains($0.path) } == [])
     }
 
     @Test func theReportListsEachKindsFindingsInASection() throws {
@@ -66,7 +66,7 @@ struct ScanTests {
             "\(title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
         }
         #expect(
-            fixture.scan.report
+            fixture.scan.report()
                 == [
                     section("Unused", .unused),
                     section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
@@ -85,9 +85,9 @@ struct ScanTests {
 
     @Test func excludingPathsRemovesTheirFindingsOnly() throws {
         let tree = try SourceTree(root: fixture.root)
-        var scan = fixture.scan
-        scan.excluded = [try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree)]
-        let excluded = scan.report
+        let excluded = fixture.scan.report(excluding: [
+            try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree),
+        ])
         let kept = fixture.scan.findings.filter {
             !$0.path.hasPrefix("Library/") && $0.path != "TestSupport/Fakes.swift"
         }

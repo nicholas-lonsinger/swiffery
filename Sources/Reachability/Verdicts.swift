@@ -6,6 +6,9 @@ import SourceFacts
 /// A judged thing is identified by where its file writes it, which every build of the checkout spells alike: the
 /// file's path relative to the root, and a line and column. A build that does not compile a thing has no verdict on it.
 public struct Verdicts: Sendable, Equatable {
+    /// The digest of each first-party file the scans read whole, by path: the source files, and the resource files
+    /// that could be read.
+    var digests: [String: ContentDigest]
     /// Where each `#if` clause a build compiled starts.
     var compiledClauses: Set<PathPosition>
     /// Each declaration the report can list, at its name.
@@ -16,30 +19,34 @@ public struct Verdicts: Sendable, Equatable {
     var imports: [PathPosition: Need]
     /// Each ignore directive, and each name an `ignore:parameters` directive lists, that a build judged.
     var ignores: [IgnoreSite: IgnoreVerdict]
-    /// The findings any build that reads their files makes: the malformed and unattached directives, the unreadable
-    /// resource files and the unresolved class names in resource files.
-    var notes: Set<Finding>
-    /// The paths whose findings the report leaves out.
-    var excluded: Set<Glob>
+    var notes: Set<Note>
 
     /// What these verdicts and `other`'s show together: a thing either has a verdict on takes the verdict both give
     /// it, or the one that has one.
-    public func combined(with other: Verdicts) -> Verdicts {
-        Verdicts(
+    ///
+    /// - Throws: `ContentMismatch` when the two read a file at one path with different contents.
+    public func combined(with other: Verdicts) throws(ContentMismatch) -> Verdicts {
+        var digests = digests
+        for (path, digest) in other.digests {
+            if let own = digests.updateValue(digest, forKey: path), own != digest {
+                throw ContentMismatch(path: path)
+            }
+        }
+        return Verdicts(
+            digests: digests,
             compiledClauses: compiledClauses.union(other.compiledClauses),
             declarations: declarations.joined(with: other.declarations),
             parameters: parameters.joined(with: other.parameters),
             imports: imports.joined(with: other.imports),
             ignores: ignores.joined(with: other.ignores),
-            notes: notes.union(other.notes),
-            excluded: excluded.union(other.excluded))
+            notes: notes.union(other.notes))
     }
 
     /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section its verdict
     /// puts it in, unless a type it is a member of is in the same section, as that stands for it.
     public var findings: [Finding] {
         let sections = declarations.compactMapValues { $0.section(given: compiledClauses) }
-        var findings = Array(notes)
+        var findings = notes.map(\.finding)
         for (place, kind) in sections {
             guard case .listed(let listed) = declarations[place]!,
                 !listed.within.contains(where: { sections[$0] == kind })
@@ -50,7 +57,7 @@ public struct Verdicts: Sendable, Equatable {
         }
         for (kind, needs) in [(Finding.Kind.unusedParameter, parameters), (.unusedImport, imports)] {
             for (place, need) in needs {
-                if case .unneeded(let subject) = need {
+                if let subject = need.reportedSubject(given: compiledClauses) {
                     findings.append(Finding(kind, at: place, subject: subject))
                 }
             }
@@ -58,23 +65,34 @@ public struct Verdicts: Sendable, Equatable {
         for (site, verdict) in ignores where verdict == .superfluous {
             findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
         }
-        return findings.filter { finding in !excluded.contains { $0.matches(finding.path) } }.sorted()
+        return findings.sorted()
     }
 
-    /// What `swiffery scan` and `swiffery combine` print: a section for each kind of finding.
-    public var report: String {
-        let findings = findings
+    /// What `swiffery scan` and `swiffery combine` print: a section for each kind of finding, less the findings in
+    /// files `excluded` matches.
+    public func report(excluding excluded: [Glob] = []) -> String {
+        let findings = findings.filter { finding in !excluded.contains { $0.matches(finding.path) } }
         return Finding.Kind.allCases.map { kind in
             "\(kind.title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
         }.joined(separator: "\n")
     }
 }
 
+/// Verdicts that cannot be combined: they read the file at `path` with different contents, so their places in it
+/// name different code.
+public struct ContentMismatch: Error {
+    public let path: String
+}
+
 /// Where in a first-party file something is written: its path relative to the root, its components joined by `/`,
 /// and a position.
-struct PathPosition: Hashable, Comparable, Sendable {
+struct PathPosition: Hashable, Comparable, Sendable, CustomStringConvertible {
     let path: String
     let position: Position
+
+    var description: String {
+        "\(path):\(position.line):\(position.column)"
+    }
 
     init(path: String, _ position: Position) {
         self.path = path
@@ -98,24 +116,35 @@ extension Dictionary where Value: Joinable {
     }
 }
 
+extension Set<PathPosition> {
+    /// Whether a build compiled each clause starting at these places, as `compiled` holds every clause the builds
+    /// compiled: until one has, the clause's code may change what the builds' verdicts show.
+    fileprivate func areCompiled(in compiled: Set<PathPosition>) -> Bool {
+        isSubset(of: compiled)
+    }
+}
+
 /// What a build's code shows of a declaration.
 enum DeclarationVerdict: Joinable, Hashable, Sendable {
-    /// Production code the build compiled uses it in a build without `DEBUG`; any other code, in the build.
+    /// Production code, which a build without `DEBUG` may compile outside the test modules, that compiled code such a
+    /// build compiles uses.
     case used
+    /// Tests or debug-only code that compiled code keeps alive.
+    case usedTestOrDebugCode
     case listed(Listed)
 
     /// What the report can list of a declaration that is not used.
     struct Listed: Hashable, Sendable {
         let use: Use
-        /// Where each clause no build compiled starts whose code may use it: in what a build without `DEBUG` ships,
-        /// for production code, and at all, for any other.
+        /// Where each clause no build compiled starts whose code may use it in what a build without `DEBUG` ships:
+        /// none for tests or debug-only code.
         let mayUse: Set<PathPosition>
-        /// Where each other clause no build compiled starts whose code may use it, only in tests or debug-only code,
-        /// which matters while `use` is `unused`.
+        /// Where each other clause no build compiled starts whose code may keep it alive, which matters while nothing
+        /// compiled does.
         let mayUseInTestsOrDebugCode: Set<PathPosition>
         /// The declaration's kind and name, as `instance method 'reset()'`.
         let subject: String
-        /// Where the types it is a member of, directly or not, are declared.
+        /// Where the types it is a member of, directly or not, are declared, in each build that lists it.
         let within: Set<PathPosition>
 
         init(
@@ -123,17 +152,65 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
             within: Set<PathPosition>
         ) {
             self.use = use
-            self.mayUse = mayUse
-            self.mayUseInTestsOrDebugCode = mayUseInTestsOrDebugCode.subtracting(mayUse)
+            switch use {
+            case .unused:
+                self.mayUse = mayUse
+                self.mayUseInTestsOrDebugCode = mayUseInTestsOrDebugCode.subtracting(mayUse)
+            case .usedOnlyByTestsOrDebugCode:
+                self.mayUse = mayUse
+                self.mayUseInTestsOrDebugCode = []
+            case .unusedTestOrDebugCode:
+                self.mayUse = []
+                self.mayUseInTestsOrDebugCode = mayUse.union(mayUseInTestsOrDebugCode)
+            case .usedTestOrDebugCode:
+                (self.mayUse, self.mayUseInTestsOrDebugCode) = ([], [])
+            }
             self.subject = subject
             self.within = within
         }
+
+        func joined(with other: Listed) -> Listed {
+            Listed(
+                use: use.joined(with: other.use), mayUse: mayUse.union(other.mayUse),
+                mayUseInTestsOrDebugCode: mayUseInTestsOrDebugCode.union(other.mayUseInTestsOrDebugCode),
+                subject: min(subject, other.subject), within: within.intersection(other.within))
+        }
     }
 
-    /// What the code builds compiled shows, in increasing order.
-    enum Use: Comparable, CaseIterable, Sendable {
+    /// Whether a build may ship a declaration that is not used, and whether compiled code keeps it alive.
+    enum Use: CaseIterable, Sendable {
+        /// Production code nothing compiled keeps alive.
         case unused
+        /// Production code only tests or debug-only code keep alive.
         case usedOnlyByTestsOrDebugCode
+        /// Tests or debug-only code in each build that judged it, which nothing compiled keeps alive.
+        case unusedTestOrDebugCode
+        /// Tests or debug-only code in each build that judged it, which one build's compiled code keeps alive: what a
+        /// listed verdict and `DeclarationVerdict.usedTestOrDebugCode` give together.
+        case usedTestOrDebugCode
+
+        /// Whether a build may ship it: production code in one build is production code combined.
+        private var isProduction: Bool {
+            self == .unused || self == .usedOnlyByTestsOrDebugCode
+        }
+
+        private var isKeptAlive: Bool {
+            self == .usedOnlyByTestsOrDebugCode || self == .usedTestOrDebugCode
+        }
+
+        private init(isProduction: Bool, isKeptAlive: Bool) {
+            self =
+                switch (isProduction, isKeptAlive) {
+                case (true, false): .unused
+                case (true, true): .usedOnlyByTestsOrDebugCode
+                case (false, false): .unusedTestOrDebugCode
+                case (false, true): .usedTestOrDebugCode
+                }
+        }
+
+        func joined(with other: Use) -> Use {
+            Use(isProduction: isProduction || other.isProduction, isKeptAlive: isKeptAlive || other.isKeptAlive)
+        }
     }
 
     static func listed(
@@ -147,26 +224,35 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
     }
 
     func joined(with other: DeclarationVerdict) -> DeclarationVerdict {
-        guard case .listed(let first) = self, case .listed(let second) = other else {
-            return .used
+        switch (self, other) {
+        case (.used, _), (_, .used):
+            .used
+        case (.usedTestOrDebugCode, .usedTestOrDebugCode):
+            .usedTestOrDebugCode
+        case (.usedTestOrDebugCode, .listed(let listed)), (.listed(let listed), .usedTestOrDebugCode):
+            .listed(
+                listed.use.joined(with: .usedTestOrDebugCode), mayUse: listed.mayUse,
+                mayUseInTestsOrDebugCode: listed.mayUseInTestsOrDebugCode, subject: listed.subject,
+                within: listed.within)
+        case (.listed(let first), .listed(let second)):
+            .listed(first.joined(with: second))
         }
-        return .listed(
-            max(first.use, second.use), mayUse: first.mayUse.union(second.mayUse),
-            mayUseInTestsOrDebugCode: first.mayUseInTestsOrDebugCode.union(second.mayUseInTestsOrDebugCode),
-            subject: min(first.subject, second.subject), within: first.within.union(second.within))
     }
 
-    /// The report's section for it when the builds compiled the clauses `compiled` holds: none for a used one;
-    /// undecided while a clause whose code may raise its use is not among them.
+    /// The report's section for it when the builds compiled the clauses `compiled` holds: none for what compiled code
+    /// keeps alive, unless it is production code only tests or debug-only code keep alive; undecided while a clause
+    /// whose code may raise it is not among them.
     func section(given compiled: Set<PathPosition>) -> Finding.Kind? {
         guard case .listed(let listed) = self else {
             return nil
         }
         switch listed.use {
+        case .usedTestOrDebugCode:
+            return nil
         case .usedOnlyByTestsOrDebugCode:
-            return listed.mayUse.isSubset(of: compiled) ? .usedOnlyByTestsOrDebugCode : .undecided
-        case .unused:
-            return listed.mayUse.union(listed.mayUseInTestsOrDebugCode).isSubset(of: compiled) ? .unused : .undecided
+            return listed.mayUse.areCompiled(in: compiled) ? .usedOnlyByTestsOrDebugCode : .undecided
+        case .unused, .unusedTestOrDebugCode:
+            return listed.mayUse.union(listed.mayUseInTestsOrDebugCode).areCompiled(in: compiled) ? .unused : .undecided
         }
     }
 }
@@ -175,25 +261,53 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
 enum Need: Joinable, Hashable, Sendable {
     /// Nothing the build compiled needs it: the report lists it, as its subject says, as `import of 'Library'`.
     case unneeded(String)
-    /// The build cannot show that nothing needs it.
+    /// Only code in clauses the build did not compile, which start at `by`, may need it: until a build compiles them,
+    /// it is neither reported nor a veto. The build would list it as `subject` says but for that code; with no
+    /// subject, it has no other verdict on it.
+    case undecided(subject: String?, by: Set<PathPosition>)
+    /// The code the build compiled shows that it cannot judge it.
     case notJudged
     case needed
 
     func joined(with other: Need) -> Need {
+        func either(_ first: String?, _ second: String?) -> String? {
+            [first, second].compactMap(\.self).min()
+        }
         switch (self, other) {
-        case (.needed, _), (_, .needed): .needed
-        case (.notJudged, _), (_, .notJudged): .notJudged
-        case (.unneeded(let first), .unneeded(let second)): .unneeded(min(first, second))
+        case (.needed, _), (_, .needed):
+            return .needed
+        case (.notJudged, _), (_, .notJudged):
+            return .notJudged
+        case (.unneeded(let first), .unneeded(let second)):
+            return .unneeded(min(first, second))
+        case (.unneeded(let first), .undecided(let second, let clauses)),
+            (.undecided(let second, let clauses), .unneeded(let first)):
+            return .undecided(subject: either(first, second), by: clauses)
+        case (.undecided(let first, let clauses), .undecided(let second, let others)):
+            return .undecided(subject: either(first, second), by: clauses.union(others))
+        }
+    }
+
+    /// What the report lists it as when the builds compiled the clauses `compiled` holds, if it lists it.
+    func reportedSubject(given compiled: Set<PathPosition>) -> String? {
+        switch self {
+        case .unneeded(let subject): subject
+        case .undecided(let subject, let clauses): clauses.areCompiled(in: compiled) ? subject : nil
+        case .notJudged, .needed: nil
         }
     }
 }
 
 /// An ignore directive, or one name an `ignore:parameters` directive lists, as the finding that reports it.
-struct IgnoreSite: Hashable, Comparable, Sendable {
+struct IgnoreSite: Hashable, Comparable, Sendable, CustomStringConvertible {
     /// Where the directive's comment is.
     let place: PathPosition
     /// The directive as written, or `parameter 'name' in` and the directive.
     let subject: String
+
+    var description: String {
+        "\(place): \(subject)"
+    }
 
     static func < (lhs: IgnoreSite, rhs: IgnoreSite) -> Bool {
         (lhs.place, lhs.subject) < (rhs.place, rhs.subject)
@@ -208,6 +322,40 @@ enum IgnoreVerdict: Joinable, Hashable, Sendable {
 
     func joined(with other: IgnoreVerdict) -> IgnoreVerdict {
         self == .superfluous && other == .superfluous ? .superfluous : .needed
+    }
+}
+
+/// What every build that reads a file finds in it, whatever it compiled: the malformed and unattached directives, the
+/// unreadable resource files and the unresolved class names in resource files.
+struct Note: Hashable, Comparable, Sendable {
+    enum Kind: CaseIterable, Sendable {
+        case unattachedDirective
+        case malformedDirective
+        case unreadableResource
+        case unresolvedClassName
+
+        var finding: Finding.Kind {
+            switch self {
+            case .unattachedDirective: .unattachedDirective
+            case .malformedDirective: .malformedDirective
+            case .unreadableResource: .unreadableResource
+            case .unresolvedClassName: .unresolvedClassName
+            }
+        }
+    }
+
+    let kind: Kind
+    /// The file's path relative to the root, its components joined by `/`.
+    let path: String
+    let place: Finding.Place
+    let subject: String
+
+    var finding: Finding {
+        Finding(kind: kind.finding, path: path, place: place, subject: subject)
+    }
+
+    static func < (lhs: Note, rhs: Note) -> Bool {
+        lhs.finding < rhs.finding
     }
 }
 

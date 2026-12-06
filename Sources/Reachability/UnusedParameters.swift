@@ -39,10 +39,18 @@ struct UnusedParameters {
         let function: Int
         let parameter: Parameter
         let name: String
-        /// Whether the code alone shows that it cannot go, whatever the scan reaches and whatever directives say.
+        /// Whether the compiled code alone shows that it cannot go, whatever the scan reaches and whatever directives
+        /// say.
         let cannotGo: Bool
+        /// The clauses this store did not compile whose code names its function, and so may fix its signature.
+        let mayBeFixedBy: Set<ClauseID>
         /// Whether an `ignore:parameters` directive on its function names it.
         let isNamed: Bool
+
+        /// Whether the code alone, compiled or not, may keep it.
+        var isKept: Bool {
+            cannotGo || !mayBeFixedBy.isEmpty
+        }
     }
 
     private let codebase: Codebase
@@ -53,11 +61,12 @@ struct UnusedParameters {
     /// Where each judged parameter its function's body uses is, by its function's file.
     private let read: [(file: FileID, position: Position)]
 
-    /// - Parameter namedInUncompiledCode: The declarations that code this store did not compile may name.
-    init(_ codebase: Codebase, namedInUncompiledCode: [SymbolID]) {
+    /// - Parameter namedInUncompiledCode: The declarations that code this store did not compile may name, each with the
+    ///   clauses that may.
+    init(_ codebase: Codebase, namedInUncompiledCode: [SymbolID: Set<ClauseID>]) {
         self.codebase = codebase
         let model = codebase.model
-        let fixed = Self.signaturesFixedElsewhere(codebase, namedInUncompiledCode)
+        let fixed = Self.signaturesFixedElsewhere(codebase)
         var defined = [[Position: [SymbolID]]](repeating: [:], count: model.files.count)
         for (id, symbol) in model.symbols.enumerated() where symbol.info.kind == .parameter {
             for definition in symbol.definitions where !definition.isImplicit {
@@ -90,11 +99,15 @@ struct UnusedParameters {
                     }
                     return names
                 }
-                let isOwnSignature =
-                    switch declaration.scope {
-                    case .localFunction(let use): use != .asValue
-                    case .outsideCode, .inCode: !owners.contains { fixed[$0] }
-                    }
+                let isOwnSignature: Bool
+                let mayBeFixedBy: Set<ClauseID>
+                switch declaration.scope {
+                case .localFunction(let use):
+                    (isOwnSignature, mayBeFixedBy) = (use != .asValue, [])
+                case .outsideCode, .inCode:
+                    isOwnSignature = !owners.contains { fixed[$0] }
+                    mayBeFixedBy = owners.reduce(into: []) { $0.formUnion(namedInUncompiledCode[$1, default: []]) }
+                }
                 let typeParameters = Self.typeParametersChosenByCall(of: declaration, owners, codebase)
                 let isStub =
                     if case .onlyCall(let callee) = declaration.body { Self.traps.contains(callee) } else { false }
@@ -113,7 +126,7 @@ struct UnusedParameters {
                     unread.append(
                         Unread(
                             function: function, parameter: parameter, name: name, cannotGo: cannotGo,
-                            isNamed: named.contains(name)))
+                            mayBeFixedBy: mayBeFixedBy, isNamed: named.contains(name)))
                 }
             }
         }
@@ -123,18 +136,16 @@ struct UnusedParameters {
         self.read = read
     }
 
-    /// For each symbol, whether something other than its own declaration fixes its signature: it overrides or
-    /// witnesses a declaration, or implements a requirement by default; a written declaration, or a member of a class
-    /// declared in a body, overrides it; code this store did not compile may name it, and so override or witness it,
-    /// or pass it as a value; the compiler calls it, as the implicit references the store records and the calls an
-    /// attribute of its type makes show; its operator's fixity fixes how many operands it takes; or code passes it as a
-    /// value, whose type the receiver decides. A `#selector` names a method without fixing its parameters: the selector
-    /// changes with them. The store records a call through a type written in sugar, as `[Int](repeating: 0, count: 2)`,
-    /// as a reference to the initializer at the type, without the call role.
-    private static func signaturesFixedElsewhere(_ codebase: Codebase, _ namedInUncompiledCode: [SymbolID]) -> [Bool] {
+    /// For each symbol, whether something the store compiled other than its own declaration fixes its signature: it
+    /// overrides or witnesses a declaration, or implements a requirement by default; a written declaration, or a member
+    /// of a class declared in a body, overrides it; the compiler calls it, as the implicit references the store records
+    /// and the calls an attribute of its type makes show; its operator's fixity fixes how many operands it takes; or
+    /// code passes it as a value, whose type the receiver decides. A `#selector` names a method without fixing its
+    /// parameters: the selector changes with them. The store records a call through a type written in sugar, as
+    /// `[Int](repeating: 0, count: 2)`, as a reference to the initializer at the type, without the call role.
+    private static func signaturesFixedElsewhere(_ codebase: Codebase) -> [Bool] {
         let model = codebase.model
         var fixed = [Bool](repeating: false, count: model.symbols.count)
-        namedInUncompiledCode.forEach { fixed[$0] = true }
         var overriddenBelow: [SymbolID: Set<String>] = [:]
         for subclass in codebase.localSubclasses {
             let overrides = subclass.members.filter { member in
@@ -211,24 +222,24 @@ struct UnusedParameters {
 
     /// Whether `function`'s parameters are judged in a scan that reaches what `reached` shows alive: it is used, and
     /// for a local function, so is the declaration it is written in.
-    private func isUsed(_ function: Function, reached: [Aliveness]) -> Bool {
-        function.isReferenced && function.owners.contains { reached[$0] == .alive }
+    private func isUsed(_ function: Function, reached: AlivenessView) -> Bool {
+        function.isReferenced && function.owners.contains(where: reached.isKeptAlive)
     }
 
     /// Whether a scan that reaches what `reached` shows alive and honours `ignores`, and the `ignore:parameters`
     /// directives when `honouringNames`, reports `parameter`.
     private func isReported(
-        _ parameter: Unread, reached: [Aliveness], ignores: [Ignore], honouringNames: Bool
+        _ parameter: Unread, reached: AlivenessView, ignores: [Ignore], honouringNames: Bool
     ) -> Bool {
         let function = functions[parameter.function]
-        return !parameter.cannotGo && isUsed(function, reached: reached)
+        return !parameter.isKept && isUsed(function, reached: reached)
             && !ignores.isCovering(parameter.parameter.position, in: function.file)
             && !(honouringNames && parameter.isNamed)
     }
 
     /// The parameters reported by a scan that reaches what `reached` shows alive and honours `ignores`, and every
     /// `ignore:parameters` directive when `honouringNames`, by index in `unread`.
-    func reported(reached: [Aliveness], ignores: [Ignore], honouringNames: Bool) -> Set<Int> {
+    func reported(reached: AlivenessView, ignores: [Ignore], honouringNames: Bool) -> Set<Int> {
         Set(
             unread.indices.filter {
                 isReported(unread[$0], reached: reached, ignores: ignores, honouringNames: honouringNames)
@@ -237,9 +248,11 @@ struct UnusedParameters {
 
     /// What a scan that reaches what `reached` shows alive and honours `ignores` and every `ignore:parameters`
     /// directive shows of each judged parameter: one it reports is unneeded; one whose body uses it is needed; one the
-    /// code alone shows cannot go, or that a directive keeps out of the report, is not judged. An unread parameter of
-    /// a function that is not used is none of these, as nothing this build compiles needs it or would report it.
-    func verdicts(reached: [Aliveness], ignores: [Ignore]) -> [PathPosition: Need] {
+    /// compiled code alone shows cannot go, or that a directive keeps out of the report, is not judged; one only code
+    /// this store did not compile may keep is undecided, with what the report would call it were the function used
+    /// and that code not there. An unread parameter of a function that is not used is none of these, as nothing this
+    /// build compiles needs it or would report it.
+    func verdicts(reached: AlivenessView, ignores: [Ignore]) -> [PathPosition: Need] {
         var verdicts: [PathPosition: Need] = [:]
         for (file, position) in read {
             verdicts[place(file, position)] = .needed
@@ -247,13 +260,18 @@ struct UnusedParameters {
         for parameter in unread {
             let function = functions[parameter.function]
             let place = place(function.file, parameter.parameter.position)
-            if isReported(parameter, reached: reached, ignores: ignores, honouringNames: true) {
-                let declaration = codebase.files[function.file].declarations[function.declaration]
-                verdicts[place] = .unneeded("parameter '\(parameter.name)' of '\(declaration.signature)'")
-            } else if parameter.cannotGo || parameter.isNamed
+            let declaration = codebase.files[function.file].declarations[function.declaration]
+            let subject = "parameter '\(parameter.name)' of '\(declaration.signature)'"
+            let isUsed = isUsed(function, reached: reached)
+            if parameter.cannotGo || parameter.isNamed
                 || ignores.isCovering(parameter.parameter.position, in: function.file)
             {
                 verdicts[place] = .notJudged
+            } else if !parameter.mayBeFixedBy.isEmpty {
+                verdicts[place] = .undecided(
+                    subject: isUsed ? subject : nil, by: Set(parameter.mayBeFixedBy.map(codebase.place(of:))))
+            } else if isUsed {
+                verdicts[place] = .unneeded(subject)
             }
         }
         return verdicts
@@ -267,7 +285,7 @@ struct UnusedParameters {
     ///
     /// Whether a parameter is ever judged, whether its body uses it and what the code alone shows depend on no
     /// directive, so every superfluous name can go at once without changing the report.
-    func nameVerdicts(reached: [Aliveness], ignores: [Ignore]) -> [IgnoreSite: IgnoreVerdict] {
+    func nameVerdicts(reached: AlivenessView, ignores: [Ignore]) -> [IgnoreSite: IgnoreVerdict] {
         var verdicts: [IgnoreSite: IgnoreVerdict] = [:]
         for (file, facts) in codebase.files.enumerated() {
             for directive in facts.directives {
@@ -288,7 +306,7 @@ struct UnusedParameters {
                         continue
                     }
                     let isNeeded = unread.contains { parameter in
-                        judged.contains(parameter.function) && parameter.name == name && !parameter.cannotGo
+                        judged.contains(parameter.function) && parameter.name == name && !parameter.isKept
                     }
                     let site = IgnoreSite(
                         place: place(file, directive.position), subject: "parameter '\(name)' in \(directive.text)")

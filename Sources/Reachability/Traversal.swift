@@ -33,20 +33,16 @@ struct RetentionGraph {
     /// before, in the order it raised them.
     @discardableResult
     func raise(
-        _ seeds: some Sequence<(SymbolID, Aliveness)>, in view: inout [Aliveness], onlyWhatShips: Bool
+        _ seeds: some Sequence<(SymbolID, Aliveness)>, in view: inout AlivenessView, onlyWhatShips: Bool
     ) -> [(symbol: SymbolID, previous: Aliveness)] {
         var raised: [(symbol: SymbolID, previous: Aliveness)] = []
         var pending: [SymbolID] = []
         func raise(_ symbol: SymbolID, to aliveness: Aliveness) {
-            guard !onlyWhatShips || ships[symbol] else {
+            guard !onlyWhatShips || ships[symbol], let previous = view.raise(symbol, to: aliveness) else {
                 return
             }
-            let joined = view[symbol].joined(with: aliveness)
-            if joined != view[symbol] {
-                raised.append((symbol, view[symbol]))
-                view[symbol] = joined
-                pending.append(symbol)
-            }
+            raised.append((symbol, previous))
+            pending.append(symbol)
         }
         for (symbol, aliveness) in seeds {
             raise(symbol, to: aliveness)
@@ -64,6 +60,61 @@ struct RetentionGraph {
     }
 }
 
+/// How alive one traversal shows each declaration to be: whether compiled code keeps it alive, and for the few that
+/// only code this store did not compile may keep alive, the clauses of that code.
+struct AlivenessView {
+    private var isAlive: [Bool]
+    private var undecided: [SymbolID: Set<ClauseID>] = [:]
+
+    /// Every declaration dead.
+    init(count: Int) {
+        isAlive = [Bool](repeating: false, count: count)
+    }
+
+    subscript(symbol: SymbolID) -> Aliveness {
+        if isAlive[symbol] {
+            return .alive
+        }
+        return undecided[symbol].map(Aliveness.undecided) ?? .dead
+    }
+
+    /// Whether compiled code keeps the declaration alive.
+    func isKeptAlive(_ symbol: SymbolID) -> Bool {
+        isAlive[symbol]
+    }
+
+    /// Raises the declaration to what it and `aliveness` give together, and returns what it was if that raised it.
+    mutating func raise(_ symbol: SymbolID, to aliveness: Aliveness) -> Aliveness? {
+        guard !isAlive[symbol] else {
+            return nil
+        }
+        switch aliveness {
+        case .dead:
+            return nil
+        case .alive:
+            isAlive[symbol] = true
+            guard !undecided.isEmpty else {
+                return .dead
+            }
+            return undecided.removeValue(forKey: symbol).map(Aliveness.undecided) ?? .dead
+        case .undecided(let clauses):
+            let previous = undecided[symbol]
+            let joined = previous?.union(clauses) ?? clauses
+            guard joined != previous else {
+                return nil
+            }
+            undecided[symbol] = joined
+            return previous.map(Aliveness.undecided) ?? .dead
+        }
+    }
+
+    /// Sets the declaration back to what `raise` returned.
+    mutating func restore(_ symbol: SymbolID, to aliveness: Aliveness) {
+        isAlive[symbol] = aliveness == .alive
+        undecided[symbol] = aliveness.clauses
+    }
+}
+
 /// How alive a traversal shows a declaration to be, in increasing order.
 enum Aliveness: Equatable {
     /// Nothing keeps it alive.
@@ -73,26 +124,18 @@ enum Aliveness: Equatable {
     /// Code this store compiled keeps it alive.
     case alive
 
-    /// What two keepers each of which keeps a declaration alive on its own give it.
-    func joined(with other: Aliveness) -> Aliveness {
-        switch (self, other) {
-        case (.alive, _), (_, .alive): .alive
-        case (.dead, let aliveness), (let aliveness, .dead): aliveness
-        case (.undecided(let first), .undecided(let second)): .undecided(by: first.union(second))
-        }
-    }
-
     /// What two keepers that keep a declaration alive only together give it.
     func together(with partner: Aliveness) -> Aliveness {
         switch (self, partner) {
         case (.dead, _), (_, .dead): .dead
         case (.alive, .alive): .alive
-        default: .undecided(by: clauses.union(partner.clauses))
+        case (.alive, .undecided(let clauses)), (.undecided(let clauses), .alive): .undecided(by: clauses)
+        case (.undecided(let first), .undecided(let second)): .undecided(by: first.union(second))
         }
     }
 
-    /// The clauses whose code may keep it alive; none when compiled code keeps it alive, or nothing does.
-    var clauses: Set<ClauseID> {
-        if case .undecided(let clauses) = self { clauses } else { [] }
+    /// The clauses whose code may keep it alive, when only such code may.
+    var clauses: Set<ClauseID>? {
+        if case .undecided(let clauses) = self { clauses } else { nil }
     }
 }
