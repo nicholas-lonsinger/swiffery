@@ -20,6 +20,10 @@ public struct FileFacts: Sendable, Equatable, Codable {
     /// Where each called expression that is neither a name nor a member access starts, as the `[Int]` of
     /// `[Int](repeating: 0, count: 2)`, in source order.
     public let unnamedCallees: [Position]
+    /// Where the code names a member, after a `.` or in a key path's property component, in source order, at the column
+    /// the index places a reference to it, after the `$` of a projection's `$name`: every such name but `self` and a
+    /// tuple element's index, which name no declaration.
+    public let memberNames: [Position]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
@@ -203,6 +207,8 @@ public struct Declaration: Sendable, Equatable, Codable {
         case associatedType
         /// An `infix`, `prefix` or `postfix operator` declaration, to which the index gives no symbol.
         case `operator`
+        /// A `precedencegroup` declaration, to which the index gives no symbol.
+        case precedenceGroup
         case macro
         case accessor
     }
@@ -278,6 +284,8 @@ public struct Import: Sendable, Equatable, Codable {
     public let kind: String?
     /// Where the module's name is, which the index records as a reference to the module.
     public let position: Position
+    /// From the import's first token, its first attribute's if it has any, to the end of its last.
+    public let range: Range<Position>
     public let attributes: [Attribute]
     /// The modifiers before `import`, as `public` in `public import`.
     public let modifiers: [Modifier]
@@ -300,6 +308,8 @@ public struct Clause: Sendable, Equatable, Codable {
     /// identifier or operator other than a declaration's, a parameter's or a label's own name, as written without
     /// backticks; `init` and `Self` where they are referred to; and `subscript` where a subscript is called.
     public let names: Set<String>
+    /// Whether the code it encloses is nothing but imports, and `#if` blocks whose clauses hold nothing else.
+    public let holdsOnlyImports: Bool
 }
 
 public struct Condition: Sendable, Equatable, Codable {

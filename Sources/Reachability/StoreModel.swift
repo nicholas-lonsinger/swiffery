@@ -1,5 +1,6 @@
 import Foundation
 import IndexStoreReader
+import SourceFacts
 
 typealias SymbolID = Int
 typealias RecordID = Int
@@ -29,6 +30,8 @@ struct StoreModel {
         fileprivate(set) var bases: [SymbolID] = []
         /// Whether a reference to it is one the compiler wrote, as a call a result builder's transformation makes.
         fileprivate(set) var isReferencedImplicitly = false
+        /// The modules whose records define or declare it, in any language.
+        fileprivate(set) var definingModules: [ModuleID] = []
 
         init(info: IndexSymbol) {
             self.info = info
@@ -64,6 +67,27 @@ struct StoreModel {
         let modules: [ModuleID]
         /// The first-party file it indexes, by index in `files`; `nil` for any other file.
         let file: FileID?
+        /// What its occurrences name, for a record of a module that compiles a first-party file; `nil` for any other.
+        fileprivate(set) var names: Names?
+    }
+
+    /// What a record's occurrences name.
+    struct Names {
+        /// Each symbol an occurrence defines or names with a relation, and each symbol a relation names.
+        fileprivate(set) var related: Set<SymbolID> = []
+        /// Each reference that names its symbol with no relation, as the references in an import do, and where.
+        fileprivate(set) var unrelated: [(symbol: SymbolID, position: Position)] = []
+    }
+
+    /// One compilation of a module: the records of the files it compiled.
+    ///
+    /// A store can hold several compilations of a module, as two configurations of one target, each compiling its
+    /// own files with its own flags. Each unit is one file's part in a compilation, and a compilation's units are those
+    /// of one module and target that write their output to one directory: a build system gives each compilation's
+    /// objects a directory of their own.
+    struct Compilation {
+        let module: ModuleID
+        let records: [RecordID]
     }
 
     /// A first-party file: its path relative to the root, and the path the store records, from which it is read.
@@ -93,6 +117,12 @@ struct StoreModel {
     let modules: [String]
     /// The modules each module depends on.
     let dependencies: [[ModuleID]]
+    /// The modules whose Swift files are compiled with a Clang module of the same name, as a mixed-language target's
+    /// are, or with a bridging header, which the store records as a dependency on a unit of the module `__ObjC`: the
+    /// store records the declarations of either under no module the scan knows.
+    let withClangModule: Set<ModuleID>
+    /// Sorted by module, target and output directory.
+    let compilations: [Compilation]
     private(set) var uses: [Use] = []
     /// The references no relation attributes to a declaration.
     private(set) var unattributedReferences: [Reference] = []
@@ -108,8 +138,10 @@ struct StoreModel {
     ///   sources are, or when whether a file is first-party cannot be read.
     init(store contents: IndexStoreContents, tree: SourceTree) throws {
         var paths = FirstPartyPaths(tree: tree)
-        var recordFiles: [String: (path: String, storedPath: String, isFirstParty: Bool, modules: Set<String>)] = [:]
+        var recordFiles: [RecordFile: (path: String, isFirstParty: Bool, modules: Set<String>)] = [:]
         var moduleDependencies: [String: Set<String>] = [:]
+        var withClangModule: Set<String> = []
+        var compilationRecords: [CompilationKey: Set<RecordFile>] = [:]
         var compilesFirstPartyFile = false
         // An incremental build keeps the unit and record of a file it no longer compiles.
         for unit in contents.units where !unit.isSystem {
@@ -120,15 +152,21 @@ struct StoreModel {
                 compilesFirstPartyFile = true
             }
             var dependencies = moduleDependencies[unit.moduleName, default: []]
+            let compilation = CompilationKey(
+                module: unit.moduleName, target: unit.target,
+                outputDirectory: URL(fileURLWithPath: unit.outputFile).deletingLastPathComponent().path)
             for dependency in unit.dependencies {
                 if dependency.kind == .unit {
                     dependencies.insert(dependency.moduleName)
+                    if [unit.moduleName, "__ObjC"].contains(dependency.moduleName) {
+                        withClangModule.insert(unit.moduleName)
+                    }
                 } else if dependency.kind == .record, !dependency.isSystem {
+                    let recordFile = RecordFile(name: dependency.name, storedPath: dependency.filePath)
+                    compilationRecords[compilation, default: []].insert(recordFile)
                     let firstPartyPath = try paths.firstPartyPath(of: dependency.filePath)
-                    recordFiles[
-                        dependency.name,
-                        default: (firstPartyPath ?? dependency.filePath, dependency.filePath, firstPartyPath != nil, [])
-                    ].modules.insert(unit.moduleName)
+                    recordFiles[recordFile, default: (firstPartyPath ?? dependency.filePath, firstPartyPath != nil, [])]
+                        .modules.insert(unit.moduleName)
                 }
             }
             moduleDependencies[unit.moduleName] = dependencies
@@ -143,20 +181,35 @@ struct StoreModel {
         dependencies = modules.indices.map { module in
             moduleDependencies[modules[module]]!.compactMap { moduleIDs[$0] }.filter { $0 != module }.sorted()
         }
+        self.withClangModule = Set(withClangModule.map { moduleIDs[$0]! })
         // A file compiled into two modules has a record for each.
         var storedPaths: [String: String] = [:]
-        for file in recordFiles.values where file.isFirstParty {
-            storedPaths[file.path] = file.storedPath
+        var withFirstPartyFile = Set<String>()
+        for (recordFile, file) in recordFiles where file.isFirstParty {
+            storedPaths[file.path] = recordFile.storedPath
+            withFirstPartyFile.formUnion(file.modules)
         }
         files = storedPaths.keys.sorted().map { File(path: $0, storedPath: storedPaths[$0]!) }
         let fileIDs = Dictionary(uniqueKeysWithValues: files.enumerated().map { ($1.path, $0) })
+        // The store names a record by its file's name and its contents, so files of one name that index the same
+        // occurrences, as two holding only the same imports do, share a record.
+        let filesOfRecord = Dictionary(grouping: recordFiles.keys.sorted(), by: \.name)
+        let recordFileOrder = contents.records.flatMap { filesOfRecord[$0.name] ?? [] }
+        let recordIDs = Dictionary(uniqueKeysWithValues: recordFileOrder.enumerated().map { ($1, $0) })
+        compilations = compilationRecords.keys.sorted().map { key in
+            Compilation(
+                module: moduleIDs[key.module]!, records: compilationRecords[key]!.map { recordIDs[$0]! }.sorted())
+        }
         for record in contents.records {
-            guard let file = recordFiles[record.name] else {
-                continue
+            for recordFile in filesOfRecord[record.name] ?? [] {
+                let file = recordFiles[recordFile]!
+                let fileID = file.isFirstParty ? fileIDs[file.path] : nil
+                records.append(
+                    Record(path: file.path, modules: file.modules.map { moduleIDs[$0]! }.sorted(), file: fileID))
+                add(
+                    record, as: records.count - 1, file: fileID,
+                    keepingNames: !withFirstPartyFile.isDisjoint(with: file.modules))
             }
-            let fileID = file.isFirstParty ? fileIDs[file.path] : nil
-            records.append(Record(path: file.path, modules: file.modules.map { moduleIDs[$0]! }.sorted(), file: fileID))
-            add(record, as: records.count - 1, file: fileID)
         }
     }
 
@@ -169,15 +222,22 @@ struct StoreModel {
     }
 
     /// Adds what `record` records; only a record of a first-party file defines symbols.
-    private mutating func add(_ record: IndexRecord, as recordID: RecordID, file: FileID?) {
+    private mutating func add(_ record: IndexRecord, as recordID: RecordID, file: FileID?, keepingNames: Bool) {
         var ids: [SymbolID] = []
         for symbol in record.symbols {
             ids.append(intern(symbol))
         }
+        var names = Names()
         for occurrence in record.occurrences {
             let symbol = ids[occurrence.symbol]
             let location = Location(record: recordID, line: occurrence.line, column: occurrence.column)
+            if keepingNames {
+                names.add(occurrence, symbol, ids)
+            }
             if !occurrence.roles.isDisjoint(with: [.definition, .declaration]) {
+                for module in records[recordID].modules where !symbols[symbol].definingModules.contains(module) {
+                    symbols[symbol].definingModules.append(module)
+                }
                 guard let file, record.symbols[occurrence.symbol].language == .swift else {
                     continue
                 }
@@ -225,6 +285,9 @@ struct StoreModel {
                 }
             }
         }
+        if keepingNames {
+            records[recordID].names = names
+        }
     }
 
     private static let functionKinds: Set<SymbolKind> = [
@@ -251,6 +314,22 @@ struct StoreModel {
         }
     }
 
+    /// Whether a declaration is a member of a type: one written in a type or an extension, or one no first-party file
+    /// defines, as a member the compiler synthesizes is, but a module.
+    func isMember(_ symbol: SymbolID) -> Bool {
+        guard symbols[symbol].isDefined else {
+            return symbols[symbol].info.kind != .module
+        }
+        var current = symbols[symbol].parent
+        while let candidate = current {
+            if [.class, .struct, .enum, .protocol, .extension].contains(symbols[candidate].info.kind) {
+                return true
+            }
+            current = symbols[candidate].parent
+        }
+        return false
+    }
+
     /// The type a declaration belongs to: the nearest enclosing struct, class, enum or protocol, or the type an
     /// enclosing extension extends.
     func enclosingType(of symbol: SymbolID) -> SymbolID? {
@@ -266,6 +345,40 @@ struct StoreModel {
             }
         }
         return nil
+    }
+}
+
+extension StoreModel.Names {
+    fileprivate mutating func add(_ occurrence: SymbolOccurrence, _ symbol: SymbolID, _ ids: [SymbolID]) {
+        if occurrence.relations.isEmpty, occurrence.roles.isDisjoint(with: [.definition, .declaration]) {
+            unrelated.append((symbol, Position(line: occurrence.line, column: occurrence.column)))
+        } else {
+            related.insert(symbol)
+            for relation in occurrence.relations {
+                related.insert(ids[relation.symbol])
+            }
+        }
+    }
+}
+
+/// A record as one file's: the store names a record by its file's name and contents, not its path.
+private struct RecordFile: Hashable, Comparable {
+    let name: String
+    let storedPath: String
+
+    static func < (lhs: RecordFile, rhs: RecordFile) -> Bool {
+        (lhs.name, lhs.storedPath) < (rhs.name, rhs.storedPath)
+    }
+}
+
+/// What tells one compilation's units from another's.
+private struct CompilationKey: Hashable, Comparable {
+    let module: String
+    let target: String
+    let outputDirectory: String
+
+    static func < (lhs: CompilationKey, rhs: CompilationKey) -> Bool {
+        (lhs.module, lhs.target, lhs.outputDirectory) < (rhs.module, rhs.target, rhs.outputDirectory)
     }
 }
 

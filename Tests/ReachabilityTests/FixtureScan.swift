@@ -31,22 +31,70 @@ struct FixtureScan: Sendable {
             case tests
         }
 
+        /// How a module compiles besides its compilation flags.
+        enum Setting {
+            /// For `@testable import`.
+            case testable
+            /// With the `MemberImportVisibility` upcoming feature.
+            case memberImportVisibility
+            /// In the Swift 6 language mode.
+            case swift6
+            /// With the Clang module of its own name whose module map is in its directory.
+            case mixedLanguage
+            /// Finding the Clang modules whose module maps are in this directory of `Fixtures`.
+            case clangModules(in: String)
+            /// With this header of `Fixtures` as its bridging header.
+            case bridgingHeader(String)
+            /// Built with library evolution.
+            case libraryEvolution
+            /// With `-module-alias`, as `Name=RealName`.
+            case moduleAlias(String)
+            /// Declaring `overlay` the module a file that imports it and `bystander` loads too.
+            case crossImportOverlay(bystander: String, overlay: String)
+        }
+
         let name: String
         let directories: [String]
         let role: Role
         /// The compilation flags it sets besides `DEBUG`.
         let flags: [String]
+        let settings: [Setting]
         let builds: Set<Build>
+        /// The directory its objects are written to, which tells its compilation from another of the same module.
+        let objectsDirectory: String
 
+        /// - Parameter configuration: What tells this compilation of the module from another the build also runs.
         init(
             name: String, directory: String, role: Role, alsoCompiling otherDirectories: [String] = [],
-            flags: [String] = [], builds: Set<Build> = [.debug]
+            flags: [String] = [], settings: [Setting] = [], builds: Set<Build> = [.debug],
+            configuration: String? = nil
         ) {
             self.name = name
             directories = [directory] + otherDirectories
             self.role = role
             self.flags = flags
+            self.settings = settings
             self.builds = builds
+            objectsDirectory = configuration.map { "\(name)-\($0)" } ?? name
+        }
+
+        /// The arguments its settings pass `swiftc`, for fixtures copied to `root`.
+        func arguments(root: URL) -> [String] {
+            settings.flatMap { setting -> [String] in
+                switch setting {
+                case .testable: ["-enable-testing"]
+                case .memberImportVisibility: ["-enable-upcoming-feature", "MemberImportVisibility"]
+                case .swift6: ["-swift-version", "6"]
+                case .mixedLanguage:
+                    ["-import-underlying-module", "-I", root.appendingPathComponent(directories[0]).fileSystemPath]
+                case .clangModules(let directory): ["-I", root.appendingPathComponent(directory).fileSystemPath]
+                case .bridgingHeader(let header):
+                    ["-import-objc-header", root.appendingPathComponent(header).fileSystemPath]
+                case .libraryEvolution: ["-enable-library-evolution"]
+                case .moduleAlias(let alias): ["-module-alias", alias]
+                case .crossImportOverlay: []
+                }
+            }
         }
     }
 
@@ -78,10 +126,61 @@ struct FixtureScan: Sendable {
             Module(
                 name: "ConditionalTests", directory: "ConditionalTests", role: .tests, builds: [.debug, .release]),
             Module(name: "Parameters", directory: "Parameters", role: .executable),
+            Module(name: "Catalog", directory: "Catalog", role: .library, settings: [.testable]),
+            Module(name: "CatalogOperators", directory: "CatalogOperators", role: .library),
+            Module(name: "CatalogNesting", directory: "CatalogNesting", role: .library),
+            Module(name: "CatalogExtras", directory: "CatalogExtras", role: .library, settings: [.testable]),
+            Module(name: "CatalogConformances", directory: "CatalogConformances", role: .library),
+            Module(name: "CatalogExports", directory: "CatalogExports", role: .library),
+            Module(name: "CatalogFoundation", directory: "CatalogFoundation", role: .library),
+            Module(name: "Reader", directory: "Reader", role: .library),
+            Module(name: "ConformanceReader", directory: "ConformanceReader", role: .library),
+            Module(name: "MemberReader", directory: "MemberReader", role: .library),
+            Module(
+                name: "MemberVisibilityReader", directory: "MemberVisibilityReader", role: .library,
+                settings: [.memberImportVisibility]),
+            Module(name: "ConcurrencyReader", directory: "ConcurrencyReader", role: .library, settings: [.swift6]),
+            Module(
+                name: "EntryReader", directory: "EntryReader", role: .mainType, settings: [.memberImportVisibility]),
+            Module(name: "Mixed", directory: "Mixed", role: .library, settings: [.mixedLanguage]),
+            Module(
+                name: "MixedReader", directory: "MixedReader", role: .library, settings: [.clangModules(in: "Mixed")]),
+            Module(
+                name: "Configured", directory: "Configured", role: .library, flags: ["CONFIGURED_A"],
+                configuration: "A"),
+            Module(name: "Configured", directory: "Configured", role: .library, configuration: "B"),
+            Module(name: "SharedA", directory: "Shared", role: .library, flags: ["SHARED_A"]),
+            Module(name: "SharedB", directory: "SharedB", role: .library, alsoCompiling: ["Shared"]),
+            Module(name: "Resilient", directory: "Resilient", role: .library, settings: [.libraryEvolution]),
+            Module(name: "ResilientReader", directory: "ResilientReader", role: .library),
+            Module(name: "Partner", directory: "Partner", role: .library),
+            Module(
+                name: "AliasReader", directory: "AliasReader", role: .library,
+                settings: [.moduleAlias("Reader=Partner")]),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
         modules.append(Module(name: "LegacyApp", directory: "LegacyApp", role: .mainType))
+        modules.append(
+            Module(
+                name: "Bridged", directory: "Bridged", role: .library, settings: [.bridgingHeader("Bridged/Bridge.h")]))
+        modules.append(Module(name: "BridgedReader", directory: "BridgedReader", role: .library))
+        #endif
+        #if canImport(Darwin)
+        modules.append(
+            Module(
+                name: "Pair", directory: "Pair", role: .library,
+                settings: [.crossImportOverlay(bystander: "Partner", overlay: "PairOverlay")]))
+        modules.append(Module(name: "PairOverlay", directory: "PairOverlay", role: .library))
+        modules.append(Module(name: "OverlayReader", directory: "OverlayReader", role: .library))
+        modules.append(Module(name: "OverlayDirectReader", directory: "OverlayDirectReader", role: .library))
+        #endif
+        #if canImport(Distributed)
+        modules.append(Module(name: "CatalogActors", directory: "CatalogActors", role: .library))
+        modules.append(Module(name: "CatalogStage", directory: "CatalogStage", role: .library))
+        modules.append(
+            Module(
+                name: "ActorReader", directory: "ActorReader", role: .library, settings: [.memberImportVisibility]))
         #endif
         #if canImport(AppIntents)
         modules.append(Module(name: "Intents", directory: "Intents", role: .library))
@@ -136,7 +235,26 @@ struct FixtureScan: Sendable {
         try FileManager.default.copyItem(at: fixtures, to: root)
         let deleted = root.appendingPathComponent(deletedSource)
         try "public typealias Deleted = NamedOnlyByADeletedFile\n".write(to: deleted, atomically: true, encoding: .utf8)
+        try compile(sourcesAt: root, in: directory, indexing: true)
+        try FileManager.default.removeItem(at: deleted)
 
+        let tree = try SourceTree(root: root.fileSystemPath)
+        var contents: [Build: IndexStoreContents] = [:]
+        var scans: [Build: Scan] = [:]
+        for build in Build.allCases {
+            let store = directory.appendingPathComponent(build.rawValue).appendingPathComponent("store")
+            contents[build] = try IndexStoreLibrary().readStore(at: store.fileSystemPath, includingSystemRecords: false)
+            let testModules = namedTestModules.filter { name in
+                modules.contains { $0.name == name && $0.builds.contains(build) }
+            }
+            scans[build] = try await Scan(store: contents[build]!, tree: tree, testModules: testModules)
+        }
+        return FixtureScan(root: root.fileSystemPath, contents: contents[.debug]!, scans: scans)
+    }
+
+    /// Compiles each build's modules from a copy of the fixtures at `root`, into a directory of `directory` named for
+    /// the build, with an index store there if `indexing`.
+    static func compile(sourcesAt root: URL, in directory: URL, indexing: Bool) throws {
         let compiler = try Toolchain.swiftcOnPath()
         let testingArguments = try Self.testingArguments(swiftc: compiler)
         for build in Build.allCases {
@@ -144,11 +262,14 @@ struct FixtureScan: Sendable {
             let modulesDirectory = output.appendingPathComponent("modules")
             try FileManager.default.createDirectory(at: modulesDirectory, withIntermediateDirectories: true)
             for module in modules where module.builds.contains(build) {
-                let objects = output.appendingPathComponent("objects").appendingPathComponent(module.name)
+                let objects = output.appendingPathComponent("objects").appendingPathComponent(module.objectsDirectory)
                 try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
                 var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath]
                 arguments += ((build == .debug ? ["DEBUG"] : []) + module.flags).flatMap { ["-D", $0] }
-                arguments += ["-index-store-path", output.appendingPathComponent("store").fileSystemPath, "-c"]
+                if indexing {
+                    arguments += ["-index-store-path", output.appendingPathComponent("store").fileSystemPath]
+                }
+                arguments += ["-c"] + module.arguments(root: root)
                 arguments += module.directories.flatMap { sources(in: root, $0) }
                     .map { root.appendingPathComponent($0).fileSystemPath }
                 let interface = modulesDirectory.appendingPathComponent("\(module.name).swiftmodule")
@@ -168,22 +289,15 @@ struct FixtureScan: Sendable {
                 }
                 let result = try Toolchain.run(compiler, arguments, in: objects.fileSystemPath)
                 try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
+                for case .crossImportOverlay(let bystander, let overlay) in module.settings {
+                    let declarations = modulesDirectory.appendingPathComponent("\(module.name).swiftcrossimport")
+                    try FileManager.default.createDirectory(at: declarations, withIntermediateDirectories: true)
+                    try "---\nversion: 1\nmodules:\n  - name: \(overlay)\n".write(
+                        to: declarations.appendingPathComponent("\(bystander).swiftoverlay"), atomically: true,
+                        encoding: .utf8)
+                }
             }
         }
-        try FileManager.default.removeItem(at: deleted)
-
-        let tree = try SourceTree(root: root.fileSystemPath)
-        var contents: [Build: IndexStoreContents] = [:]
-        var scans: [Build: Scan] = [:]
-        for build in Build.allCases {
-            let store = directory.appendingPathComponent(build.rawValue).appendingPathComponent("store")
-            contents[build] = try IndexStoreLibrary().readStore(at: store.fileSystemPath, includingSystemRecords: false)
-            let testModules = namedTestModules.filter { name in
-                modules.contains { $0.name == name && $0.builds.contains(build) }
-            }
-            scans[build] = try await Scan(store: contents[build]!, tree: tree, testModules: testModules)
-        }
-        return FixtureScan(root: root.fileSystemPath, contents: contents[.debug]!, scans: scans)
     }
 
     /// The Swift sources directly in a directory of `root`, relative to `root`.

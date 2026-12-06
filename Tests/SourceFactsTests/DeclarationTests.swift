@@ -43,6 +43,7 @@ struct DeclarationTests {
                 infix operator <~>
                 @freestanding(expression) macro m() = #externalMacro(module: "M", type: "T")
                 func `default`() {}
+                precedencegroup Tight { higherThan: AdditionPrecedence }
                 """)
         #expect(
             facts.declarations.map(Named.init) == [
@@ -81,6 +82,7 @@ struct DeclarationTests {
                 Named(.operator, "<~>", 34, 16),
                 Named(.macro, "m", 35, 33),
                 Named(.function, "default", 36, 6),
+                Named(.precedenceGroup, "Tight", 37, 17),
             ])
     }
 

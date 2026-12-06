@@ -11,7 +11,7 @@ struct ClauseTable {
         clauses = zip(finder.clauses, finder.names).map { clause, names in
             Clause(
                 range: clause.range, parent: clause.parent, block: clause.block, condition: clause.condition,
-                names: names)
+                names: names, holdsOnlyImports: clause.holdsOnlyImports)
         }
         indices = finder.indices
     }
@@ -30,7 +30,8 @@ struct ClauseTable {
 
     private final class ClauseFinder: SyntaxVisitor {
         let locations: Locations
-        private(set) var clauses: [(range: Range<Position>, parent: Int?, block: Int, condition: Condition?)] = []
+        private(set) var clauses:
+            [(range: Range<Position>, parent: Int?, block: Int, condition: Condition?, holdsOnlyImports: Bool)] = []
         private(set) var names: [Set<String>] = []
         private(set) var indices: [SyntaxIdentifier: Int] = [:]
         private var enclosing: [Int] = []
@@ -45,7 +46,10 @@ struct ClauseTable {
             for clause in node.clauses {
                 indices[clause.id] = clauses.count
                 clauses.append(
-                    (locations.range(of: clause), enclosing.last, block, clause.condition.map(Condition.init)))
+                    (
+                        locations.range(of: clause), enclosing.last, block, clause.condition.map(Condition.init),
+                        clause.holdsOnlyImports
+                    ))
                 names.append([])
                 enclosing.append(clauses.count - 1)
                 if let elements = clause.elements {
@@ -119,6 +123,24 @@ extension TokenSyntax {
         \LabeledExprSyntax.label, \LabeledStmtSyntax.label, \TupleTypeElementSyntax.firstName,
         \TupleTypeElementSyntax.secondName, \MultipleTrailingClosureElementSyntax.label,
     ]
+}
+
+extension IfConfigClauseSyntax {
+    fileprivate var holdsOnlyImports: Bool {
+        switch elements {
+        case nil:
+            true
+        case .statements(let items):
+            items.allSatisfy { item in
+                item.item.is(ImportDeclSyntax.self)
+                    || item.item.as(IfConfigDeclSyntax.self)?.clauses.allSatisfy(\.holdsOnlyImports) == true
+            }
+        case .decls(let members):
+            members.isEmpty
+        case .switchCases, .postfixExpression, .attributes:
+            false
+        }
+    }
 }
 
 extension Condition {

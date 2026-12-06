@@ -15,9 +15,9 @@ extension Swiffery {
             commandName: "scan",
             abstract: """
                 Print the first-party declarations nothing uses, those only tests or debug-only code use, those code \
-                the build did not compile may use, the parameters function bodies do not use, the swiffery: \
-                directives that change nothing or are wrong, and the resource files and class names in them the scan \
-                cannot read.
+                the build did not compile may use, the parameters function bodies do not use, the imports of \
+                first-party modules files do not need, the swiffery: directives that change nothing or are wrong, and \
+                the resource files and class names in them the scan cannot read.
                 """)
 
         @Option(help: "The index store a build wrote.")

@@ -3,8 +3,8 @@ import SourceFacts
 
 /// What one index store and the first-party files it compiled show to be unused, used only by tests or by debug-only
 /// code, or left undecided by code the store's build did not compile, the parameters function bodies do not use, the
-/// `// swiffery:` directives that are wrong or change nothing, and the first-party resource files, and class names in
-/// them, the scan cannot read.
+/// imports the files do not need, the `// swiffery:` directives that are wrong or change nothing, and the first-party
+/// resource files, and class names in them, the scan cannot read.
 public struct Scan: Sendable {
     /// Sorted by kind, path, line, column and subject.
     public let findings: [Finding]
@@ -24,6 +24,7 @@ public struct Scan: Sendable {
         }
         let codebase = try Codebase(model: model, files: await SourceParsing.facts(of: model.files))
         let resources = ResourceFile.read(in: tree, compiled: model.files.map(\.path))
+        let imports = try await ImportUse(codebase: codebase)
 
         var graph = RetentionGraph(ships: codebase.ships)
         Rules.references(codebase, into: &graph)
@@ -58,11 +59,12 @@ public struct Scan: Sendable {
         let sectionsWithoutIgnores = listing.sections(withoutIgnores)
         let parametersWithoutDirectives = parameters.reported(
             reached: withoutIgnores.reached, ignores: [], honouringNames: false)
-        var directives = listing.malformedAndUnattachedDirectives()
+        var directives = listing.malformedAndUnattachedDirectives() + listing.superfluousImportIgnores(imports.verdicts)
         for (ignore, roots) in zip(ignores, ignoredRoots) where ignore.coversCompiledCode {
             let marks = traversals.keepAlive(from: roots, in: &withoutIgnores)
             let changesReport =
-                listing.changesSections(from: sectionsWithoutIgnores, marked: marks, in: withoutIgnores)
+                listing.coversUnusedImport(ignore, imports.verdicts)
+                || listing.changesSections(from: sectionsWithoutIgnores, marked: marks, in: withoutIgnores)
                 || parameters.reported(reached: withoutIgnores.reached, ignores: [ignore], honouringNames: false)
                     != parametersWithoutDirectives
             withoutIgnores.unmark(marks)
@@ -73,8 +75,11 @@ public struct Scan: Sendable {
             }
         }
         directives += parameters.superfluousNames(reached: liveness.reached, ignores: ignores)
-        findings = (declarations + parameters.findings(reportedParameters) + directives + resources.flatMap(\.findings))
-            .sorted()
+        findings = (
+            declarations + parameters.findings(reportedParameters)
+                + listing.importFindings(imports.verdicts, ignores: ignores) + directives
+                + resources.flatMap(\.findings)
+        ).sorted()
     }
 
     /// What `swiffery scan` prints: a section for each kind of finding, less the findings in files `excluded` matches.
@@ -99,6 +104,8 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         case undecided
         /// A parameter its function's body does not use.
         case unusedParameter
+        /// An import of a first-party module the file does not need.
+        case unusedImport
         /// An ignore directive on code this store compiled that changes no other finding when it is the only one, or
         /// an `ignore:parameters` name whose parameter its function's body uses or an exemption covers.
         case superfluousIgnore
@@ -121,6 +128,7 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
             case .usedOnlyByTestsOrDebugCode: "Used only by tests or debug-only code"
             case .undecided: "Undecided, as code this build did not compile may use them"
             case .unusedParameter: "Unused parameters"
+            case .unusedImport: "Unused imports"
             case .superfluousIgnore: "Superfluous ignores"
             case .unattachedDirective: "Unattached directives"
             case .malformedDirective: "Malformed directives"
@@ -144,8 +152,8 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
     /// The file's path relative to the root, its components joined by `/`.
     public let path: String
     public let place: Place
-    /// What is there: a declaration's kind and name, as `instance method 'reset()'`, a directive or a class name as
-    /// written, or why a resource file cannot be read.
+    /// What is there: a declaration's kind and name, as `instance method 'reset()'`, an import's module, as
+    /// `import of 'Foundation'`, a directive or a class name as written, or why a resource file cannot be read.
     public let subject: String
 
     public var description: String {
@@ -389,6 +397,51 @@ private struct Listing {
             }
         }
         return findings
+    }
+
+    /// Each unused import that no ignore directive covers.
+    func importFindings(_ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore]) -> [Finding] {
+        var ignoredImports = Set<ImportUse.Site>()
+        for (file, facts) in codebase.files.enumerated() {
+            for directive in facts.directives {
+                if case .import(let index) = directive.effect {
+                    ignoredImports.insert(ImportUse.Site(file: file, index: index))
+                }
+            }
+        }
+        let ignores = Dictionary(grouping: ignores, by: \.file)
+        return verdicts.compactMap { site, verdict in
+            let imported = codebase.files[site.file].imports[site.index]
+            guard verdict == .unused, !ignoredImports.contains(site),
+                ignores[site.file]?.contains(where: { $0.covers(imported.range.lowerBound) }) != true
+            else {
+                return nil
+            }
+            return finding(
+                .unusedImport, at: site.file, imported.range.lowerBound, subject: "import of '\(imported.path[0])'")
+        }
+    }
+
+    /// Each ignore directive on an import this store compiled that is not unused.
+    func superfluousImportIgnores(_ verdicts: [ImportUse.Site: ImportUse.Verdict]) -> [Finding] {
+        codebase.files.enumerated().flatMap { file, facts in
+            facts.directives.compactMap { directive -> Finding? in
+                guard case .import(let index) = directive.effect,
+                    ![.unused, .notJudged(.notCompiled)].contains(verdicts[ImportUse.Site(file: file, index: index)]!)
+                else {
+                    return nil
+                }
+                return finding(.superfluousIgnore, at: file, directive.position, subject: directive.text)
+            }
+        }
+    }
+
+    /// Whether `ignore` covers an unused import, which a scan would report without it.
+    func coversUnusedImport(_ ignore: Ignore, _ verdicts: [ImportUse.Site: ImportUse.Verdict]) -> Bool {
+        codebase.files[ignore.file].imports.indices.contains { index in
+            verdicts[ImportUse.Site(file: ignore.file, index: index)] == .unused
+                && ignore.covers(codebase.files[ignore.file].imports[index].range.lowerBound)
+        }
     }
 
     func finding(_ kind: Finding.Kind, at file: FileID, _ position: Position, subject: String) -> Finding {

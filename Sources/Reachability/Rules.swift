@@ -540,9 +540,10 @@ extension StoreModel {
 }
 
 extension IndexSymbol {
-    /// The module a Swift symbol is declared in, which its USR names after `s:`; `nil` for a symbol of the standard
-    /// library or of another language, or for an extension.
-    fileprivate var swiftModule: String? {
+    /// The module a Swift symbol is declared in, which its USR names after `s:`: for a member of an extension of
+    /// another module's type, that type's module. `nil` for a symbol of the standard library or of another language,
+    /// or for an extension.
+    var swiftModule: String? {
         guard usr.hasPrefix("s:") else {
             return nil
         }
