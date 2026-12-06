@@ -13,10 +13,13 @@ import SourceFacts
 /// finding is at the name;
 /// for an unused parameter the marker is the finding's subject, `parameter 'name' of 'function(label:)'`, and the
 /// finding is at the parameter's name; for an import it is `unused-import`, followed by `import of` and the quoted
-/// module, and the finding is where the line's code starts; for a directive it is `superfluous-ignore`,
+/// module, and the finding is where the line's code starts; for a `public` or `open` nothing needs it is
+/// `redundant-public`, followed by the finding's subject, the keyword then the declaration's kind and quoted name, and
+/// the finding is at the line's first such keyword; for a directive it is `superfluous-ignore`,
 /// `unattached-directive` or `malformed-directive`, written in the directive's own comment and followed, for an
 /// `ignore:parameters` name it finds, by `parameter` and the quoted name, and the finding is the comment. A declaration
-/// without a marker is expected to be used, a parameter its body does not use exempt, and an import used or not judged.
+/// without a marker is expected to be used, a parameter its body does not use exempt, an import used or not judged,
+/// and a `public` or `open` needed or not judged.
 ///
 /// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
 /// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
@@ -73,6 +76,7 @@ struct ScanTests {
                     section("Undecided, as code this build did not compile may use them", .undecided),
                     section("Unused parameters", .unusedParameter),
                     section("Unused imports", .unusedImport),
+                    section("Redundant public and open", .redundantPublic),
                     section("Superfluous ignores", .superfluousIgnore),
                     section("Unattached directives", .unattachedDirective),
                     section("Malformed directives", .malformedDirective),
@@ -97,13 +101,31 @@ struct ScanTests {
         #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
     }
 
-    /// Every unused import the debug build's scan reports can be deleted, all at once, and every fixture module still
-    /// compiles in each build.
-    @Test func deletingEveryUnusedImportLeavesTheFixturesCompiling() throws {
-        let unused = Dictionary(grouping: fixture.scan.findings.filter { $0.kind == .unusedImport }, by: \.path)
-        #expect(!unused.isEmpty)
+    /// What a build's scan reports can be done, all at once, and every fixture module of the build still compiles with
+    /// no warning it did not give before: every unused import deleted, and every `public` or `open` nothing needs
+    /// written `internal`, or deleted where it is written on an extension.
+    @Test(arguments: FixtureScan.Build.allCases)
+    func doingWhatTheScanReportsLeavesItsBuildCompiling(build: FixtureScan.Build) async throws {
+        let edited = fixture.scans[build]!.findings.filter { [.unusedImport, .redundantPublic].contains($0.kind) }
+        if build == .debug {
+            #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
+        }
+        try await expectCompiling(builds: [build], doing: edited)
+    }
+
+    /// What the left and the right builds' combined report lists can be done, all at once, and every fixture module of
+    /// every build still compiles with no warning it did not give before, code only one of the two compiles included.
+    @Test func doingWhatTheCombinedReportListsLeavesEveryBuildCompiling() async throws {
+        let edited = try fixture.combined.findings.filter { [.unusedImport, .redundantPublic].contains($0.kind) }
+        #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
+        try await expectCompiling(builds: FixtureScan.Build.allCases, doing: edited)
+    }
+
+    /// Deletes each unused import `findings` holds and lowers each keyword, in a copy of the fixtures, and expects
+    /// each of `builds` to compile it with no warning the build did not give the fixtures.
+    private func expectCompiling(builds: [FixtureScan.Build], doing findings: [Finding]) async throws {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiffery-imports-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("swiffery-edits-\(UUID().uuidString)", isDirectory: true)
         defer {
             do {
                 try FileManager.default.removeItem(at: directory)
@@ -114,25 +136,60 @@ struct ScanTests {
         let root = directory.appendingPathComponent("sources")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: FixtureScan.fixtures, to: root)
-        for (path, findings) in unused {
+        let editedFiles = Dictionary(grouping: findings, by: \.path).sorted { $0.key < $1.key }
+        let files = editedFiles.map { path, _ in
+            StoreModel.File(path: path, storedPath: root.appendingPathComponent(path).fileSystemPath)
+        }
+        // A fixture's chain is deeper than the stack of a test's thread holds.
+        let allFacts = try await SourceParsing.parse(files).map(\.facts)
+        var editsByFile: [String: [(range: Range<Position>, replacement: String)]] = [:]
+        for ((path, findings), facts) in zip(editedFiles, allFacts) {
             let file = root.appendingPathComponent(path)
             var source = try String(contentsOf: file, encoding: .utf8)
-            let starts = Set(
-                findings.compactMap { finding -> Position? in
-                    guard case .position(let line, let column) = finding.place else {
-                        return nil
-                    }
-                    return Position(line: line, column: column)
-                })
-            let deleted = FileFacts(parsing: source).imports.filter { starts.contains($0.range.lowerBound) }
-            #expect(deleted.count == findings.count, "\(path): an unused import is not where the scan reports it")
-            for imported in deleted.reversed() {
-                let range = imported.range
-                source.removeSubrange(source.index(at: range.lowerBound)..<source.index(at: range.upperBound))
+            var edits: [(range: Range<Position>, replacement: String)] = []
+            for finding in findings {
+                guard case .position(let line, let column) = finding.place else {
+                    Issue.record("\(finding) is at no position")
+                    continue
+                }
+                let position = Position(line: line, column: column)
+                if finding.kind == .unusedImport {
+                    let imported = try #require(
+                        facts.imports.first { $0.range.lowerBound == position }, "\(finding) is at no import")
+                    edits.append((imported.range, ""))
+                    continue
+                }
+                let written = try #require(
+                    facts.declarations.first { declaration in
+                        declaration.modifiers.contains { $0.position == position && $0.detail == nil }
+                    }, "\(finding) is at no keyword")
+                let keyword = written.modifiers.first { $0.position == position }!.name
+                let end = Position(line: line, column: column + keyword.utf8.count)
+                edits.append(
+                    written.kind == .extension
+                        ? (position..<Position(line: line, column: end.column + 1), "")
+                        : (position..<end, "internal"))
+            }
+            for edit in edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
+                source.replaceSubrange(
+                    source.index(at: edit.range.lowerBound)..<source.index(at: edit.range.upperBound),
+                    with: edit.replacement)
             }
             try source.write(to: file, atomically: true, encoding: .utf8)
+            editsByFile["sources/\(path)"] = edits.sorted { $0.range.lowerBound < $1.range.lowerBound }
         }
-        try FixtureScan.compile(sourcesAt: root, in: directory, indexing: false)
+        let compiled = try FixtureScan.compile(sourcesAt: root, in: directory, indexing: false, builds: builds)
+        for build in builds {
+            var before = Dictionary(fixture.warnings[build]!.map { ($0, 1) }, uniquingKeysWith: +)
+            for edited in compiled[build]! {
+                let warning = FixtureScan.Warning(
+                    path: edited.path,
+                    position: edited.position.map { unedited($0, editsByFile[edited.path, default: []]) },
+                    message: edited.message)
+                before[warning, default: 0] -= 1
+                #expect(before[warning]! >= 0, "a warning the edits gave the \(build) build: \(edited)")
+            }
+        }
     }
 
     @Test func aRootNoCompiledFileIsUnderIsAnError() async throws {
@@ -191,6 +248,7 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
             case "unreadable-resource": kind = .unreadableResource
             case "unresolved-class-name": kind = .unresolvedClassName
             case "unused-import": kind = .unusedImport
+            case "redundant-public": kind = .redundantPublic
             default:
                 Issue.record("a marker with an unknown section at \(location)")
                 continue
@@ -203,6 +261,11 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
                 subject = String(
                     try #require(words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)"))
                 column = try #require(line.firstIndex { !$0.isWhitespace }, "no import at \(location)")
+            case .redundantPublic:
+                subject = String(
+                    try #require(words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)"))
+                let keyword = subject.prefix { $0 != " " }
+                column = try #require(word(keyword, in: declaration), "no \(keyword) at \(location)")
             case .unused, .usedOnlyByTestsOrDebugCode, .undecided:
                 let named = try #require(
                     words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)")
@@ -238,6 +301,30 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
     return findings.sorted()
 }
 
+/// Where the text at `position` of a file was before `edits`, sorted and apart, each replacing its range with text
+/// on one line.
+private func unedited(_ position: Position, _ edits: [(range: Range<Position>, replacement: String)]) -> Position {
+    // An original position after the last edit seen is the edited one moved by these lines, and on the edited line
+    // the last edit ends on, by this many columns.
+    var lines = 0
+    var columns: (line: Int, count: Int)?
+    for edit in edits {
+        let line = edit.range.lowerBound.line - lines
+        let start = edit.range.lowerBound.column - (columns?.line == line ? columns!.count : 0)
+        let end = start + edit.replacement.utf8.count
+        if position < Position(line: line, column: start) {
+            break
+        }
+        if position < Position(line: line, column: end) {
+            return edit.range.lowerBound
+        }
+        lines = edit.range.upperBound.line - line
+        columns = (line, edit.range.upperBound.column - end)
+    }
+    return Position(
+        line: position.line + lines, column: position.column + (columns?.line == position.line ? columns!.count : 0))
+}
+
 /// Where a parameter's name is written in `line`: the first `name` that starts a word and is followed by its `:`.
 private func parameterName(_ name: Substring, in line: Substring) -> String.Index? {
     var start = line.startIndex
@@ -245,6 +332,21 @@ private func parameterName(_ name: Substring, in line: Substring) -> String.Inde
         let startsWord = found.lowerBound == line.startIndex
             || !line[line.index(before: found.lowerBound)].isIdentifierCharacter
         if startsWord, line[found.upperBound...].drop(while: \.isWhitespace).first == ":" {
+            return found.lowerBound
+        }
+        start = found.upperBound
+    }
+    return nil
+}
+
+/// Where `word` is first written in `line` as a word of its own.
+private func word(_ word: Substring, in line: Substring) -> String.Index? {
+    var start = line.startIndex
+    while let found = line[start...].range(of: word) {
+        let startsWord = found.lowerBound == line.startIndex
+            || !line[line.index(before: found.lowerBound)].isIdentifierCharacter
+        let endsWord = found.upperBound == line.endIndex || !line[found.upperBound].isIdentifierCharacter
+        if startsWord, endsWord {
             return found.lowerBound
         }
         start = found.upperBound

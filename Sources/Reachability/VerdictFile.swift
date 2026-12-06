@@ -23,6 +23,12 @@ extension Verdicts {
             .unneeded("s"), .undecided(subject: "s", by: [place()]), .undecided(subject: nil, by: [place()]),
             .notJudged, .needed,
         ]
+        let keywords = [place(), place()]
+        let publicKeywords = PublicKeywords(
+            judged: Dictionary(
+                uniqueKeysWithValues: keywords.map { ($0, PublicKeyword(subject: "s", declarations: [place()])) }),
+            rules: KeepRules(
+                rules: [[]: [keywords[0]], [keywords[0]]: [keywords[1]]], untilCompiled: [[place()]: [keywords[1]]]))
         let ignores: [IgnoreVerdict] = [.superfluous, .needed]
         let places: [Finding.Place] = [.file, .line(1), .position(line: 1, column: 2)]
         return Verdicts(
@@ -31,6 +37,7 @@ extension Verdicts {
             declarations: Dictionary(uniqueKeysWithValues: declarations.map { (place(), $0) }),
             parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
             imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
+            publicKeywords: publicKeywords,
             ignores: Dictionary(uniqueKeysWithValues: ignores.map { (IgnoreSite(place: place(), subject: "s"), $0) }),
             notes: Set(
                 Note.Kind.allCases.flatMap { kind in
@@ -161,6 +168,7 @@ private struct VerdictFile: Codable {
     var declarations: Declarations
     var parameters: Needs
     var imports: Needs
+    var publicKeywords: Keywords
     var ignores: Ignores
     var notes: [WrittenNote]
 
@@ -228,6 +236,54 @@ private struct VerdictFile: Codable {
         var subject: String?
     }
 
+    /// Keywords and the rules over them.
+    struct Keywords: Codable {
+        /// The keywords the rules keep whatever else is kept.
+        var kept: [At] = []
+        /// Every other keyword's place the verdicts and the rules name, sorted; the lists below name each by its index.
+        var places: [At] = []
+        var judged: [Keyword] = []
+        var rules: [Rule] = []
+        var untilCompiled: [UntilCompiled] = []
+    }
+
+    struct Keyword: Codable {
+        var at: UInt32
+        var subject: String
+        var declarations: [At]
+    }
+
+    /// A rule, written as two lists: once the keywords of the first are kept, those of the second are.
+    struct Rule: Codable {
+        let once: [UInt32]
+        let keep: [UInt32]
+
+        init(once: [UInt32], keep: [UInt32]) {
+            self.once = once
+            self.keep = keep
+        }
+
+        init(from decoder: any Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            once = try container.decode([UInt32].self)
+            keep = try container.decode([UInt32].self)
+            guard container.isAtEnd else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "a rule holds two lists")
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.unkeyedContainer()
+            try container.encode(once)
+            try container.encode(keep)
+        }
+    }
+
+    struct UntilCompiled: Codable {
+        var by: [At]
+        var keep: [UInt32]
+    }
+
     struct Ignores: Codable {
         var needed: [Subject] = []
         var superfluous: [Subject] = []
@@ -265,6 +321,17 @@ private struct VerdictFile: Codable {
                     named.formUnion(clauses.map(\.path))
                 }
             }
+        }
+        let keywordRules = verdicts.publicKeywords.rules
+        for (place, keyword) in verdicts.publicKeywords.judged {
+            named.insert(place.path)
+            named.formUnion(keyword.declarations.map(\.path))
+        }
+        for (once, kept) in keywordRules.rules {
+            named.formUnion(once.union(kept).map(\.path))
+        }
+        for (clauses, kept) in keywordRules.untilCompiled {
+            named.formUnion(clauses.union(kept).map(\.path))
         }
         named.formUnion(verdicts.ignores.keys.map(\.place.path))
         named.formUnion(verdicts.notes.map(\.path))
@@ -310,6 +377,29 @@ private struct VerdictFile: Codable {
         }
         parameters = needs(verdicts.parameters)
         imports = needs(verdicts.imports)
+        var keywordPlaces = Set(verdicts.publicKeywords.judged.keys)
+        for (once, kept) in keywordRules.rules where !once.isEmpty {
+            keywordPlaces.formUnion(once.union(kept))
+        }
+        for kept in keywordRules.untilCompiled.values {
+            keywordPlaces.formUnion(kept)
+        }
+        let orderedKeywordPlaces = keywordPlaces.sorted()
+        let keywordIndices = Dictionary(
+            uniqueKeysWithValues: orderedKeywordPlaces.enumerated().map { ($1, UInt32($0)) })
+        func numbered(_ places: Set<PathPosition>) -> [UInt32] {
+            places.map { keywordIndices[$0]! }.sorted()
+        }
+        publicKeywords = Keywords(kept: sorted(keywordRules.always), places: orderedKeywordPlaces.map(at))
+        publicKeywords.judged = verdicts.publicKeywords.judged.sorted { $0.key < $1.key }.map { place, keyword in
+            Keyword(at: keywordIndices[place]!, subject: keyword.subject, declarations: sorted(keyword.declarations))
+        }
+        publicKeywords.rules = keywordRules.rules.filter { !$0.key.isEmpty }
+            .map { Rule(once: numbered($0), keep: numbered($1)) }
+            .sorted { $0.once.lexicographicallyPrecedes($1.once) }
+        publicKeywords.untilCompiled = keywordRules.untilCompiled.map { (clauses: $0.sorted(), kept: $1) }
+            .sorted { $0.clauses.lexicographicallyPrecedes($1.clauses) }
+            .map { UntilCompiled(by: $0.clauses.map(at), keep: numbered($0.kept)) }
         ignores = Ignores()
         for (site, verdict) in verdicts.ignores.sorted(by: { $0.key < $1.key }) {
             let written = Subject(at: at(site.place), subject: site.subject)
@@ -339,8 +429,9 @@ private struct VerdictFile: Codable {
     }
 
     /// - Throws: `MalformedVerdicts` when the table holds a path twice or a digest that is not one, a place names a
-    ///   path the table does not hold, one thing has two verdicts, an undecided verdict names no clause, or a
-    ///   declaration's use or a note's kind or place is none a scan writes.
+    ///   path the table does not hold, one thing has two verdicts, an undecided verdict names no clause, an index names
+    ///   no keyword's place, two rules start from one set, or a declaration's use or a note's kind or place is none a
+    ///   scan writes.
     func verdicts() throws -> Verdicts {
         func path(_ index: UInt32) throws -> String {
             guard index < files.count else {
@@ -413,6 +504,37 @@ private struct VerdictFile: Codable {
                     within: try places(listed.within)),
                 at: try place(listed.at), into: &declarations)
         }
+        let keywordPlaces = try publicKeywords.places.map(place)
+        func keywordsAt(_ indices: [UInt32]) throws -> Set<PathPosition> {
+            Set(
+                try indices.map { index in
+                    guard index < keywordPlaces.count else {
+                        throw MalformedVerdicts(reason: "no keyword's place has the index \(index)")
+                    }
+                    return keywordPlaces[Int(index)]
+                })
+        }
+        var judged: [PathPosition: PublicKeyword] = [:]
+        for keyword in publicKeywords.judged {
+            try insert(
+                PublicKeyword(subject: keyword.subject, declarations: try places(keyword.declarations)),
+                at: try keywordsAt([keyword.at]).first!, into: &judged)
+        }
+        let kept = try places(publicKeywords.kept)
+        var rules: [Set<PathPosition>: Set<PathPosition>] = kept.isEmpty ? [:] : [[]: kept]
+        for rule in publicKeywords.rules {
+            let once = try keywordsAt(rule.once)
+            guard rules.updateValue(try keywordsAt(rule.keep), forKey: once) == nil else {
+                throw MalformedVerdicts(reason: "two rules apply once \(once.sorted()) are kept")
+            }
+        }
+        var untilCompiled: [Set<PathPosition>: Set<PathPosition>] = [:]
+        for until in publicKeywords.untilCompiled {
+            let clauses = try places(until.by)
+            guard untilCompiled.updateValue(try keywordsAt(until.keep), forKey: clauses) == nil else {
+                throw MalformedVerdicts(reason: "two rules apply until \(clauses.sorted()) are compiled")
+            }
+        }
         var ignores: [IgnoreSite: IgnoreVerdict] = [:]
         let ignoreSites = [(IgnoreVerdict.needed, self.ignores.needed), (.superfluous, self.ignores.superfluous)]
         for (verdict, sites) in ignoreSites {
@@ -435,7 +557,10 @@ private struct VerdictFile: Codable {
         }
         return Verdicts(
             digests: digests, compiledClauses: try places(compiledClauses), declarations: declarations,
-            parameters: try needs(parameters), imports: try needs(imports), ignores: ignores, notes: Set(notes))
+            parameters: try needs(parameters), imports: try needs(imports),
+            publicKeywords: PublicKeywords(
+                judged: judged, rules: KeepRules(rules: rules, untilCompiled: untilCompiled)),
+            ignores: ignores, notes: Set(notes))
     }
 }
 

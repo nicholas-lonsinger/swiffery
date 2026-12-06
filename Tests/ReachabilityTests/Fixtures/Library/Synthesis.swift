@@ -3,7 +3,7 @@ public enum Suit: CaseIterable {
     case spades
 }
 
-public protocol Enumerable: CaseIterable {}
+public protocol Enumerable: CaseIterable {} // expect: redundant-public public protocol 'Enumerable'
 
 public enum Weekday: Enumerable {
     case monday
@@ -56,7 +56,7 @@ public struct Aliased: Codable {
     typealias CodingKeys = Field
 }
 
-public protocol Wire: Codable {}
+public protocol Wire: Codable {} // expect: redundant-public public protocol 'Wire'
 
 public struct Packet: Wire {
     let id: Int

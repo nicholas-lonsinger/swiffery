@@ -100,6 +100,8 @@ struct VerdictTests {
         case negativeLine
         case noteOfADeclarationsKind
         case undecidedByNoClause
+        case keywordAtNoPlace
+        case twoRulesFromOneSet
 
         func apply(to file: inout [String: Any]) {
             switch self {
@@ -121,6 +123,15 @@ struct VerdictTests {
                 var parameters = file["parameters"] as! [String: Any]
                 parameters["undecided"] = [["at": [0, 1, 1], "by": [Any](), "subject": "parameter 'a' of 'f(a:)'"]]
                 file["parameters"] = parameters
+            case .keywordAtNoPlace:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                let count = (keywords["places"] as! [Any]).count
+                keywords["judged"] = [["at": count, "declarations": [Any](), "subject": "public struct 'S'"]]
+                file["publicKeywords"] = keywords
+            case .twoRulesFromOneSet:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                keywords["rules"] = [[[0], [1]], [[0], [2]]]
+                file["publicKeywords"] = keywords
             }
         }
     }
@@ -187,7 +198,7 @@ struct VerdictTests {
     }
 }
 
-/// One build's verdicts as the generator draws them, before `Verdicts` holds them.
+/// One build's verdicts as the generator draws them, before `Verdicts` holds them as a scan writes them.
 private struct GeneratedBuild {
     enum Declaration {
         case used
@@ -201,6 +212,9 @@ private struct GeneratedBuild {
     var declarations: [PathPosition: Declaration]
     var parameters: [PathPosition: Need]
     var imports: [PathPosition: Need]
+    var keywords: [PathPosition: PublicKeyword]
+    var keywordRules: [Set<PathPosition>: Set<PathPosition>]
+    var keywordsUntilCompiled: [Set<PathPosition>: Set<PathPosition>]
     var ignores: [IgnoreSite: IgnoreVerdict]
     var notes: Set<Note>
 
@@ -219,14 +233,19 @@ private struct GeneratedBuild {
                     .listed(use, mayUse: mayUse, mayUseInTestsOrDebugCode: inTests, subject: subject, within: within)
                 }
             },
-            parameters: parameters, imports: imports, ignores: ignores, notes: notes)
+            parameters: parameters, imports: imports,
+            publicKeywords: PublicKeywords(
+                judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled)
+            ).simplified(),
+            ignores: ignores, notes: notes)
     }
 }
 
 /// What the combined report of `builds` lists, read off each build's verdicts as a combined finding is defined: listed
 /// only if some build lists it and no build uses it or cannot judge it, in the section the most any build shows puts
 /// it in, undecided while a clause no build compiled may raise it, and left out for a type it is within only where
-/// every build that lists it is within that type.
+/// every build that lists it is within that type; and a keyword some build judged that is outside the least set every
+/// build's rules hold of, given what is unused and compiled.
 private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     let compiled = builds.reduce(into: Set<PathPosition>()) { $0.formUnion($1.compiledClauses) }
     var sections: [PathPosition: (kind: Finding.Kind, subject: String, within: Set<PathPosition>)] = [:]
@@ -269,6 +288,31 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
         sections[place] = (kind, subject, within)
     }
     var findings = builds.reduce(into: Set<Note>()) { $0.formUnion($1.notes) }.map(\.finding)
+    var kept = Set<PathPosition>()
+    for build in builds {
+        for (place, keyword) in build.keywords
+        where keyword.declarations.contains(where: { sections[$0]?.kind == .unused }) {
+            kept.insert(place)
+        }
+        for (clauses, places) in build.keywordsUntilCompiled where !clauses.isSubset(of: compiled) {
+            kept.formUnion(places)
+        }
+    }
+    while true {
+        let before = kept.count
+        for build in builds {
+            for (once, places) in build.keywordRules where once.isSubset(of: kept) {
+                kept.formUnion(places)
+            }
+        }
+        if kept.count == before {
+            break
+        }
+    }
+    for place in Set(builds.flatMap(\.keywords.keys)).subtracting(kept) {
+        let subject = builds.compactMap { $0.keywords[place]?.subject }.min()!
+        findings.append(Finding(.redundantPublic, at: place, subject: subject))
+    }
     for (place, section) in sections where !section.within.contains(where: { sections[$0]?.kind == section.kind }) {
         findings.append(Finding(section.kind, at: place, subject: section.subject))
     }
@@ -351,6 +395,9 @@ private struct SeededGenerator: RandomNumberGenerator {
             }
         }
         let subjects = ["class property 'p'", "static property 'p'", "struct 'S'"]
+        let keywords = (1...3).flatMap { line in
+            Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: line, column: 5)) }
+        }
         return GeneratedBuild(
             compiledClauses: some(clauses, most: 3),
             declarations: entries({ pick(declared) }) { place in
@@ -366,6 +413,14 @@ private struct SeededGenerator: RandomNumberGenerator {
             },
             parameters: entries({ pick(declared) }, need),
             imports: entries({ pick(declared) }, need),
+            keywords: entries({ pick(keywords) }) { _ in
+                PublicKeyword(
+                    subject: pick(["public struct 'S'", "open class 'C'"]), declarations: some(declared, most: 2))
+            },
+            keywordRules: entries({ some(keywords, most: 2) }) { _ in some(keywords, most: 2).union([pick(keywords)]) },
+            keywordsUntilCompiled: entries({ some(clauses, most: 2).union([pick(clauses)]) }) { _ in
+                some(keywords, most: 2).union([pick(keywords)])
+            },
             ignores: entries({
                 IgnoreSite(
                     place: pick(declared),

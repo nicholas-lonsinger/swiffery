@@ -64,12 +64,16 @@ struct ImportUse {
 
     /// The verdict on each import of each first-party file.
     let verdicts: [Site: Verdict]
+    /// For each record, the module each import of its file that it compiled loads, by the import's index: the module
+    /// the store records at the import's name, which a module alias makes another than the name written.
+    let compiledImports: [[Int: String]]
 
     /// - Throws: `ScanError` when a source file of a module with first-party files cannot be read.
     init(codebase: Codebase) async throws {
         let model = codebase.model
         let sources = try await Sources(model, codebase.files)
         let uses = Uses(codebase, sources)
+        compiledImports = uses.compiledImports
         let modules = Modules(model, sources, uses)
         let loading = Loading(modules, sources, uses)
 
