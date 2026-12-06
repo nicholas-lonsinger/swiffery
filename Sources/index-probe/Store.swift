@@ -15,6 +15,7 @@ struct Unit: Sendable {
   let moduleName: String
   let mainFile: String
   let outputFile: String
+  let workingDirectory: String
   let target: String
   let provider: String
   let isSystem: Bool
@@ -71,6 +72,7 @@ struct LoadedStore {
         moduleName: reader.moduleName.string,
         mainFile: reader.mainFile.string,
         outputFile: reader.outputFile.string,
+        workingDirectory: reader.workingDirectory.string,
         target: reader.target.string,
         provider: "\(reader.providerIdentifier.string) \(reader.providerVersion.string)",
         isSystem: reader.isSystemUnit,
