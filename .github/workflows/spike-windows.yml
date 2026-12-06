@@ -1,0 +1,168 @@
+name: Spike (Windows index store)
+
+# Spike: does index-probe build and read an index store on Windows?
+on:
+  push:
+    branches: [spike/windows]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label
+        default: windows-11-arm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SWIFT_VERSION: 6.4.3
+  KERNOVA_SHA: 0028750dc006f76bd58faffbebc147319c027379
+
+jobs:
+  probe:
+    name: Probe (${{ inputs.runner || 'windows-11-arm' }})
+    runs-on: ${{ inputs.runner || 'windows-11-arm' }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout deadwood
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: deadwood
+          fetch-depth: 1
+
+      - name: Checkout kernova
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nicholas-lonsinger/kernova
+          ref: ${{ env.KERNOVA_SHA }}
+          path: kernova
+          fetch-depth: 1
+
+      # swift.org's installer records PATH and SDKROOT in the registry; hand them on.
+      - name: Install Swift
+        shell: pwsh
+        run: |
+          $platform = if ($env:RUNNER_ARCH -eq 'ARM64') { 'windows10-arm64' } else { 'windows10' }
+          $release = "swift-$env:SWIFT_VERSION-RELEASE"
+          $url = "https://download.swift.org/swift-$env:SWIFT_VERSION-release/$platform/$release/$release-$platform.exe"
+          Write-Output "installer: $url"
+          $installer = Join-Path $env:RUNNER_TEMP 'swift-installer.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $process = Start-Process -FilePath $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The Swift installer exited $($process.ExitCode)" }
+          $before = $env:Path -split ';'
+          foreach ($scope in 'Machine', 'User') {
+            $path = [Environment]::GetEnvironmentVariable('Path', $scope)
+            if ($path) {
+              $path -split ';' | Where-Object { $_ -and ($before -notcontains $_) } | ForEach-Object {
+                Add-Content -Path $env:GITHUB_PATH -Value $_
+              }
+            }
+            $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', $scope)
+            if ($sdkRoot) { Add-Content -Path $env:GITHUB_ENV -Value "SDKROOT=$sdkRoot" }
+          }
+
+      - name: Toolchain facts
+        shell: pwsh
+        run: |
+          swift --version
+          $swiftc = (Get-Command swiftc).Source
+          Write-Output "swiftc: $swiftc"
+          $root = Split-Path (Split-Path (Split-Path (Split-Path $swiftc)))
+          Write-Output "searching under: $root"
+          $found = Get-ChildItem -Path $root -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*IndexStore*' -or $_.Name -eq 'indexstore.h' -or $_.FullName -like '*\indexstore\*' }
+          $found | ForEach-Object { Write-Output "  $($_.FullName) ($($_.Length) bytes)" }
+          $dll = $found | Where-Object { $_.Name -eq 'libIndexStore.dll' } | Select-Object -First 1
+          if ($dll) { Add-Content -Path $env:GITHUB_ENV -Value "INDEXSTORE_DLL=$($dll.FullName)" }
+          swift build --help | Select-String -Pattern 'build-system|index-store'
+
+      - name: Build index-probe
+        id: probe
+        continue-on-error: true
+        working-directory: deadwood
+        run: |
+          set -o pipefail
+          mkdir -p ../logs
+          swift build -c release 2>&1 | tee ../logs/probe-build.log
+          ls -la .build/release/index-probe* || true
+
+      - name: Build the fixture (default build system)
+        continue-on-error: true
+        working-directory: deadwood/Fixtures/Basic
+        run: |
+          set -o pipefail
+          swift build --build-tests 2>&1 | tail -20
+          echo "--- .build top level"; ls .build
+          echo "--- index stores (directories holding v5/units)"
+          find .build -type d -name v5 | while read -r d; do [ -d "$d/units" ] && echo "$d"; done
+          mv .build .build-default
+
+      - name: Build the fixture (native build system)
+        continue-on-error: true
+        working-directory: deadwood/Fixtures/Basic
+        run: |
+          set -o pipefail
+          swift build --build-tests --build-system native 2>&1 | tail -20
+          echo "--- .build top level"; ls .build
+          echo "--- index stores (directories holding v5/units)"
+          find .build -type d -name v5 | while read -r d; do [ -d "$d/units" ] && echo "$d"; done
+
+      - name: Read the fixture's stores
+        if: steps.probe.outcome == 'success'
+        continue-on-error: true
+        working-directory: deadwood/Fixtures/Basic
+        run: |
+          probe=../../.build/release/index-probe.exe
+          for store in $(find .build-default .build -type d -name v5 | while read -r d; do [ -d "$d/units" ] && dirname "$d"; done); do
+            echo "=================== $store"
+            echo "--- summary (library located from PATH)"
+            "$probe" summary "$store" || { echo "--- retry with --library $INDEXSTORE_DLL"; "$probe" summary "$store" --library "$INDEXSTORE_DLL"; }
+            echo "--- units"
+            "$probe" units "$store"
+            echo "--- symbol unusedHelper"
+            "$probe" symbol "$store" unusedHelper
+            echo "--- symbol area --exact"
+            "$probe" symbol "$store" area --exact
+            echo "--- usrs"
+            "$probe" usrs "$store" --root-dir "$(cygpath -w "$PWD")"
+          done
+
+      - name: Build KernovaKit with tests
+        id: kernova
+        continue-on-error: true
+        working-directory: kernova
+        run: |
+          set -o pipefail
+          . Tools/lib/package-pins.sh
+          with_package_pins KernovaKit swift build -- --build-tests 2>&1 | tail -40
+          echo "--- index stores"
+          find KernovaKit/.build -type d -name v5 | while read -r d; do [ -d "$d/units" ] && echo "$d"; done
+
+      - name: Read KernovaKit's store
+        if: steps.probe.outcome == 'success' && steps.kernova.outcome == 'success'
+        continue-on-error: true
+        run: |
+          probe=deadwood/.build/release/index-probe.exe
+          store=$(find kernova/KernovaKit/.build -type d -name v5 | while read -r d; do [ -d "$d/units" ] && dirname "$d"; done | head -1)
+          echo "store: $store"
+          "$probe" summary "$store"
+          mkdir -p logs
+          "$probe" usrs "$store" --root-dir "$(cygpath -w "$PWD/kernova")" > logs/usrs-windows.tsv
+          wc -l logs/usrs-windows.tsv
+          cut -f1 logs/usrs-windows.tsv | sort | uniq -c | sort -rn
+          head -5 logs/usrs-windows.tsv
+
+      - name: Upload logs and dumps
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spike-windows-${{ runner.arch }}
+          path: logs/
+          if-no-files-found: warn
