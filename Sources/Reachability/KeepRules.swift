@@ -8,21 +8,16 @@
 struct KeepRules: Joinable, Hashable, Sendable {
     /// For each set of places, the places kept once every one of them is; those of the empty set are kept whatever else
     /// is.
-    private(set) var rules: [Set<PathPosition>: Set<PathPosition>]
+    let rules: [Set<PathPosition>: Set<PathPosition>]
     /// For each set of clauses, by where they start, the places kept until every one of them is compiled: code in them
     /// may need the places, and a build that compiles it gives the rules that code needs.
-    private(set) var untilCompiled: [Set<PathPosition>: Set<PathPosition>]
+    let untilCompiled: [Set<PathPosition>: Set<PathPosition>]
 
     init(
         rules: [Set<PathPosition>: Set<PathPosition>] = [:], untilCompiled: [Set<PathPosition>: Set<PathPosition>] = [:]
     ) {
         self.rules = rules
         self.untilCompiled = untilCompiled
-    }
-
-    /// Keeps `places` whatever else is kept.
-    mutating func keep(_ places: some Sequence<PathPosition>) {
-        rules[[], default: []].formUnion(places)
     }
 
     /// The same rules, stated as the places they keep whatever else is kept, and each other rule over the places

@@ -7,11 +7,12 @@ public protocol Probing {
 
 public func probed(_ probing: some Probing) -> Int {
     #if LEFT
-    let named = settled()
+    let named = settled() + settledAndIgnored()
     #else
-    let named = settled() + 1
+    let named = settled() + settledAndIgnored() + 1
     #endif
-    return probing.probe() + LeftConformer().probe() + RightConformer().probe() + offset() + platformOffset() + named
+    return probing.probe() + LeftConformer().probe() + RightConformer().probe() + IgnoredConformer().probe() + offset()
+        + platformOffset() + named
 }
 
 // Only its own module calls it.
@@ -21,6 +22,12 @@ public func offset() -> Int { // expect: redundant-public public function 'offse
 
 // Each build calls it in its own module, and names it in a clause only the other build compiles.
 public func settled() -> Int { // expect combined: redundant-public public function 'settled()'
+    0
+}
+
+// As `settled()`: each scan keeps it for the other build's clause, so only combined does the ignore keep it.
+// swiffery:ignore - kept public // expect left: superfluous-ignore // expect right: superfluous-ignore
+public func settledAndIgnored() -> Int {
     0
 }
 
@@ -40,6 +47,15 @@ public struct LeftConformer { // expect left: redundant-public public struct 'Le
 public struct RightConformer { // expect right: redundant-public public struct 'RightConformer'
     public func probe() -> Int { // expect left: redundant-public public instance method 'probe()' // expect right: redundant-public public instance method 'probe()'
         2
+    }
+}
+
+// As `RightConformer`: each scan would report `probe()` but for the ignore, and combined, the right build's conformance
+// keeps it.
+public struct IgnoredConformer { // expect right: redundant-public public struct 'IgnoredConformer'
+    // swiffery:ignore - kept public // expect combined: superfluous-ignore
+    public func probe() -> Int {
+        3
     }
 }
 

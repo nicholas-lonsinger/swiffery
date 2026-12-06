@@ -66,10 +66,10 @@ public struct Verdicts: Sendable, Equatable {
         }
         let kept = publicKeywords.kept(
             whereUnused: Set(sections.lazy.filter { $0.value == .unused }.map(\.key)), given: compiledClauses)
-        for (place, keyword) in publicKeywords.judged where !kept.contains(place) {
+        for (place, keyword) in publicKeywords.judged where !kept.keywords.contains(place) {
             findings.append(Finding(.redundantPublic, at: place, subject: keyword.subject))
         }
-        for (site, verdict) in ignores where verdict == .superfluous {
+        for (site, verdict) in ignores where verdict == .superfluous && !kept.keepingIgnores.contains(site) {
             findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
         }
         return findings.sorted()
@@ -309,27 +309,47 @@ enum Need: Joinable, Hashable, Sendable {
 struct PublicKeywords: Joinable, Hashable, Sendable {
     /// Each keyword a build judged, at the keyword.
     var judged: [PathPosition: PublicKeyword]
-    /// What keeps them, besides the declaration a keyword is on being unused: the report lists a keyword the rules of
-    /// no build keep.
+    /// What keeps them, besides the declaration a keyword is on being unused and an ignore directive covering it: the
+    /// report lists a keyword the rules of no build keep.
     var rules: KeepRules
+    /// The keywords each ignore directive covers, by the directive, which keeps them; none for a directive that covers
+    /// no keyword the rules do not keep whatever else is kept.
+    var ignored: [IgnoreSite: Set<PathPosition>]
 
     /// The same keywords and rules, less the verdict on each keyword the rules keep whatever else is kept, which no
-    /// report lists.
+    /// report lists, and less those keywords among what ignore directives cover.
     func simplified() -> PublicKeywords {
         let rules = rules.simplified()
-        return PublicKeywords(judged: judged.filter { !rules.always.contains($0.key) }, rules: rules)
+        return PublicKeywords(
+            judged: judged.filter { !rules.always.contains($0.key) }, rules: rules,
+            ignored: ignored.mapValues { $0.filter { !rules.always.contains($0) } }.filter { !$0.value.isEmpty }
+        )
     }
 
     func joined(with other: PublicKeywords) -> PublicKeywords {
-        PublicKeywords(judged: judged.joined(with: other.judged), rules: rules.joined(with: other.rules))
+        PublicKeywords(
+            judged: judged.joined(with: other.judged), rules: rules.joined(with: other.rules),
+            ignored: ignored.merging(other.ignored) { $0.union($1) })
     }
 
     /// The keywords kept when the declarations at `unused` are reported unused and the builds compiled the clauses
-    /// `compiled` holds: one written on such a declaration is kept, as deleting the declaration deletes it.
-    func kept(whereUnused unused: Set<PathPosition>, given compiled: Set<PathPosition>) -> Set<PathPosition> {
-        rules.kept(
+    /// `compiled` holds — one written on such a declaration is kept, as deleting the declaration deletes it — and the
+    /// ignore directives that, were each the only one, would keep a keyword the report lists without any.
+    func kept(
+        whereUnused unused: Set<PathPosition>, given compiled: Set<PathPosition>
+    ) -> (keywords: Set<PathPosition>, keepingIgnores: Set<IgnoreSite>) {
+        let unignored = rules.kept(
             besides: judged.lazy.filter { !$0.value.declarations.isDisjoint(with: unused) }.map(\.key),
             given: compiled)
+        let keepingIgnores = ignored.filter { _, covered in
+            !covered.isSubset(of: unignored)
+                && rules.kept(besides: unignored.union(covered), given: compiled).contains {
+                    judged[$0] != nil && !unignored.contains($0)
+                }
+        }
+        return (
+            rules.kept(besides: unignored.union(ignored.values.joined()), given: compiled), Set(keepingIgnores.keys)
+        )
     }
 }
 
@@ -362,9 +382,10 @@ struct IgnoreSite: Hashable, Comparable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Whether an ignore directive changes what a build reports.
+/// Whether an ignore directive changes what a build reports, but for the `public` and `open` keywords it covers, which
+/// `PublicKeywords.ignored` holds for the report to judge with every build's rules.
 enum IgnoreVerdict: Joinable, Hashable, Sendable {
-    /// Without it, and with every other superfluous one, the build's report is the same.
+    /// Were it the only one, the build's report would be the same without it.
     case superfluous
     case needed
 

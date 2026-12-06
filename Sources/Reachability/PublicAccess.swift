@@ -214,8 +214,8 @@ struct PublicAccess {
     private static let publicThroughout: Set<String> = ["backDeployed", "_backDeploy", "_originallyDefinedIn"]
 
     /// Each keyword, with the declarations it is written on at `listed`, the places the report can list a declaration
-    /// at, and the rules.
-    func verdicts(listed: Set<PathPosition>) -> PublicKeywords {
+    /// at, the rules, and the keywords each of `ignores` covers, by its site.
+    func verdicts(listed: Set<PathPosition>, ignores: [IgnoreSite: Ignore]) -> PublicKeywords {
         var declarations = [Set<PathPosition>](repeating: [], count: keywords.count)
         for (place, written) in keywordsAt {
             let declaration = pathPosition(place.file, place.position)
@@ -231,14 +231,17 @@ struct PublicAccess {
                     declarations: declarations[index])
             )
         }
-        return PublicKeywords(judged: Dictionary(uniqueKeysWithValues: judged), rules: rules)
+        return PublicKeywords(
+            judged: Dictionary(uniqueKeysWithValues: judged), rules: rules,
+            ignored: ignores.mapValues(keywords(coveredBy:)).filter { !$0.value.isEmpty })
     }
 
     /// The places of the keywords `ignore` covers.
-    func keywords(coveredBy ignore: Ignore) -> [PathPosition] {
-        keywords.filter { $0.file == ignore.file && ignore.covers($0.position) }.map {
-            pathPosition($0.file, $0.position)
-        }
+    private func keywords(coveredBy ignore: Ignore) -> Set<PathPosition> {
+        Set(
+            keywords.lazy.filter { $0.file == ignore.file && ignore.covers($0.position) }.map {
+                pathPosition($0.file, $0.position)
+            })
     }
 
     private func pathPosition(_ file: FileID, _ position: Position) -> PathPosition {

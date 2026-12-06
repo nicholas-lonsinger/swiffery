@@ -102,6 +102,31 @@ struct VerdictTests {
         case undecidedByNoClause
         case keywordAtNoPlace
         case twoRulesFromOneSet
+        case ruleWaitingOnNothing
+        case ruleKeepingNothing
+        case indexTwiceInARule
+        case keepUntilNoClause
+        case keywordPlaceTwice
+        case judgedKeywordKept
+
+        /// How the refusal ends: what is wrong, and where for what decoding refuses.
+        var reason: String {
+            switch self {
+            case .placeTwice: "two verdicts on "
+            // Foundation's own message, which says where on no platform.
+            case .negativeLine: "of its format: at "
+            case .noteOfADeclarationsKind: "no note is of the kind unused"
+            case .undecidedByNoClause: "at parameters.undecided.0.by: it lists nothing"
+            case .keywordAtNoPlace: "no keyword's place has the index"
+            case .twoRulesFromOneSet: "two rules apply once"
+            case .ruleWaitingOnNothing: "at publicKeywords.rules.0.0: it lists nothing"
+            case .ruleKeepingNothing: "at publicKeywords.rules.0.1: it lists nothing"
+            case .indexTwiceInARule: "at publicKeywords.rules.0.0: it lists 0 twice"
+            case .keepUntilNoClause: "at publicKeywords.untilCompiled.0.by: it lists nothing"
+            case .keywordPlaceTwice: "at publicKeywords.places: it lists"
+            case .judgedKeywordKept: "is kept whatever else is, and judged or ruled on"
+            }
+        }
 
         func apply(to file: inout [String: Any]) {
             switch self {
@@ -132,6 +157,33 @@ struct VerdictTests {
                 var keywords = file["publicKeywords"] as! [String: Any]
                 keywords["rules"] = [[[0], [1]], [[0], [2]]]
                 file["publicKeywords"] = keywords
+            case .ruleWaitingOnNothing:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                keywords["rules"] = [[[Any](), [0]]]
+                file["publicKeywords"] = keywords
+            case .ruleKeepingNothing:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                keywords["rules"] = [[[0], [Any]()]]
+                file["publicKeywords"] = keywords
+            case .indexTwiceInARule:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                keywords["rules"] = [[[0, 0], [1]]]
+                file["publicKeywords"] = keywords
+            case .keepUntilNoClause:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                keywords["untilCompiled"] = [["by": [Any](), "keep": [0]]]
+                file["publicKeywords"] = keywords
+            case .keywordPlaceTwice:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                let places = keywords["places"] as! [Any]
+                keywords["places"] = places + [places[0]]
+                file["publicKeywords"] = keywords
+            case .judgedKeywordKept:
+                var keywords = file["publicKeywords"] as! [String: Any]
+                let places = keywords["places"] as! [Any]
+                let judged = keywords["judged"] as! [[String: Any]]
+                keywords["kept"] = (keywords["kept"] as! [Any]) + [places[judged[0]["at"] as! Int]]
+                file["publicKeywords"] = keywords
             }
         }
     }
@@ -145,6 +197,7 @@ struct VerdictTests {
             try Verdicts(decoding: JSONSerialization.data(withJSONObject: file), from: "changed.json")
         }
         #expect(error?.description.hasPrefix("changed.json is not a verdict file of its format: ") == true)
+        #expect(error?.description.contains(malformation.reason) == true, "\(error?.description ?? "")")
     }
 
     @Test func digestsAreFNV1aOfTheContentsWithLineFeeds() {
@@ -215,6 +268,7 @@ private struct GeneratedBuild {
     var keywords: [PathPosition: PublicKeyword]
     var keywordRules: [Set<PathPosition>: Set<PathPosition>]
     var keywordsUntilCompiled: [Set<PathPosition>: Set<PathPosition>]
+    var ignoredKeywords: [IgnoreSite: Set<PathPosition>]
     var ignores: [IgnoreSite: IgnoreVerdict]
     var notes: Set<Note>
 
@@ -235,7 +289,8 @@ private struct GeneratedBuild {
             },
             parameters: parameters, imports: imports,
             publicKeywords: PublicKeywords(
-                judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled)
+                judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled),
+                ignored: ignoredKeywords
             ).simplified(),
             ignores: ignores, notes: notes)
     }
@@ -244,8 +299,9 @@ private struct GeneratedBuild {
 /// What the combined report of `builds` lists, read off each build's verdicts as a combined finding is defined: listed
 /// only if some build lists it and no build uses it or cannot judge it, in the section the most any build shows puts
 /// it in, undecided while a clause no build compiled may raise it, and left out for a type it is within only where
-/// every build that lists it is within that type; and a keyword some build judged that is outside the least set every
-/// build's rules hold of, given what is unused and compiled.
+/// every build that lists it is within that type; a keyword some build judged that is outside the least set every
+/// build's rules hold of, given what is unused and compiled and what ignores cover; and an ignore every build that
+/// judged it calls superfluous, unless, were it the only ignore, it would keep a keyword some build judged.
 private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     let compiled = builds.reduce(into: Set<PathPosition>()) { $0.formUnion($1.compiledClauses) }
     var sections: [PathPosition: (kind: Finding.Kind, subject: String, within: Set<PathPosition>)] = [:]
@@ -288,28 +344,36 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
         sections[place] = (kind, subject, within)
     }
     var findings = builds.reduce(into: Set<Note>()) { $0.formUnion($1.notes) }.map(\.finding)
-    var kept = Set<PathPosition>()
+    func closure(_ start: Set<PathPosition>) -> Set<PathPosition> {
+        var kept = start
+        while true {
+            let before = kept.count
+            for build in builds {
+                for (once, places) in build.keywordRules where once.isSubset(of: kept) {
+                    kept.formUnion(places)
+                }
+            }
+            if kept.count == before {
+                return kept
+            }
+        }
+    }
+    var seeds = Set<PathPosition>()
+    var covered: [IgnoreSite: Set<PathPosition>] = [:]
     for build in builds {
         for (place, keyword) in build.keywords
         where keyword.declarations.contains(where: { sections[$0]?.kind == .unused }) {
-            kept.insert(place)
+            seeds.insert(place)
         }
         for (clauses, places) in build.keywordsUntilCompiled where !clauses.isSubset(of: compiled) {
-            kept.formUnion(places)
+            seeds.formUnion(places)
         }
+        covered.merge(build.ignoredKeywords) { $0.union($1) }
     }
-    while true {
-        let before = kept.count
-        for build in builds {
-            for (once, places) in build.keywordRules where once.isSubset(of: kept) {
-                kept.formUnion(places)
-            }
-        }
-        if kept.count == before {
-            break
-        }
-    }
-    for place in Set(builds.flatMap(\.keywords.keys)).subtracting(kept) {
+    let judged = Set(builds.flatMap(\.keywords.keys))
+    let unignored = closure(seeds)
+    let kept = closure(unignored.union(covered.values.joined()))
+    for place in judged.subtracting(kept) {
         let subject = builds.compactMap { $0.keywords[place]?.subject }.min()!
         findings.append(Finding(.redundantPublic, at: place, subject: subject))
     }
@@ -336,7 +400,9 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
         }
     }
     for site in Set(builds.flatMap(\.ignores.keys))
-    where builds.allSatisfy({ ($0.ignores[site] ?? .superfluous) == .superfluous }) {
+    where builds.allSatisfy({ ($0.ignores[site] ?? .superfluous) == .superfluous })
+        && closure(unignored.union(covered[site] ?? [])).subtracting(unignored).isDisjoint(with: judged)
+    {
         findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
     }
     return findings.sorted()
@@ -419,6 +485,9 @@ private struct SeededGenerator: RandomNumberGenerator {
             },
             keywordRules: entries({ some(keywords, most: 2) }) { _ in some(keywords, most: 2).union([pick(keywords)]) },
             keywordsUntilCompiled: entries({ some(clauses, most: 2).union([pick(clauses)]) }) { _ in
+                some(keywords, most: 2).union([pick(keywords)])
+            },
+            ignoredKeywords: entries({ IgnoreSite(place: pick(declared), subject: "// swiffery:ignore") }) { _ in
                 some(keywords, most: 2).union([pick(keywords)])
             },
             ignores: entries({
