@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 /// Finds a toolchain's `libIndexStore` by asking its compiler where the toolchain is.
 enum Toolchain {
@@ -12,8 +15,7 @@ enum Toolchain {
 
     /// The first executable `swiftc` in the `PATH` directories.
     static func swiftcOnPath() throws -> String {
-        // Windows names the variable `Path`; its environment names are case-insensitive.
-        let path = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "PATH" }?.value ?? ""
+        let path = searchPath() ?? ""
         for directory in path.split(separator: pathSeparator) {
             let candidate = URL(fileURLWithPath: String(directory), isDirectory: true)
                 .appendingPathComponent(swiftcName).fileSystemPath
@@ -26,24 +28,38 @@ enum Toolchain {
                 + "give the library's path, or the swiftc whose toolchain to use")
     }
 
+    #if os(Windows)
+    /// `PATH`, which Windows looks up ignoring case.
+    private static func searchPath() -> String? {
+        // The documented limit of an environment variable's value, 32,767 characters, and its terminator.
+        let capacity: DWORD = 32_768
+        var value = [WCHAR](repeating: 0, count: Int(capacity))
+        let length = "PATH".withCString(encodedAs: UTF16.self) { GetEnvironmentVariableW($0, &value, capacity) }
+        return length == 0 ? nil : String(decoding: value[..<Int(length)], as: UTF16.self)
+    }
+    #else
+    private static func searchPath() -> String? {
+        ProcessInfo.processInfo.environment["PATH"]
+    }
+    #endif
+
     /// The path of the `libIndexStore` in `swiftc`'s toolchain, which `swiftc -print-target-info` implies.
     static func indexStoreLibrary(swiftc: String) throws -> String {
         let command = "\(swiftc) -print-target-info"
-        let status: Int32
-        let output: Data
+        let result: Run
         do {
-            (status, output) = try run(swiftc, ["-print-target-info"])
+            result = try run(swiftc, ["-print-target-info"])
         } catch {
             throw IndexStoreError(
                 "could not locate libIndexStore: could not run \(swiftc) (\(error)); give the library's path")
         }
-        guard status == 0 else {
+        guard result.status == 0 else {
             throw IndexStoreError(
-                "could not locate libIndexStore: `\(command)` exited with status \(status); give the library's path")
+                "could not locate libIndexStore: `\(command)` \(result.failure); give the library's path")
         }
         let resources: URL
         do {
-            let info = try JSONDecoder().decode(TargetInfo.self, from: output)
+            let info = try JSONDecoder().decode(TargetInfo.self, from: result.output)
             resources = URL(fileURLWithPath: info.paths.runtimeResourcePath, isDirectory: true)
         } catch {
             throw IndexStoreError(
@@ -68,12 +84,36 @@ enum Toolchain {
         return library.fileSystemPath
     }
 
-    /// Runs `executable` to its exit and returns its status and standard output.
-    ///
-    /// Its standard error is this process's.
-    static func run(
-        _ executable: String, _ arguments: [String], in directory: String? = nil
-    ) throws -> (status: Int32, output: Data) {
+    /// What a process left when it exited.
+    struct Run {
+        let status: Int32
+        let output: Data
+        let errorOutput: String
+
+        /// The exit status, and the standard error if there was any.
+        var failure: String {
+            let errors = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "exited with status \(status)" + (errors.isEmpty ? "" : ": \(errors)")
+        }
+    }
+
+    /// Runs `executable` to its exit, collecting its standard output and standard error.
+    static func run(_ executable: String, _ arguments: [String], in directory: String? = nil) throws -> Run {
+        // Standard error goes to a file, so that the process cannot block on a full pipe that is not being read.
+        let errorFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiffery-\(UUID().uuidString).stderr")
+        guard FileManager.default.createFile(atPath: errorFile.fileSystemPath, contents: nil) else {
+            throw IndexStoreError(
+                "could not create \(errorFile.fileSystemPath) to collect the standard error of \(executable)")
+        }
+        let result = Result { try run(executable, arguments, in: directory, errorFile: errorFile) }
+        try FileManager.default.removeItem(at: errorFile)
+        return try result.get()
+    }
+
+    private static func run(
+        _ executable: String, _ arguments: [String], in directory: String?, errorFile: URL
+    ) throws -> Run {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -82,10 +122,15 @@ enum Toolchain {
         }
         let output = Pipe()
         process.standardOutput = output
-        try process.run()
+        let errors = try FileHandle(forWritingTo: errorFile)
+        process.standardError = errors
+        let launched = Result { try process.run() }
+        try errors.close()
+        try launched.get()
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
-        return (process.terminationStatus, data)
+        let errorOutput = try String(decoding: Data(contentsOf: errorFile), as: UTF8.self)
+        return Run(status: process.terminationStatus, output: data, errorOutput: errorOutput)
     }
 
     private struct TargetInfo: Decodable {

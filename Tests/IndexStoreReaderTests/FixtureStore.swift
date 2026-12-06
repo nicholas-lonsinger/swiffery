@@ -36,9 +36,9 @@ struct FixtureStore: Sendable {
 
         let compiler = try Toolchain.swiftcOnPath()
         func swiftc(_ arguments: [String]) throws -> Data {
-            let (status, output) = try Toolchain.run(compiler, arguments, in: directory.fileSystemPath)
-            try #require(status == 0, "swiftc \(arguments.joined(separator: " ")) exited with status \(status)")
-            return output
+            let result = try Toolchain.run(compiler, arguments, in: directory.fileSystemPath)
+            try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
+            return result.output
         }
         _ = try swiftc([
             "-parse-as-library", "-module-name", "Shapes", "-c", shapesSource.fileSystemPath,

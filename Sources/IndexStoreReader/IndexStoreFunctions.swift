@@ -5,6 +5,7 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #elseif os(Windows)
+import Foundation
 import WinSDK
 #else
 #error("Loading libIndexStore is not implemented for this platform")
@@ -17,9 +18,9 @@ import WinSDK
 struct IndexStoreFunctions: Sendable {
     let errorGetDescription: swiffery_indexstore_error_get_description_fn
     let errorDispose: swiffery_indexstore_error_dispose_fn
+    let formatVersion: swiffery_indexstore_format_version_fn
     let storeCreate: swiffery_indexstore_store_create_fn
     let storeDispose: swiffery_indexstore_store_dispose_fn
-    let storeUnitsApply: swiffery_indexstore_store_units_apply_f_fn
     let unitReaderCreate: swiffery_indexstore_unit_reader_create_fn
     let unitReaderDispose: swiffery_indexstore_unit_reader_dispose_fn
     let unitReaderIsSystemUnit: swiffery_indexstore_unit_reader_is_system_unit_fn
@@ -63,9 +64,9 @@ struct IndexStoreFunctions: Sendable {
         }
         errorGetDescription = try resolve("indexstore_error_get_description")
         errorDispose = try resolve("indexstore_error_dispose")
+        formatVersion = try resolve("indexstore_format_version")
         storeCreate = try resolve("indexstore_store_create")
         storeDispose = try resolve("indexstore_store_dispose")
-        storeUnitsApply = try resolve("indexstore_store_units_apply_f")
         unitReaderCreate = try resolve("indexstore_unit_reader_create")
         unitReaderDispose = try resolve("indexstore_unit_reader_dispose")
         unitReaderIsSystemUnit = try resolve("indexstore_unit_reader_is_system_unit")
@@ -102,8 +103,13 @@ struct IndexStoreFunctions: Sendable {
     /// Loads the library at `path`, never to unload it, and returns its function lookup.
     private static func load(_ path: String) throws -> (String) -> UnsafeMutableRawPointer? {
         #if os(Windows)
-        guard let module = path.withCString(encodedAs: UTF16.self, LoadLibraryW) else {
-            throw IndexStoreError("could not load libIndexStore from \(path): LoadLibraryW failed with error \(GetLastError())")
+        // The DLL's own dependencies are then searched for in its directory and the system's, never in the current
+        // directory or on PATH; that search needs the DLL's path fully qualified.
+        let fullPath = URL(fileURLWithPath: path).fileSystemPath
+        let flags = DWORD(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+        guard let module = fullPath.withCString(encodedAs: UTF16.self, { LoadLibraryExW($0, nil, flags) }) else {
+            throw IndexStoreError(
+                "could not load libIndexStore from \(fullPath): LoadLibraryExW failed with error \(GetLastError())")
         }
         return { name in GetProcAddress(module, name).map { unsafeBitCast($0, to: UnsafeMutableRawPointer.self) } }
         #else

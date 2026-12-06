@@ -66,7 +66,9 @@ public struct SymbolOccurrence: Sendable, Hashable {
     /// The symbol's index in its record's `symbols`.
     public let symbol: Int
     public let roles: SymbolRoles
+    /// The line, counting from 1.
     public let line: Int
+    /// The column, counting from 1 in UTF-8 bytes from the start of the line: a tab is 1, `é` is 2.
     public let column: Int
     /// Sorted by symbol, then roles.
     public let relations: [SymbolRelation]

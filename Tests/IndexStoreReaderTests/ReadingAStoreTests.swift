@@ -140,6 +140,72 @@ struct ReadingAStoreTests {
         #expect(record.symbols.allSatisfy { $0.language == .swift })
     }
 
+    @Test func aColumnCountsUTF8BytesFromOne() throws {
+        let record = try fixture.record(of: fixture.appSource)
+        let report = try record.symbol("makeReport()", .function)
+        let again = try record.symbol("reportAgain()", .function)
+        // Line 9 is a tab, then `/* é */ `, eight characters in nine bytes, then `makeReport`.
+        #expect(
+            record.occurrences(of: report) == [
+                Seen(3, 13, [.definition]),
+                Seen(9, 11, [.reference, .call, .calledBy, .containedBy], [again: [.calledBy, .containedBy]]),
+            ])
+    }
+
+    @Test func unitsAndEachUnitsDependenciesAreSorted() {
+        let names = fixture.contents.units.map(\.name)
+        #expect(names == names.sorted())
+        for unit in fixture.contents.units {
+            let keys = unit.dependencies.map {
+                ($0.kind.rawValue, $0.name, $0.filePath, $0.moduleName, $0.isSystem ? 1 : 0)
+            }
+            #expect(zip(keys, keys.dropFirst()).allSatisfy { $0 <= $1 }, "dependencies of \(unit.name)")
+        }
+    }
+
+    @Test func aPathThatIsNotAStoreFailsToRead() throws {
+        let otherVersion = try fixture.copyOfStore()
+        try FileManager.default.moveItem(atPath: path(otherVersion, "v5"), toPath: path(otherVersion, "v4"))
+        let paths = [
+            fixture.directory,
+            path(fixture.store, "v5"),
+            fixture.shapesObject,
+            otherVersion,
+        ]
+        for path in paths {
+            let error = #expect(throws: IndexStoreError.self, "\(path)") {
+                try fixture.library.readStore(at: path, includingSystemRecords: true)
+            }
+            #expect(error?.description.contains(path) == true)
+            #expect(error?.description.contains("-index-store-path") == true)
+        }
+    }
+
+    @Test func aRecordWhoseOccurrencesCannotBeReadFailsTheRead() throws {
+        let store = try fixture.copyOfStore()
+        let record = try fixture.record(of: fixture.shapesSource)
+        // A record sits in a directory named for its name's last two characters.
+        let file = path(store, "v5", "records", String(record.name.suffix(2)), record.name)
+        // The occurrences block: its abbreviation definition takes 85 bits, so the first occurrence starts there.
+        try spoilFirstRecord(ofBlock: 11, atBit: 85, in: file)
+        let error = try #require(throws: IndexStoreError.self) {
+            try fixture.library.readStore(at: store, includingSystemRecords: false)
+        }
+        #expect(error.description.contains(record.name))
+    }
+
+    @Test func aUnitWhoseDependenciesCannotBeReadFailsTheRead() throws {
+        let store = try fixture.copyOfStore()
+        let unit = try fixture.unit(compiling: fixture.shapesSource)
+        let file = path(store, "v5", "units", unit.name)
+        // The dependencies block: its abbreviation definition takes 75 bits, so the first dependency starts there.
+        try spoilFirstRecord(ofBlock: 10, atBit: 75, in: file)
+        let error = try #require(throws: IndexStoreError.self) {
+            try fixture.library.readStore(at: store, includingSystemRecords: false)
+        }
+        #expect(error.description.contains(unit.name))
+    }
+
     @Test func twoReadsOfAStoreAreEqual() throws {
         #expect(try fixture.library.readStore(at: fixture.store, includingSystemRecords: true) == fixture.contents)
     }
@@ -203,6 +269,45 @@ extension FixtureStore {
         let dependency = try #require(unit.dependencies.first { $0.kind == .record })
         return try #require(contents.records.first { $0.name == dependency.name })
     }
+}
+
+extension FixtureStore {
+    /// A copy of the store, removed with the fixture.
+    func copyOfStore() throws -> String {
+        let copy = path(directory, "copies", UUID().uuidString)
+        try FileManager.default.createDirectory(atPath: copy, withIntermediateDirectories: true)
+        let store = path(copy, "store")
+        try FileManager.default.copyItem(atPath: self.store, toPath: store)
+        return store
+    }
+}
+
+/// Points the first record of a top-level block of an index store file at abbreviation 7, which no block of a
+/// record or unit defines, so that reading the block stops there with an error.
+///
+/// The file is an LLVM bitstream: a 4-byte magic number, then blocks, each starting on a 32-bit boundary with a
+/// word holding ENTER_SUBBLOCK in 2 bits, the block ID in 8 and the block's abbreviation width (3) in 4, and a word
+/// holding the block's length in words. The first record's 3-bit abbreviation ID is at `bit` after those words.
+func spoilFirstRecord(ofBlock block: UInt32, atBit bit: Int, in file: String) throws {
+    var bytes = try [UInt8](Data(contentsOf: URL(fileURLWithPath: file)))
+    func word(at offset: Int) -> UInt32 {
+        bytes[offset..<offset + 4].reversed().reduce(0) { $0 << 8 | UInt32($1) }
+    }
+    var offset = 4
+    while offset + 8 <= bytes.count && word(at: offset) != (3 << 10 | block << 2 | 1) {
+        offset += 8 + 4 * Int(word(at: offset + 4))
+    }
+    try #require(offset + 8 <= bytes.count, "\(file) has no block \(block)")
+    let byte = offset + 8 + bit / 8
+    let shift = UInt8(bit % 8)
+    try #require(bytes[byte] >> shift & 0b111 == 4, "block \(block) of \(file) has no record at bit \(bit)")
+    bytes[byte] |= 0b111 << shift
+    try Data(bytes).write(to: URL(fileURLWithPath: file))
+}
+
+/// `base` with `components` appended.
+func path(_ base: String, _ components: String...) -> String {
+    components.reduce(URL(fileURLWithPath: base, isDirectory: true)) { $0.appendingPathComponent($1) }.fileSystemPath
 }
 
 /// Whether two paths name one file, however each is spelled.
