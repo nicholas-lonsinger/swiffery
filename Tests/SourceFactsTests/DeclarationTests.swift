@@ -173,23 +173,23 @@ struct DeclarationTests {
                 declaration.name,
                 attributes: declaration.attributes.map { "\($0.name)(\($0.arguments ?? "-"))" },
                 modifiers: declaration.modifiers.map { "\($0.name)(\($0.detail ?? "-"))" },
-                inheritance: declaration.inheritance)
+                inheritance: declaration.inheritance.map { "\($0.name) \($0.position.line):\($0.position.column)" })
         }
         #expect(
             written == [
                 Written(
                     "K", attributes: ["objc(Named)", "available(*, deprecated)"], modifiers: ["public(-)", "final(-)"],
-                    inheritance: ["NSObject", "@unchecked Sendable"]),
+                    inheritance: ["NSObject 1:62", "@unchecked Sendable 1:83"]),
                 Written("count", modifiers: ["private(set)", "static(-)"]),
                 Written("tap", attributes: ["IBAction(-)"], modifiers: ["nonisolated(-)"]),
                 Written("init", attributes: ["Foo()"], modifiers: ["override(-)", "required(-)", "convenience(-)"]),
                 Written("value"),
                 Written("get", modifiers: ["mutating(-)"]),
-                Written("E", inheritance: ["Int"]),
+                Written("E", inheritance: ["Int 7:9"]),
                 Written("a", modifiers: ["indirect(-)"]),
-                Written("P", inheritance: ["AnyObject"]),
-                Written("T", inheritance: ["Equatable", "Hashable"]),
-                Written("K", inheritance: ["P"]),
+                Written("P", inheritance: ["AnyObject 8:13"]),
+                Written("T", inheritance: ["Equatable 8:43", "Hashable 8:54"]),
+                Written("K", inheritance: ["P 9:14"]),
             ])
     }
 
@@ -222,6 +222,38 @@ struct DeclarationTests {
                 #"both onlyCall("fatalError")"#, #"get onlyCall("fatalError")"#, #"set onlyCall("fatalError")"#,
                 "mixed code", #"get onlyCall("fatalError")"#, #"set onlyCall("abort")"#,
                 "subscript none", "get none",
+            ])
+    }
+
+    @Test func anAttributeIsWhereItsNameOrItsLastNameIs() {
+        let facts = FileFacts(parsing: "@objc  @AppIntents.Parameter(title: \"t\") var a = 1")
+        #expect(
+            facts.declarations[0].attributes.map { "\($0.name) \($0.position.line):\($0.position.column)" } == [
+                "objc 1:2", "AppIntents.Parameter 1:20",
+            ])
+    }
+
+    @Test func anInitializerDelegatesWhenItsOwnBodyCallsSuperOrSelfInit() {
+        let facts = FileFacts(
+            parsing: """
+                class C: B {
+                    init(a: Int) { super.init(a: a) }
+                    convenience init() { try! self.init(a: 0) }
+                    init(b: Int) { if b > 0 { super.init() } else { super.init(a: b) } }
+                    init(c: Int) { let other = B(a: c); print(other) }
+                    init(d: Int) { _ = Self.init(a: d) }
+                    init(e: Int) {
+                        class Local: B { override init() { super.init() } }
+                    }
+                    func f() { super.init() }
+                }
+                """)
+        #expect(
+            facts.declarations.filter { $0.kind == .initializer || $0.kind == .function }.map {
+                "\($0.name)(\($0.parameters.map { "\($0.label ?? "_"):" }.joined())) \($0.delegates)"
+            } == [
+                "init(a:) true", "init() true", "init(b:) true", "init(c:) false", "init(d:) false", "init(e:) false",
+                "init() true", "f() false",
             ])
     }
 
@@ -308,7 +340,8 @@ struct Placed: Equatable, CustomStringConvertible {
     }
 }
 
-/// A declaration's name and the attributes, modifiers and inherited types written on it.
+/// A declaration's name and the attributes, modifiers and inherited types written on it, each inherited type with
+/// where its name is.
 struct Written: Equatable {
     let name: String
     let attributes: [String]

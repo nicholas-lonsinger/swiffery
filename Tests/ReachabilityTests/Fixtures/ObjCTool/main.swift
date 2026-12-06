@@ -1,1 +1,1 @@
-print(Widget())
+print(Widget(), Plain())

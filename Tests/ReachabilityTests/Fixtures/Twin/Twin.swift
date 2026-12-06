@@ -4,3 +4,11 @@ public func twinUsed() -> Int {
 }
 
 public func twinUnused() {} // expect: unused function 'twinUnused()'
+
+// The tool calls TwinA's copy. Only the ignore keeps TwinB's alive, and with it what only TwinB's build has.
+// swiffery:ignore - TwinB's copy is called by name at run time
+public func twinIgnored() {
+    #if TWIN_B
+    onlyInTwinB()
+    #endif
+}

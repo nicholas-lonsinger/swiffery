@@ -4,6 +4,7 @@ import IndexStoreReader
 typealias SymbolID = Int
 typealias RecordID = Int
 typealias ModuleID = Int
+typealias FileID = Int
 
 /// What one index store records about the first-party code under a root.
 ///
@@ -47,8 +48,10 @@ struct StoreModel {
         let column: Int
     }
 
+    /// A definition in a first-party file.
     struct Definition {
         let location: Location
+        let file: FileID
         let isImplicit: Bool
     }
 
@@ -57,8 +60,14 @@ struct StoreModel {
     struct Record {
         let path: String
         let modules: [ModuleID]
-        /// Whether the file is a `main.swift`, whose top-level code runs when its program starts.
-        let isMainFile: Bool
+        /// The first-party file it indexes, by index in `files`; `nil` for any other file.
+        let file: FileID?
+    }
+
+    /// A first-party file: its path relative to the root, and the path the store records, from which it is read.
+    struct File {
+        let path: String
+        let storedPath: String
     }
 
     /// An occurrence of `target` that a relation attributes to `user`: a reference written in a declaration, a
@@ -66,6 +75,7 @@ struct StoreModel {
     struct Use {
         let user: SymbolID
         let target: SymbolID
+        let location: Location
     }
 
     /// A reference that no relation attributes to a declaration.
@@ -76,6 +86,8 @@ struct StoreModel {
 
     private(set) var symbols: [Symbol] = []
     private(set) var records: [Record] = []
+    /// The first-party files the records index, sorted by path.
+    let files: [File]
     /// The modules of the non-system units, sorted by name.
     let modules: [String]
     /// The modules each module depends on.
@@ -91,7 +103,7 @@ struct StoreModel {
     ///   are.
     init(store contents: IndexStoreContents, tree: SourceTree) throws {
         var paths = FirstPartyPaths(tree: tree)
-        var recordFiles: [String: (path: String, isFirstParty: Bool, modules: Set<String>)] = [:]
+        var recordFiles: [String: (path: String, storedPath: String, isFirstParty: Bool, modules: Set<String>)] = [:]
         var moduleDependencies: [String: Set<String>] = [:]
         var compilesFirstPartyFile = false
         // An incremental build keeps the unit and record of a file it no longer compiles.
@@ -110,7 +122,7 @@ struct StoreModel {
                     let firstPartyPath = paths.firstPartyPath(of: dependency.filePath)
                     recordFiles[
                         dependency.name,
-                        default: (firstPartyPath ?? dependency.filePath, firstPartyPath != nil, [])
+                        default: (firstPartyPath ?? dependency.filePath, dependency.filePath, firstPartyPath != nil, [])
                     ].modules.insert(unit.moduleName)
                 }
             }
@@ -126,15 +138,20 @@ struct StoreModel {
         dependencies = modules.indices.map { module in
             moduleDependencies[modules[module]]!.compactMap { moduleIDs[$0] }.filter { $0 != module }.sorted()
         }
+        // A file compiled into two modules has a record for each.
+        var storedPaths: [String: String] = [:]
+        for file in recordFiles.values where file.isFirstParty {
+            storedPaths[file.path] = file.storedPath
+        }
+        files = storedPaths.keys.sorted().map { File(path: $0, storedPath: storedPaths[$0]!) }
+        let fileIDs = Dictionary(uniqueKeysWithValues: files.enumerated().map { ($1.path, $0) })
         for record in contents.records {
             guard let file = recordFiles[record.name] else {
                 continue
             }
-            records.append(
-                Record(
-                    path: file.path, modules: file.modules.map { moduleIDs[$0]! }.sorted(),
-                    isMainFile: URL(fileURLWithPath: file.path).lastPathComponent == "main.swift"))
-            add(record, as: records.count - 1, isFirstParty: file.isFirstParty)
+            let fileID = file.isFirstParty ? fileIDs[file.path] : nil
+            records.append(Record(path: file.path, modules: file.modules.map { moduleIDs[$0]! }.sorted(), file: fileID))
+            add(record, as: records.count - 1, file: fileID)
         }
     }
 
@@ -146,8 +163,8 @@ struct StoreModel {
         return "no file the index store compiles exists under the root \(root); the store records \(compiled), for one"
     }
 
-    /// Adds what `record` records; only a first-party record defines symbols.
-    private mutating func add(_ record: IndexRecord, as recordID: RecordID, isFirstParty: Bool) {
+    /// Adds what `record` records; only a record of a first-party file defines symbols.
+    private mutating func add(_ record: IndexRecord, as recordID: RecordID, file: FileID?) {
         var ids: [SymbolID] = []
         for symbol in record.symbols {
             ids.append(intern(symbol))
@@ -156,11 +173,11 @@ struct StoreModel {
             let symbol = ids[occurrence.symbol]
             let location = Location(record: recordID, line: occurrence.line, column: occurrence.column)
             if !occurrence.roles.isDisjoint(with: [.definition, .declaration]) {
-                guard isFirstParty, record.symbols[occurrence.symbol].language == .swift else {
+                guard let file, record.symbols[occurrence.symbol].language == .swift else {
                     continue
                 }
                 symbols[symbol].definitions.append(
-                    Definition(location: location, isImplicit: occurrence.roles.contains(.implicit)))
+                    Definition(location: location, file: file, isImplicit: occurrence.roles.contains(.implicit)))
                 for relation in occurrence.relations {
                     let related = ids[relation.symbol]
                     if relation.roles.contains(.childOf), symbols[symbol].parent == nil {
@@ -178,7 +195,7 @@ struct StoreModel {
                 for relation in occurrence.relations
                 where !relation.roles.isDisjoint(with: [.containedBy, .calledBy, .baseOf, .extendedBy]) {
                     let user = ids[relation.symbol]
-                    uses.append(Use(user: user, target: symbol))
+                    uses.append(Use(user: user, target: symbol, location: location))
                     if relation.roles.contains(.extendedBy) {
                         symbols[user].extendedType = symbol
                     }

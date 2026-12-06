@@ -1,49 +1,63 @@
 /// What keeps a declaration alive: the declarations each of which keeps it alive on its own, and the pairs that keep it
 /// alive together.
 struct RetentionGraph {
-    private(set) var keeps: [[SymbolID]]
-    private(set) var keepsWithPartner: [[(partner: SymbolID, kept: SymbolID)]]
-
-    init(symbolCount: Int) {
-        keeps = Array(repeating: [], count: symbolCount)
-        keepsWithPartner = Array(repeating: [], count: symbolCount)
+    private struct Edge {
+        let kept: SymbolID
+        /// Whether a build without `DEBUG` may compile the code that makes the edge.
+        let ships: Bool
     }
 
-    mutating func keep(_ kept: SymbolID, aliveWith keeper: SymbolID) {
-        keeps[keeper].append(kept)
+    /// For each declaration, whether a build without `DEBUG` may compile it.
+    private let ships: [Bool]
+    private var keeps: [[Edge]]
+    private var keepsWithPartner: [[(partner: SymbolID, kept: SymbolID)]]
+
+    init(ships: [Bool]) {
+        self.ships = ships
+        keeps = Array(repeating: [], count: ships.count)
+        keepsWithPartner = Array(repeating: [], count: ships.count)
+    }
+
+    mutating func keep(_ kept: SymbolID, aliveWith keeper: SymbolID, ships: Bool = true) {
+        keeps[keeper].append(Edge(kept: kept, ships: ships))
     }
 
     mutating func keep(_ kept: SymbolID, aliveWithBoth first: SymbolID, and second: SymbolID) {
         keepsWithPartner[first].append((second, kept))
         keepsWithPartner[second].append((first, kept))
     }
-}
 
-/// The declarations a graph keeps alive from the roots reached so far.
-struct Traversal {
-    private let graph: RetentionGraph
-    private(set) var isAlive: [Bool]
-
-    init(graph: RetentionGraph) {
-        self.graph = graph
-        isAlive = Array(repeating: false, count: graph.keeps.count)
+    /// The declarations `roots` keep alive; with `onlyWhatShips`, in a build without `DEBUG`, where neither a
+    /// declaration nor an edge such a build does not compile keeps anything alive.
+    func alive(from roots: some Sequence<SymbolID>, onlyWhatShips: Bool) -> [Bool] {
+        var isAlive = [Bool](repeating: false, count: keeps.count)
+        keepAlive(from: roots, in: &isAlive, onlyWhatShips: onlyWhatShips)
+        return isAlive
     }
 
-    /// Adds roots, and everything they keep alive.
-    mutating func reach(from roots: some Sequence<SymbolID>) {
-        var pending: [SymbolID] = []
+    /// Marks in `isAlive`, which holds what the same traversal keeps alive from other roots, what `roots` keep alive
+    /// besides, and returns what it marked.
+    @discardableResult
+    func keepAlive(from roots: some Sequence<SymbolID>, in isAlive: inout [Bool], onlyWhatShips: Bool) -> [SymbolID] {
+        var marked: [SymbolID] = []
         func mark(_ symbol: SymbolID) {
-            if !isAlive[symbol] {
+            if !isAlive[symbol], !onlyWhatShips || ships[symbol] {
                 isAlive[symbol] = true
-                pending.append(symbol)
+                marked.append(symbol)
             }
         }
         roots.forEach(mark)
-        while let symbol = pending.popLast() {
-            graph.keeps[symbol].forEach(mark)
-            for (partner, kept) in graph.keepsWithPartner[symbol] where isAlive[partner] {
+        var next = 0
+        while next < marked.count {
+            let symbol = marked[next]
+            next += 1
+            for edge in keeps[symbol] where !onlyWhatShips || edge.ships {
+                mark(edge.kept)
+            }
+            for (partner, kept) in keepsWithPartner[symbol] where isAlive[partner] {
                 mark(kept)
             }
         }
+        return marked
     }
 }

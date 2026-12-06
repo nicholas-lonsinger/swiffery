@@ -1,15 +1,11 @@
-// The subscript's signature names `Key` without a container, which keeps `Key`, and with it `Store`, alive.
-public struct Store {
-    public enum Key {
-        case first // expect: unused enum case 'first'
-    }
-
-    public subscript(key: Key) -> Int { // expect: unused subscript 'subscript(_:)'
-        0
-    }
-}
-
-// `Counter` is alive, so its extension's conformance is.
-public protocol Tagged {}
+// Nothing uses `Tagged`, so the conformance `Counter`'s extension declares is not used either.
+public protocol Tagged {} // expect: unused protocol 'Tagged'
 
 extension Counter: Tagged {}
+
+// Nothing in the extension is used, so its constraint keeps nothing alive.
+public protocol Constraining {} // expect: unused protocol 'Constraining'
+
+extension Array where Element: Constraining {
+    func constrained() {} // expect: unused instance method 'constrained()'
+}

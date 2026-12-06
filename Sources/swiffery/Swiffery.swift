@@ -3,17 +3,20 @@ import IndexStoreReader
 import Reachability
 
 @main
-struct Swiffery: ParsableCommand {
+struct Swiffery: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Find unused Swift code from what an index store records.",
+        abstract: "Find unused Swift code from what an index store and the sources it compiled record.",
         subcommands: [ScanCommand.self])
 }
 
 extension Swiffery {
-    struct ScanCommand: ParsableCommand {
+    struct ScanCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "scan",
-            abstract: "Print the first-party declarations nothing uses, then those only tests reach.")
+            abstract: """
+                Print the first-party declarations nothing uses, those only tests or debug-only code use, those code \
+                the build did not compile may use, and the swiffery: directives that change nothing or are wrong.
+                """)
 
         @Option(help: "The index store a build wrote.")
         var indexStore: String
@@ -42,12 +45,12 @@ extension Swiffery {
                 """)
         var excludedPaths: [String] = []
 
-        func run() throws {
+        func run() async throws {
             let library = try indexStoreLibrary.map(IndexStoreLibrary.init(path:)) ?? IndexStoreLibrary()
             let tree = try SourceTree(root: root)
             let excluded = try excludedPaths.map { try Glob($0, in: tree) }
             let contents = try library.readStore(at: indexStore, includingSystemRecords: false)
-            let scan = try Scan(store: contents, tree: tree, testModules: Set(testModules))
+            let scan = try await Scan(store: contents, tree: tree, testModules: Set(testModules))
             print(scan.report(excluding: excluded), terminator: "")
         }
     }
