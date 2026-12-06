@@ -86,7 +86,10 @@ enum Toolchain {
 
     /// What a process left when it exited.
     struct Run {
-        let status: Int32
+        /// Zero if the process exited successfully. Otherwise the nonzero code it ended with: on Windows its whole
+        /// 32-bit exit code, an unhandled exception's code included; on macOS and Linux the status it exited with, or
+        /// the number of the signal that ended it.
+        let status: UInt32
         let output: Data
         let errorOutput: String
 
@@ -97,43 +100,20 @@ enum Toolchain {
         }
     }
 
-    #if !os(Windows)
-    /// Runs `executable` to its exit, collecting its standard output and standard error.
+    /// Runs `executable` to its exit with the null device as its standard input, collecting its standard output and
+    /// standard error.
+    ///
+    /// A relative `executable` names a file relative to this process's current directory, not `directory`, and no
+    /// search path is consulted.
     static func run(_ executable: String, _ arguments: [String], in directory: String? = nil) throws -> Run {
-        // Standard error goes to a file, so that the process cannot block on a full pipe that is not being read.
-        let errorFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiffery-\(UUID().uuidString).stderr")
-        guard FileManager.default.createFile(atPath: errorFile.fileSystemPath, contents: nil) else {
-            throw IndexStoreError(
-                "could not create \(errorFile.fileSystemPath) to collect the standard error of \(executable)")
-        }
-        let result = Result { try run(executable, arguments, in: directory, errorFile: errorFile) }
-        try FileManager.default.removeItem(at: errorFile)
-        return try result.get()
+        let executable = URL(fileURLWithPath: executable).fileSystemPath
+        let output = try CaptureFile()
+        let errors = try CaptureFile()
+        let status = try exitStatus(executable, arguments, in: directory, output: output, errors: errors)
+        return Run(
+            status: status, output: try output.contents(),
+            errorOutput: String(decoding: try errors.contents(), as: UTF8.self))
     }
-
-    private static func run(
-        _ executable: String, _ arguments: [String], in directory: String?, errorFile: URL
-    ) throws -> Run {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        if let directory {
-            process.currentDirectoryURL = URL(fileURLWithPath: directory, isDirectory: true)
-        }
-        let output = Pipe()
-        process.standardOutput = output
-        let errors = try FileHandle(forWritingTo: errorFile)
-        process.standardError = errors
-        let launched = Result { try process.run() }
-        try errors.close()
-        try launched.get()
-        let data = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        let errorOutput = try String(decoding: Data(contentsOf: errorFile), as: UTF8.self)
-        return Run(status: process.terminationStatus, output: data, errorOutput: errorOutput)
-    }
-    #endif
 
     private struct TargetInfo: Decodable {
         struct Paths: Decodable {
