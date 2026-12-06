@@ -1,0 +1,545 @@
+internal import SwiftSyntax
+
+/// Gathers a tree's declarations, imports and top-level statements.
+final class Collector: SyntaxVisitor {
+    private let locations: Locations
+    private let clauses: ClauseTable
+    private let usedParameters: Set<SyntaxIdentifier>
+
+    /// In the order they were met; `finished()` sorts them.
+    private var declarations: [Declaration] = []
+    private(set) var imports: [Import] = []
+    private(set) var hasTopLevelCode = false
+    private var written: [SyntaxIdentifier: Written] = [:]
+
+    private var enclosing: [Int] = []
+    /// How many function bodies, closures and other code the visit is inside.
+    private var codeDepth = 0
+
+    init(
+        _ tree: SourceFileSyntax, _ locations: Locations, _ clauses: ClauseTable, usedParameters: Set<SyntaxIdentifier>
+    ) {
+        self.locations = locations
+        self.clauses = clauses
+        self.usedParameters = usedParameters
+        super.init(viewMode: .sourceAccurate)
+        walk(tree)
+    }
+
+    /// The declarations sorted by where their ranges start, and the syntax that writes each declaration or import.
+    func finished() -> (declarations: [Declaration], written: [SyntaxIdentifier: Written]) {
+        let order = declarations.indices.sorted {
+            (declarations[$0].range.lowerBound, $0) < (declarations[$1].range.lowerBound, $1)
+        }
+        var renumbered = [Int](repeating: 0, count: order.count)
+        for (new, old) in order.enumerated() {
+            renumbered[old] = new
+        }
+        let sorted = order.map { old in
+            var declaration = declarations[old]
+            declaration.parent = declaration.parent.map { renumbered[$0] }
+            return declaration
+        }
+        return (sorted, written.mapValues { $0.renumbered(renumbered) })
+    }
+
+    // MARK: Declarations
+
+    private func add(
+        _ kind: Declaration.Kind, _ name: String, at namePosition: AbsolutePosition, range: Range<Position>,
+        writtenIn node: some SyntaxProtocol, attributes: AttributeListSyntax?, modifiers: [Modifier] = [],
+        inheritance: InheritanceClauseSyntax? = nil, body: Body = .none, parameters: [Parameter] = []
+    ) -> Int {
+        declarations.append(
+            Declaration(
+                kind: kind,
+                name: name,
+                namePosition: locations.position(namePosition),
+                range: range,
+                parent: enclosing.last,
+                clause: clauses.clause(enclosing: node),
+                isLocal: codeDepth > 0,
+                attributes: attributes.map(self.attributes) ?? [],
+                modifiers: modifiers,
+                inheritance: inheritance?.inheritedTypes.map { $0.type.trimmedDescription } ?? [],
+                body: body,
+                parameters: parameters))
+        return declarations.count - 1
+    }
+
+    /// Adds a declaration that one node writes, and visits the node's children inside it.
+    private func open(
+        _ kind: Declaration.Kind, _ node: some SyntaxProtocol, name: String, at nameToken: TokenSyntax,
+        attributes: AttributeListSyntax?, modifiers: DeclModifierListSyntax,
+        inheritance: InheritanceClauseSyntax? = nil,
+        body: Body = .none, parameters: [Parameter] = []
+    ) -> SyntaxVisitorContinueKind {
+        open(
+            kind, node, name: name, at: nameToken.positionAfterSkippingLeadingTrivia, attributes: attributes,
+            modifiers: modifiers.map(Modifier.init), inheritance: inheritance, body: body, parameters: parameters)
+    }
+
+    private func open(
+        _ kind: Declaration.Kind, _ node: some SyntaxProtocol, name: String, at namePosition: AbsolutePosition,
+        attributes: AttributeListSyntax?, modifiers: [Modifier], inheritance: InheritanceClauseSyntax? = nil,
+        body: Body = .none, parameters: [Parameter] = []
+    ) -> SyntaxVisitorContinueKind {
+        let index = add(
+            kind, name, at: namePosition, range: locations.range(of: node), writtenIn: node, attributes: attributes,
+            modifiers: modifiers, inheritance: inheritance, body: body, parameters: parameters)
+        written[node.id] = Written(.declarations([index]), node, nameAt: namePosition)
+        enclosing.append(index)
+        return .visitChildren
+    }
+
+    private func close() {
+        enclosing.removeLast()
+    }
+
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .class, node, name: node.name.name, at: node.name, attributes: node.attributes, modifiers: node.modifiers,
+            inheritance: node.inheritanceClause)
+    }
+
+    override func visitPost(_ node: ClassDeclSyntax) { close() }
+
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .struct, node, name: node.name.name, at: node.name, attributes: node.attributes, modifiers: node.modifiers,
+            inheritance: node.inheritanceClause)
+    }
+
+    override func visitPost(_ node: StructDeclSyntax) { close() }
+
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .enum, node, name: node.name.name, at: node.name, attributes: node.attributes, modifiers: node.modifiers,
+            inheritance: node.inheritanceClause)
+    }
+
+    override func visitPost(_ node: EnumDeclSyntax) { close() }
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .actor, node, name: node.name.name, at: node.name, attributes: node.attributes, modifiers: node.modifiers,
+            inheritance: node.inheritanceClause)
+    }
+
+    override func visitPost(_ node: ActorDeclSyntax) { close() }
+
+    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .protocol, node, name: node.name.name, at: node.name, attributes: node.attributes,
+            modifiers: node.modifiers, inheritance: node.inheritanceClause)
+    }
+
+    override func visitPost(_ node: ProtocolDeclSyntax) { close() }
+
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .extension, node, name: node.extendedType.trimmedDescription, at: node.extendedType.namePosition,
+            attributes: node.attributes, modifiers: node.modifiers.map(Modifier.init),
+            inheritance: node.inheritanceClause)
+    }
+
+    override func visitPost(_ node: ExtensionDeclSyntax) { close() }
+
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        let body = Body(node.body)
+        return open(
+            .function, node, name: node.name.name, at: node.name, attributes: node.attributes,
+            modifiers: node.modifiers, body: body,
+            parameters: parameters(node.signature.parameterClause, labeled: true, body: body))
+    }
+
+    override func visitPost(_ node: FunctionDeclSyntax) { close() }
+
+    override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+        let body = Body(node.body)
+        return open(
+            .initializer, node, name: node.initKeyword.text, at: node.initKeyword, attributes: node.attributes,
+            modifiers: node.modifiers, body: body,
+            parameters: parameters(node.signature.parameterClause, labeled: true, body: body))
+    }
+
+    override func visitPost(_ node: InitializerDeclSyntax) { close() }
+
+    override func visit(_ node: DeinitializerDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .deinitializer, node, name: node.deinitKeyword.text, at: node.deinitKeyword, attributes: node.attributes,
+            modifiers: node.modifiers, body: Body(node.body))
+    }
+
+    override func visitPost(_ node: DeinitializerDeclSyntax) { close() }
+
+    override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
+        let body = Body(node.accessorBlock)
+        return open(
+            .subscript, node, name: node.subscriptKeyword.text, at: node.subscriptKeyword,
+            attributes: node.attributes, modifiers: node.modifiers, body: body,
+            parameters: parameters(node.parameterClause, labeled: false, body: body))
+    }
+
+    override func visitPost(_ node: SubscriptDeclSyntax) { close() }
+
+    override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .typealias, node, name: node.name.name, at: node.name, attributes: node.attributes,
+            modifiers: node.modifiers)
+    }
+
+    override func visitPost(_ node: TypeAliasDeclSyntax) { close() }
+
+    override func visit(_ node: AssociatedTypeDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .associatedType, node, name: node.name.name, at: node.name, attributes: node.attributes,
+            modifiers: node.modifiers, inheritance: node.inheritanceClause)
+    }
+
+    override func visitPost(_ node: AssociatedTypeDeclSyntax) { close() }
+
+    override func visit(_ node: OperatorDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .operator, node, name: node.name.text, at: node.name.positionAfterSkippingLeadingTrivia, attributes: nil,
+            modifiers: [Modifier(name: node.fixitySpecifier.text, detail: nil)])
+    }
+
+    override func visitPost(_ node: OperatorDeclSyntax) { close() }
+
+    override func visit(_ node: MacroDeclSyntax) -> SyntaxVisitorContinueKind {
+        open(
+            .macro, node, name: node.name.name, at: node.name, attributes: node.attributes, modifiers: node.modifiers,
+            parameters: parameters(node.signature.parameterClause, labeled: true, body: .none))
+    }
+
+    override func visitPost(_ node: MacroDeclSyntax) { close() }
+
+    override func visit(_ node: AccessorDeclSyntax) -> SyntaxVisitorContinueKind {
+        let body = Body(node.body)
+        let parameters = node.parameters.map { parameter in
+            [
+                Parameter(
+                    label: nil,
+                    name: parameter.name.boundName,
+                    position: locations.position(of: parameter.name),
+                    isUsed: usage(of: parameter, named: parameter.name.boundName, body: body),
+                    defaultMacro: nil)
+            ]
+        }
+        return open(
+            .accessor, node, name: node.accessorSpecifier.text, at: node.accessorSpecifier,
+            attributes: node.attributes, modifiers: node.modifiers, body: body, parameters: parameters ?? [])
+    }
+
+    override func visitPost(_ node: AccessorDeclSyntax) { close() }
+
+    /// A getter written as bare braces is a declaration of its own.
+    override func visit(_ node: AccessorBlockSyntax) -> SyntaxVisitorContinueKind {
+        guard case .getter(let statements) = node.accessors else {
+            return .visitChildren
+        }
+        let continueKind = open(
+            .accessor, node, name: "get", at: node.leftBrace.positionAfterSkippingLeadingTrivia, attributes: nil,
+            modifiers: [], body: Body(statements))
+        codeDepth += 1
+        return continueKind
+    }
+
+    override func visitPost(_ node: AccessorBlockSyntax) {
+        guard case .getter = node.accessors else {
+            return
+        }
+        codeDepth -= 1
+        close()
+    }
+
+    /// Each name a `var` or `let` binds is a declaration; the first of a binding holds what the binding writes.
+    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        let modifiers = node.modifiers.map(Modifier.init)
+        var indices: [Int] = []
+        for (offset, binding) in node.bindings.enumerated() {
+            let start =
+                offset == 0 ? node.positionAfterSkippingLeadingTrivia : binding.positionAfterSkippingLeadingTrivia
+            let whole = locations.position(start)..<locations.position(binding.endBeforeTrailingComma)
+            let body = Body(binding.accessorBlock)
+            var first: Int?
+            for name in binding.pattern.nameTokens {
+                let index = add(
+                    .variable, name.name, at: name.positionAfterSkippingLeadingTrivia,
+                    range: first == nil ? whole : locations.range(of: name), writtenIn: node,
+                    attributes: node.attributes, modifiers: modifiers, body: body)
+                first = first ?? index
+                indices.append(index)
+            }
+            within(first) {
+                if offset == 0 {
+                    walk(node.attributes)
+                }
+                walk(binding)
+            }
+        }
+        if let nameToken = node.bindings.lazy.flatMap(\.pattern.nameTokens).first {
+            written[node.id] = Written(
+                .declarations(indices), node, nameAt: nameToken.positionAfterSkippingLeadingTrivia)
+        }
+        return .skipChildren
+    }
+
+    /// Each element of a `case` is a declaration; the first holds what the elements share.
+    override func visit(_ node: EnumCaseDeclSyntax) -> SyntaxVisitorContinueKind {
+        let modifiers = node.modifiers.map(Modifier.init)
+        var indices: [Int] = []
+        for (offset, element) in node.elements.enumerated() {
+            let start =
+                offset == 0 ? node.positionAfterSkippingLeadingTrivia : element.positionAfterSkippingLeadingTrivia
+            let index = add(
+                .enumCase, element.name.name, at: element.name.positionAfterSkippingLeadingTrivia,
+                range: locations.position(start)..<locations.position(element.endBeforeTrailingComma),
+                writtenIn: node, attributes: node.attributes, modifiers: modifiers,
+                parameters: element.parameterClause.map(parameters) ?? [])
+            within(index) {
+                if offset == 0 {
+                    walk(node.attributes)
+                }
+                walk(element)
+            }
+            indices.append(index)
+        }
+        if let first = node.elements.first {
+            written[node.id] = Written(
+                .declarations(indices), node, nameAt: first.name.positionAfterSkippingLeadingTrivia)
+        }
+        return .skipChildren
+    }
+
+    private func within(_ index: Int?, _ body: () -> Void) {
+        guard let index else {
+            body()
+            return
+        }
+        enclosing.append(index)
+        body()
+        enclosing.removeLast()
+    }
+
+    /// A declaration in an `@abi` attribute names another's ABI, and is not one of the file's declarations.
+    override func visit(_ node: ABIAttributeArgumentsSyntax) -> SyntaxVisitorContinueKind {
+        .skipChildren
+    }
+
+    // MARK: Parts of declarations
+
+    private func attributes(_ list: AttributeListSyntax) -> [Attribute] {
+        list.flatMap { element -> [Attribute] in
+            switch element {
+            case .attribute(let attribute):
+                return [
+                    Attribute(
+                        name: attribute.attributeName.trimmedDescription,
+                        arguments: attribute.arguments?.trimmedDescription,
+                        clause: clauses.clause(enclosing: attribute))
+                ]
+            case .ifConfigDecl(let conditional):
+                return conditional.clauses.flatMap { clause -> [Attribute] in
+                    guard case .attributes(let inner) = clause.elements else {
+                        return []
+                    }
+                    return attributes(inner)
+                }
+            }
+        }
+    }
+
+    private func parameters(_ clause: FunctionParameterClauseSyntax, labeled: Bool, body: Body) -> [Parameter] {
+        clause.parameters.map { parameter in
+            let nameToken = parameter.secondName ?? parameter.firstName
+            return Parameter(
+                // A subscript's lone name is not a label.
+                label: labeled || parameter.secondName != nil ? parameter.firstName.boundName : nil,
+                name: nameToken.boundName,
+                position: locations.position(of: nameToken),
+                isUsed: usage(of: parameter, named: nameToken.boundName, body: body),
+                defaultMacro: parameter.defaultValue?.macroName)
+        }
+    }
+
+    private func parameters(_ clause: EnumCaseParameterClauseSyntax) -> [Parameter] {
+        clause.parameters.map { parameter in
+            let nameToken = parameter.secondName ?? parameter.firstName
+            return Parameter(
+                label: parameter.firstName?.boundName,
+                name: nameToken?.boundName,
+                position: locations.position(
+                    nameToken?.positionAfterSkippingLeadingTrivia
+                        ?? parameter.type.positionAfterSkippingLeadingTrivia),
+                isUsed: nil,
+                defaultMacro: parameter.defaultValue?.macroName)
+        }
+    }
+
+    private func usage(of parameter: some SyntaxProtocol, named name: String?, body: Body) -> Bool? {
+        name == nil || body == .none ? nil : usedParameters.contains(parameter.id)
+    }
+
+    // MARK: Code
+
+    override func visit(_ node: CodeBlockSyntax) -> SyntaxVisitorContinueKind {
+        codeDepth += 1
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: CodeBlockSyntax) { codeDepth -= 1 }
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+        codeDepth += 1
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ClosureExprSyntax) { codeDepth -= 1 }
+
+    override func visit(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
+        codeDepth += 1
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: SwitchCaseSyntax) { codeDepth -= 1 }
+
+    override func visit(_ node: CodeBlockItemSyntax) -> SyntaxVisitorContinueKind {
+        // At file scope a freestanding macro, as `#Preview` or `#warning` is, parses as an expression.
+        if codeDepth == 0, !node.item.is(DeclSyntax.self), !node.item.is(MacroExpansionExprSyntax.self) {
+            hasTopLevelCode = true
+        }
+        return .visitChildren
+    }
+
+    // MARK: Imports
+
+    override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
+        written[node.id] = Written(.import(imports.count), node, nameAt: node.path.positionAfterSkippingLeadingTrivia)
+        imports.append(
+            Import(
+                path: node.path.map(\.name.name),
+                kind: node.importKindSpecifier?.text,
+                position: locations.position(node.path.positionAfterSkippingLeadingTrivia),
+                attributes: attributes(node.attributes),
+                modifiers: node.modifiers.map(Modifier.init),
+                clause: clauses.clause(enclosing: node)))
+        return .skipChildren
+    }
+}
+
+/// What a declaration's or import's syntax writes, and the stretch from its first token to its name.
+struct Written {
+    let target: Target
+    let header: ClosedRange<AbsolutePosition>
+
+    enum Target {
+        case declarations([Int])
+        case `import`(Int)
+    }
+
+    init(_ target: Target, _ node: some SyntaxProtocol, nameAt name: AbsolutePosition) {
+        self.target = target
+        header = node.positionAfterSkippingLeadingTrivia...name
+    }
+
+    private init(target: Target, header: ClosedRange<AbsolutePosition>) {
+        self.target = target
+        self.header = header
+    }
+
+    func renumbered(_ renumbered: [Int]) -> Written {
+        guard case .declarations(let indices) = target else {
+            return self
+        }
+        return Written(target: .declarations(indices.map { renumbered[$0] }), header: header)
+    }
+}
+
+extension Body {
+    init(_ block: CodeBlockSyntax?) {
+        self = block.map { Body($0.statements) } ?? .none
+    }
+
+    init(_ statements: CodeBlockItemListSyntax) {
+        if statements.count == 1, let call = statements.first?.item.as(FunctionCallExprSyntax.self) {
+            self = .onlyCall(call.calledExpression.trimmedDescription)
+        } else {
+            self = .code
+        }
+    }
+
+    /// The accessors' bodies taken together.
+    init(_ block: AccessorBlockSyntax?) {
+        switch block?.accessors {
+        case .getter(let statements):
+            self.init(statements)
+        case .accessors(let accessors):
+            let bodies = accessors.compactMap { $0.body.map { Body($0.statements) } }
+            guard let first = bodies.first else {
+                self = .none
+                return
+            }
+            self = bodies.allSatisfy { $0 == first } ? first : .code
+        case nil:
+            self = .none
+        }
+    }
+}
+
+extension Modifier {
+    init(_ modifier: DeclModifierSyntax) {
+        self.init(name: modifier.name.text, detail: modifier.detail?.detail.text)
+    }
+}
+
+extension TypeSyntax {
+    /// Where the index defines an extension of this type.
+    fileprivate var namePosition: AbsolutePosition {
+        if let identifier = self.as(IdentifierTypeSyntax.self) {
+            identifier.name.positionAfterSkippingLeadingTrivia
+        } else if let member = self.as(MemberTypeSyntax.self) {
+            member.name.positionAfterSkippingLeadingTrivia
+        } else if let optional = self.as(OptionalTypeSyntax.self) {
+            optional.questionMark.positionAfterSkippingLeadingTrivia
+        } else {
+            positionAfterSkippingLeadingTrivia
+        }
+    }
+}
+
+extension PatternSyntax {
+    /// The identifiers the pattern binds, in source order.
+    var nameTokens: [TokenSyntax] {
+        tokens(viewMode: .sourceAccurate).filter { $0.parent?.is(IdentifierPatternSyntax.self) == true }
+    }
+}
+
+extension TokenSyntax {
+    /// The token's text without backticks.
+    var name: String {
+        identifier?.name ?? text
+    }
+
+    /// The name a declaration of this token binds; `nil` for `_`.
+    var boundName: String? {
+        tokenKind == .wildcard ? nil : name
+    }
+}
+
+extension SyntaxProtocol {
+    /// Where the node's text ends, less a trailing comma that separates it from the next element of its list.
+    fileprivate var endBeforeTrailingComma: AbsolutePosition {
+        let last = lastToken(viewMode: .sourceAccurate)
+        let beforeComma = last?.tokenKind == .comma ? last?.previousToken(viewMode: .sourceAccurate) : last
+        return beforeComma?.endPositionBeforeTrailingTrivia ?? endPositionBeforeTrailingTrivia
+    }
+}
+
+extension InitializerClauseSyntax {
+    /// The macro the value expands, as `isolation` in `= #isolation`.
+    fileprivate var macroName: String? {
+        value.as(MacroExpansionExprSyntax.self)?.macroName.text
+    }
+}
