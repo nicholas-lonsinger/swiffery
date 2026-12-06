@@ -175,7 +175,7 @@ public struct Clause: Sendable, Equatable, Codable {
 }
 
 public struct Condition: Sendable, Equatable, Codable {
-    /// The condition as written, comments excluded.
+    /// The condition as written less its comments, each removed with the space on one side of it.
     public let text: String
     public let expression: Expression
 
@@ -188,9 +188,9 @@ public struct Condition: Sendable, Equatable, Codable {
         case all([Expression])
         /// Operands of `||`.
         case any([Expression])
-        /// A check such as `os(macOS)` or `canImport(Foo, _version: 2)`, with each argument as written.
+        /// A check such as `os(macOS)` or `canImport(Foo, _version: 2)`, with each argument written as `text` is.
         case call(String, arguments: [String])
-        /// An expression no compiler accepts as a condition, as written.
+        /// An expression no compiler accepts as a condition, written as `text` is.
         case unrecognized(String)
     }
 }

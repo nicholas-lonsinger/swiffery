@@ -1,5 +1,7 @@
+import Foundation
 import Testing
 
+@testable import IndexStoreReader
 @testable import SourceFacts
 
 struct ParameterTests {
@@ -29,6 +31,17 @@ struct ParameterTests {
                 ])
     }
 
+    @Test func anOperatorsParametersTakeNoLabel() {
+        let facts = FileFacts(
+            parsing: """
+                struct S {
+                    static func +++ (lhs: S, rhs: S) -> S { lhs }
+                    static prefix func --- (operand: S) -> S { operand }
+                }
+                """)
+        #expect(facts.declarations.flatMap(\.parameters).map(\.label) == [nil, nil, nil])
+    }
+
     @Test func aDefaultValueThatExpandsAMacroIsNamed() {
         let facts = FileFacts(
             parsing: """
@@ -47,6 +60,40 @@ struct ParameterTests {
                 }
                 """)
         #expect(facts.declarations.flatMap(\.parameters).map(\.isUsed) == [nil, nil, nil])
+    }
+
+    /// Every parameter's usage in `Fixtures/ParameterUsage.swift` is what the compiler resolves: a parameter is used
+    /// exactly when the index records a reference to it.
+    @Test func aParameterIsUsedWhereTheCompilerRecordsAReferenceToIt() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures").appendingPathComponent("ParameterUsage.swift")
+        let source = try String(contentsOf: fixture, encoding: .utf8)
+        let record = try indexRecord(compiling: source, includingLocals: true)
+        var defined: [Position: [Int]] = [:]
+        var referenced: Set<Int> = []
+        for occurrence in record.occurrences {
+            if occurrence.roles.contains(.definition), !occurrence.roles.contains(.implicit) {
+                defined[Position(line: occurrence.line, column: occurrence.column), default: []].append(
+                    occurrence.symbol)
+            }
+            if occurrence.roles.contains(.reference) {
+                referenced.insert(occurrence.symbol)
+            }
+        }
+
+        let parameters = FileFacts(parsing: source).declarations.flatMap(\.parameters).filter { $0.isUsed != nil }
+        func described(_ parameter: Parameter, _ usage: String) -> String {
+            "\(parameter.position.line):\(parameter.position.column) \(parameter.name ?? "-") \(usage)"
+        }
+        #expect(
+            parameters.map { described($0, $0.isUsed == true ? "used" : "unused") }
+                == parameters.map { parameter in
+                    let symbols = defined[parameter.position, default: []]
+                    guard symbols.count == 1 else {
+                        return described(parameter, "defined by \(symbols.count) symbols")
+                    }
+                    return described(parameter, referenced.contains(symbols[0]) ? "used" : "unused")
+                })
     }
 
     /// The first parameter of the first declaration with parameters, as each fixture's body leaves it.
@@ -81,6 +128,28 @@ struct ParameterTests {
         Usage("init(x: Int) { self.x = x }", used: true),
         Usage("struct S { subscript(x: Int) -> Int { get { x } set {} } }", used: true),
         Usage("var v: Int { get { 0 } set(x) { print(x) } }", used: true),
+        Usage("func f(x: Int) { switch 1 {\n#if DEBUG\ncase 1: print(x)\n#endif\ndefault: break } }", used: true),
+        Usage("func f(x: Int) { _ = [1]\n#if DEBUG\n.map { $0 + x }\n#endif\n}", used: true),
+        // Uses after a construct whose names end with it.
+        Usage("func f(x: Int, xs: [Int]) { for x in xs {}; print(x) }", used: true),
+        Usage("func f(x: Int) { do {} catch let x { _ = x }; print(x) }", used: true),
+        Usage("func f(error: Int) { do {} catch { _ = error }; print(error) }", used: true),
+        Usage("func f(x: Int) { switch v { case let x: _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { switch v { case let x?: _ = x; case nil: print(x) } }", used: true),
+        Usage("func f(x: Int) { if let x = other { _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { if c { let x = 1; _ = x } else { let x = 2; _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { guard c else { let x = 1; _ = x; return }; print(x) }", used: true),
+        Usage("func f(x: Int) { while let x = next() { _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { _ = { x in x }; print(x) }", used: true),
+        Usage("func f(x: Int) { _ = { let x = 1; _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { do { let x = 1; _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { defer { let x = 1; _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { func g(x: Int) { _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { func g() { let x = 1; _ = x }; print(x) }", used: true),
+        Usage("func f(x: Int) { struct S { init(x: Int) {} }; print(x) }", used: true),
+        Usage("func f(x: Int) { struct S { subscript(x: Int) -> Int { 0 } }; print(x) }", used: true),
+        Usage("func f(x: Int) { var v: Int { get { 0 } set(x) {} }; print(x) }", used: true),
+        Usage("func f(x: Int) { var v: Int { let x = 1; return x }; print(x) }", used: true),
         // Not uses.
         Usage("func f(x: Int) {}", used: false),
         Usage("func f(x: Int) { _ = other.x }", used: false),
@@ -108,6 +177,12 @@ struct ParameterTests {
         Usage("func f(x: Int) { _ = x(); func x() -> Int { 1 } }", used: false),
         Usage("func f(x: Int) { struct L { var x = 0; func g() { _ = x } } }", used: false),
         Usage("struct S { subscript(newValue: Int) -> Int { get { 0 } set { _ = newValue } } }", used: false),
+        // Names in an `#if` condition, wherever the `#if` is.
+        Usage("func f(DEBUG: Int) {\n#if DEBUG\n#endif\n}", used: false),
+        Usage("func f(os: Int) { switch 1 {\n#if os(macOS)\ncase 1: break\n#endif\ndefault: break } }", used: false),
+        Usage("func f(os: Int) { _ = [1]\n#if os(macOS)\n.count\n#endif\n}", used: false),
+        Usage("func f(os: Int) {\n#if os(macOS)\n@inline(never)\n#endif\nfunc g() {}\n}", used: false),
+        Usage("func f(os: Int) {\n#if os(macOS)\n@available(*, deprecated)\n#endif\nvar v = 0\n}", used: false),
     ])
     func aBodyUsesAParameterWhereItsNameResolvesToIt(_ usage: Usage) throws {
         let facts = FileFacts(parsing: usage.source)

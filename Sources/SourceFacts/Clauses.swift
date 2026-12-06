@@ -60,7 +60,7 @@ struct ClauseTable {
 
 extension Condition {
     init(_ expression: ExprSyntax) {
-        self.init(text: expression.trimmedDescription, expression: Expression(expression))
+        self.init(text: expression.textWithoutComments, expression: Expression(expression))
     }
 }
 
@@ -81,11 +81,11 @@ extension Condition.Expression {
         {
             self = .call(
                 function.baseName.text,
-                arguments: call.arguments.map { $0.with(\.trailingComma, nil).trimmedDescription })
+                arguments: call.arguments.map { $0.with(\.trailingComma, nil).textWithoutComments })
         } else if let sequence = expression.as(SequenceExprSyntax.self), let folded = Self(sequence) {
             self = folded
         } else {
-            self = .unrecognized(expression.trimmedDescription)
+            self = .unrecognized(expression.textWithoutComments)
         }
     }
 
@@ -109,5 +109,28 @@ extension Condition.Expression {
         }
         let conjunctions = disjuncts.map { $0.count == 1 ? $0[0] : .all($0) }
         self = conjunctions.count == 1 ? conjunctions[0] : .any(conjunctions)
+    }
+}
+
+extension SyntaxProtocol {
+    /// The node's text from its first token to its last less its comments, each removed with the space on one side
+    /// of it.
+    fileprivate var textWithoutComments: String {
+        var text = ""
+        var previous: TokenSyntax?
+        for token in tokens(viewMode: .sourceAccurate) {
+            if let previous {
+                let gap = previous.trailingTrivia + token.leadingTrivia
+                let pieces = gap.pieces
+                if let first = pieces.firstIndex(where: \.isComment), let last = pieces.lastIndex(where: \.isComment) {
+                    text += first > 0 && last < pieces.count - 1 ? " " : ""
+                } else {
+                    text += gap.description
+                }
+            }
+            text += token.text
+            previous = token
+        }
+        return text
     }
 }

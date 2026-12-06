@@ -85,8 +85,6 @@ final class ParameterUsage: SyntaxVisitor {
                 case .decl(let declaration):
                     if let variable = declaration.as(VariableDeclSyntax.self) {
                         walkVariable(variable)
-                    } else if let conditional = declaration.as(IfConfigDeclSyntax.self) {
-                        walkConditionalStatements(conditional)
                     } else {
                         walk(declaration)
                     }
@@ -116,17 +114,14 @@ final class ParameterUsage: SyntaxVisitor {
         }
     }
 
-    private func walkConditionalStatements(_ conditional: IfConfigDeclSyntax) {
-        for clause in conditional.clauses {
-            switch clause.elements {
-            case .statements(let statements):
-                walkStatements(statements)
-            case let elements?:
-                walk(elements)
-            case nil:
-                break
-            }
+    /// A clause's condition names compilation flags and platforms, never a value, so only its elements are walked.
+    override func visit(_ node: IfConfigClauseSyntax) -> SyntaxVisitorContinueKind {
+        if case .statements(let statements) = node.elements {
+            walkStatements(statements)
+        } else if let elements = node.elements {
+            walk(elements)
         }
+        return .skipChildren
     }
 
     private func walkGuard(_ guardStatement: GuardStmtSyntax) {

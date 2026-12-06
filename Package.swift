@@ -31,6 +31,7 @@ let package = Package(
         .testTarget(
             name: "SourceFactsTests",
             dependencies: ["SourceFacts", "IndexStoreReader"],
+            exclude: ["Fixtures"],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]

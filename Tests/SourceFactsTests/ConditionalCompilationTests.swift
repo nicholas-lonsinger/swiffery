@@ -85,6 +85,22 @@ struct ConditionalCompilationTests {
         #expect(condition == Condition(text: written, expression: expression))
     }
 
+    @Test func aConditionsTextLeavesOutItsComments() {
+        let facts = FileFacts(
+            parsing: """
+                #if A /* x */ && B // y
+                #elseif os(/* x */macOS /* y */)
+                #elseif A/* x */== B
+                #endif
+                """)
+        #expect(
+            facts.clauses.map(\.condition) == [
+                Condition(text: "A && B", expression: .all([.flag("A"), .flag("B")])),
+                Condition(text: "os(macOS)", expression: .call("os", arguments: ["macOS"])),
+                Condition(text: "A== B", expression: .unrecognized("A== B")),
+            ])
+    }
+
     @Test func topLevelCodeIsAStatementAtFileScope() {
         #expect(
             !FileFacts(parsing: "import A\nlet x = 1\nfunc f() { print(x) }\nstruct S { var v = { g() }() }")

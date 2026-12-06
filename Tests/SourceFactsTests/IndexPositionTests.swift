@@ -1,4 +1,3 @@
-import Foundation
 import Testing
 
 @testable import IndexStoreReader
@@ -53,30 +52,7 @@ struct IndexPositionTests {
         """
 
     @Test func namePositionsAreWhereTheIndexDefinesSymbols() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiffery-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            do {
-                try FileManager.default.removeItem(at: directory)
-            } catch {
-                Issue.record(error, "could not remove the fixture store's directory")
-            }
-        }
-        let file = directory.appendingPathComponent("Fixture.swift")
-        try Data(Self.source.utf8).write(to: file)
-        let store = directory.appendingPathComponent("store").fileSystemPath
-        let compilation = try Toolchain.run(
-            Toolchain.swiftcOnPath(),
-            [
-                "-parse-as-library", "-module-name", "Fixture", "-c", file.fileSystemPath,
-                "-o", directory.appendingPathComponent("Fixture.o").fileSystemPath, "-index-store-path", store,
-            ],
-            in: directory.fileSystemPath)
-        try #require(compilation.status == 0, "swiftc \(compilation.failure)")
-
-        let contents = try IndexStoreLibrary().readStore(at: store, includingSystemRecords: false)
-        let record = try #require(contents.records.first)
+        let record = try indexRecord(compiling: Self.source)
         let defined = Set(
             record.occurrences.filter { occurrence in
                 // A type's generic parameter is a symbol the facts do not record.

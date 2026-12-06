@@ -150,7 +150,7 @@ final class Collector: SyntaxVisitor {
         return open(
             .function, node, name: node.name.name, at: node.name, attributes: node.attributes,
             modifiers: node.modifiers, body: body,
-            parameters: parameters(node.signature.parameterClause, labeled: true, body: body))
+            parameters: parameters(node.signature.parameterClause, labeled: !node.name.isOperator, body: body))
     }
 
     override func visitPost(_ node: FunctionDeclSyntax) { close() }
@@ -355,7 +355,7 @@ final class Collector: SyntaxVisitor {
         clause.parameters.map { parameter in
             let nameToken = parameter.secondName ?? parameter.firstName
             return Parameter(
-                // A subscript's lone name is not a label.
+                // A subscript's or operator's lone name is not a label.
                 label: labeled || parameter.secondName != nil ? parameter.firstName.boundName : nil,
                 name: nameToken.boundName,
                 position: locations.position(of: nameToken),
@@ -429,10 +429,12 @@ final class Collector: SyntaxVisitor {
     }
 }
 
-/// What a declaration's or import's syntax writes, and the stretch from its first token to its name.
+/// What a declaration's or import's syntax writes, the stretch from its first token to its name, and where its last
+/// token ends.
 struct Written {
     let target: Target
     let header: ClosedRange<AbsolutePosition>
+    let end: AbsolutePosition
 
     enum Target {
         case declarations([Int])
@@ -440,20 +442,22 @@ struct Written {
     }
 
     init(_ target: Target, _ node: some SyntaxProtocol, nameAt name: AbsolutePosition) {
-        self.target = target
-        header = node.positionAfterSkippingLeadingTrivia...name
+        self.init(
+            target: target, header: node.positionAfterSkippingLeadingTrivia...name,
+            end: node.endPositionBeforeTrailingTrivia)
     }
 
-    private init(target: Target, header: ClosedRange<AbsolutePosition>) {
+    private init(target: Target, header: ClosedRange<AbsolutePosition>, end: AbsolutePosition) {
         self.target = target
         self.header = header
+        self.end = end
     }
 
     func renumbered(_ renumbered: [Int]) -> Written {
         guard case .declarations(let indices) = target else {
             return self
         }
-        return Written(target: .declarations(indices.map { renumbered[$0] }), header: header)
+        return Written(target: .declarations(indices.map { renumbered[$0] }), header: header, end: end)
     }
 }
 
@@ -520,6 +524,14 @@ extension TokenSyntax {
     /// The token's text without backticks.
     var name: String {
         identifier?.name ?? text
+    }
+
+    /// Whether the token names an operator, whose arguments are passed without labels.
+    fileprivate var isOperator: Bool {
+        switch tokenKind {
+        case .binaryOperator, .prefixOperator, .postfixOperator: true
+        default: false
+        }
     }
 
     /// The name a declaration of this token binds; `nil` for `_`.

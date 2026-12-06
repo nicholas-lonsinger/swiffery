@@ -70,26 +70,35 @@ extension Directive {
         return (nil, reason)
     }
 
-    /// What a comment on `token` is written on: the outermost declaration or import whose stretch from first token
-    /// to name holds `token`, for a comment before it, or holds `token`'s line, for a comment after it.
+    /// What a comment on `token` is written on.
+    ///
+    /// Before `token`: the outermost declaration or import whose stretch from first token to name holds `token`.
+    /// After it: the outermost declaration or import that ends on `token`'s line, the last when several disjoint
+    /// ones do; when none does, the outermost one whose stretch from first token to name takes in that line.
     private static func target(
         of token: TokenSyntax, leading: Bool, _ locations: Locations, written: [SyntaxIdentifier: Written]
     ) -> Written.Target? {
-        let start = token.positionAfterSkippingLeadingTrivia
-        let line = locations.position(start).line
-        var target: Written.Target?
-        var ancestor = token.parent
-        while let node = ancestor {
-            if let syntax = written[node.id] {
-                let first = locations.position(syntax.header.lowerBound).line
-                let last = locations.position(syntax.header.upperBound).line
-                if leading ? syntax.header.contains(start) : (first...last).contains(line) {
+        if leading {
+            let start = token.positionAfterSkippingLeadingTrivia
+            var target: Written.Target?
+            var ancestor = token.parent
+            while let node = ancestor {
+                if let syntax = written[node.id], syntax.header.contains(start) {
                     target = syntax.target
                 }
+                ancestor = node.parent
             }
-            ancestor = node.parent
+            return target
         }
-        return target
+        let line = locations.position(token.endPositionBeforeTrailingTrivia).line
+        let ending = written.values.filter { locations.position($0.end).line == line }
+        if let last = ending.max(by: { ($0.end, $1.header.lowerBound) < ($1.end, $0.header.lowerBound) }) {
+            return last.target
+        }
+        return written.values.filter { syntax in
+            (locations.position(syntax.header.lowerBound).line...locations.position(syntax.header.upperBound).line)
+                .contains(line)
+        }.min { $0.header.lowerBound < $1.header.lowerBound }?.target
     }
 }
 

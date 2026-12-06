@@ -4,7 +4,7 @@ import Testing
 
 struct DirectiveTests {
     @Test(arguments: [
-        // Before a declaration, or trailing a line from its first token through its name.
+        // Before a declaration; trailing the line it ends on, else a line from its first token through its name.
         Placement("// swiffery:ignore\nfunc a() {}", .declarations([0])),
         Placement("// swiffery:ignore\n\nfunc a() {}", .declarations([0])),
         Placement("func a() { // swiffery:ignore\n}", .declarations([0])),
@@ -15,6 +15,11 @@ struct DirectiveTests {
         Placement("struct S {\n    // swiffery:ignore\n    func a() {}\n}", .declarations([1])),
         Placement("struct S { // swiffery:ignore\n    func a() {}\n}", .declarations([0])),
         Placement("struct S { func a() {} } // swiffery:ignore", .declarations([0])),
+        Placement("extension E { func a() {} // swiffery:ignore\n    func b() {}\n}", .declarations([1])),
+        Placement("func a() {}; func b() {} // swiffery:ignore", .declarations([1])),
+        Placement("func a() {}; // swiffery:ignore", .declarations([0])),
+        Placement("func a() {\n}; func b() { // swiffery:ignore\n}", .declarations([0])),
+        Placement("struct S { func a() { // swiffery:ignore\n}\n}", .declarations([0])),
         Placement("var x: Int { // swiffery:ignore\n    0\n}", .declarations([0])),
         Placement("var x: Int {\n    get { 0 } // swiffery:ignore\n}", .declarations([1])),
         Placement("// swiffery:ignore\nvar a = 1, b = 2", .declarations([0, 1])),
