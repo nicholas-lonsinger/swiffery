@@ -1,0 +1,1 @@
+INFOPLIST_KEY_NSPrincipalClass = $(PRODUCT_MODULE_NAME).TestPrincipal

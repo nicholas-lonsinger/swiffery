@@ -29,7 +29,7 @@ let package = Package(
         ),
         .target(
             name: "Reachability",
-            dependencies: ["IndexStoreReader", "SourceFacts"],
+            dependencies: ["IndexStoreReader", "ResourceReferences", "SourceFacts"],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .executableTarget(
@@ -60,7 +60,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ReachabilityTests",
-            dependencies: ["IndexStoreReader", "Reachability"],
+            dependencies: ["IndexStoreReader", "Reachability", "ResourceReferences"],
             exclude: ["Fixtures"],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),

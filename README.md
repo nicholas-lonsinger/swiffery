@@ -11,6 +11,8 @@ Each finding is a line `<path>:<line>:<column>: <what is there>`, a declaration'
 
 `// swiffery:ignore` on a declaration, or `// swiffery:ignore:all` as a file's first comment, makes the code it covers used, with everything that code uses.
 
+The scan also reads every first-party `.sdef`, `.plist`, `.xcconfig` and `.pbxproj` file under the root for the classes it names for the system to instantiate, which the scan takes as used, and lists the files it cannot read and the class names no declaration can be matched to.
+
 A store records one build, which compiled at most one clause of each `#if` block. Code in a clause whose conditions cannot hold without `DEBUG` set is debug-only, and does not ship. Code in a clause the build did not compile is unknown: a declaration it names, or that one it names uses, gets no verdict from that store unless compiled code uses it.
 
 The scan reads the store as it is, and a store an incremental build wrote can hold the units of files since deleted or moved out of a target: it drops the deleted ones but cannot tell the moved ones apart, so a clean build gives the exact answer. A store that defines a declaration where its source file declares none fails the scan; rebuilding makes them match.

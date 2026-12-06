@@ -3,12 +3,17 @@ import Testing
 
 @testable import IndexStoreReader
 @testable import Reachability
+import ResourceReferences
 
 /// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:` or
 /// `// expect release:` for a finding of one build's scan only; a line can hold one of each. For a declaration the
 /// section is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and the finding is at
 /// the name; for a directive it is `superfluous-ignore`, `unattached-directive` or `malformed-directive`, written in
 /// the directive's own comment, and the finding is the comment. A declaration without a marker is expected to be used.
+///
+/// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
+/// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
+/// matched to with `// expect: unresolved-class-name` and the name as written.
 @Suite(.fixtureScan)
 struct ScanTests {
     let fixture: FixtureScan
@@ -19,17 +24,17 @@ struct ScanTests {
 
     @Test(
         arguments: FixtureScan.Build.allCases.flatMap { build in
-            FixtureScan.sourcePaths(build).map { (build, $0) }
+            (FixtureScan.sourcePaths(build) + FixtureScan.resourcePaths).map { (build, $0) }
         })
     func findingsAreTheMarkedOnes(build: FixtureScan.Build, path: String) throws {
-        let source = try String(contentsOf: FixtureScan.fixtures.appendingPathComponent(path), encoding: .utf8)
-        let expected = try markedFindings(path: path, source: source, build: build)
+        let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
+        let expected = try markedFindings(path: path, contents: contents, build: build)
         #expect(fixture.scans[build]!.findings.filter { $0.path == path } == expected)
     }
 
     @Test(arguments: FixtureScan.Build.allCases)
     func findingsAreInFixtureSourcesOnly(build: FixtureScan.Build) {
-        let paths = Set(FixtureScan.sourcePaths(build))
+        let paths = Set(FixtureScan.sourcePaths(build) + FixtureScan.resourcePaths)
         #expect(fixture.scans[build]!.findings.filter { !paths.contains($0.path) } == [])
     }
 
@@ -47,6 +52,8 @@ struct ScanTests {
                     section("Superfluous ignores", .superfluousIgnore),
                     section("Unattached directives", .unattachedDirective),
                     section("Malformed directives", .malformedDirective),
+                    section("Unreadable resource files", .unreadableResource),
+                    section("Unresolved class names in resource files", .unresolvedClassName),
                 ].joined(separator: "\n"))
         let reset = try #require(findings.first { $0.subject == "instance method 'reset()'" })
         #expect(reset.description == "Library/References.swift:12:17: instance method 'reset()'")
@@ -85,8 +92,9 @@ struct ScanTests {
     }
 }
 
-/// The findings a fixture source's markers expect of a build's scan, sorted as a scan sorts them.
-private func markedFindings(path: String, source: String, build: FixtureScan.Build) throws -> [Finding] {
+/// The findings a fixture file's markers expect of a build's scan, sorted as a scan sorts them.
+private func markedFindings(path: String, contents: Data, build: FixtureScan.Build) throws -> [Finding] {
+    let source = String(decoding: contents, as: UTF8.self)
     var findings: [Finding] = []
     for (index, line) in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
         let location = "\(path):\(index + 1)"
@@ -110,8 +118,21 @@ private func markedFindings(path: String, source: String, build: FixtureScan.Bui
             case "superfluous-ignore": kind = .superfluousIgnore
             case "unattached-directive": kind = .unattachedDirective
             case "malformed-directive": kind = .malformedDirective
+            case "unreadable-resource": kind = .unreadableResource
+            case "unresolved-class-name": kind = .unresolvedClassName
             default:
                 Issue.record("a marker with an unknown section at \(location)")
+                continue
+            }
+            if kind == .unreadableResource {
+                let format = try #require(ResourceFormat(fileName: path), "\(path) is no resource file")
+                let error = try #require(throws: ResourceError.self) { try format.classReferences(in: contents) }
+                findings.append(Finding(kind: kind, path: path, line: index + 1, column: nil, subject: error.message))
+                continue
+            }
+            if kind == .unresolvedClassName {
+                let name = try #require(words.count == 2 ? words.last : nil, "no class name at \(location)")
+                findings.append(Finding(kind: kind, path: path, line: index + 1, column: nil, subject: String(name)))
                 continue
             }
             let subject: Substring

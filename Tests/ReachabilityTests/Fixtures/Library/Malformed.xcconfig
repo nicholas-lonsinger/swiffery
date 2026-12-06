@@ -1,0 +1,2 @@
+// A line outside the grammar fails the read of the whole file.
+not a setting // expect: unreadable-resource

@@ -15,7 +15,8 @@ extension Swiffery {
             commandName: "scan",
             abstract: """
                 Print the first-party declarations nothing uses, those only tests or debug-only code use, those code \
-                the build did not compile may use, and the swiffery: directives that change nothing or are wrong.
+                the build did not compile may use, the swiffery: directives that change nothing or are wrong, and \
+                the resource files and class names in them the scan cannot read.
                 """)
 
         @Option(help: "The index store a build wrote.")
@@ -23,8 +24,9 @@ extension Swiffery {
 
         @Option(
             help: """
-                The directory the store's sources are under. Its files are first-party, except those under a \
-                directory named .build or SourcePackages or ending in .noindex; findings name them relative to it.
+                The directory the store's sources and resource files are under. Its files are first-party, except \
+                those under a directory named .build or SourcePackages or ending in .noindex, or under Build/Products; \
+                findings name them relative to it.
                 """)
         var root: String
 

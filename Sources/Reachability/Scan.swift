@@ -2,8 +2,8 @@ import IndexStoreReader
 import SourceFacts
 
 /// What one index store and the first-party files it compiled show to be unused, used only by tests or by debug-only
-/// code, or left undecided by code the store's build did not compile, and the `// swiffery:` directives that are wrong
-/// or change nothing.
+/// code, or left undecided by code the store's build did not compile, the `// swiffery:` directives that are wrong or
+/// change nothing, and the first-party resource files, and class names in them, the scan cannot read.
 public struct Scan: Sendable {
     /// Sorted by kind, path, line, column and subject.
     public let findings: [Finding]
@@ -21,6 +21,7 @@ public struct Scan: Sendable {
                 "the index store has no module named \(unknown.sorted().joined(separator: ", "))")
         }
         let codebase = try Codebase(model: model, files: await SourceParsing.facts(of: model.files))
+        let resources = ResourceFile.read(in: tree)
 
         var graph = RetentionGraph(ships: codebase.ships)
         Rules.references(codebase, into: &graph)
@@ -35,7 +36,7 @@ public struct Scan: Sendable {
         Rules.synthesizedCoding(codebase, into: &graph)
         Rules.discoveredProperties(codebase, into: &graph)
 
-        let entryPoints = Rules.entryPointTypes(codebase)
+        let entryPoints = Rules.entryPointTypes(codebase) + Rules.classesNamed(by: resources, codebase)
         let tests = Rules.testDeclarations(model)
         let testModules = model.testModules(
             definingTests: Set(tests.flatMap { model.records[$0.location.record].modules }),
@@ -61,7 +62,7 @@ public struct Scan: Sendable {
                         .superfluousIgnore, at: ignore.file, ignore.directive.position, subject: ignore.directive.text))
             }
         }
-        findings = (declarations + directives).sorted()
+        findings = (declarations + directives + resources.flatMap(\.findings)).sorted()
     }
 
     /// What `swiffery scan` prints: a section for each kind of finding, less the findings in files `excluded` matches.
@@ -92,6 +93,12 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         /// A comment beginning `// swiffery:` that spells no directive, or an `ignore:parameters` naming a parameter
         /// the declaration it is on lacks.
         case malformedDirective
+        /// A first-party resource file that cannot be read or parsed, or a directory under the root that cannot be
+        /// listed.
+        case unreadableResource
+        /// A class name in a resource file that no declaration can be matched to: only a build can resolve it, or the
+        /// runtime finds no class by it.
+        case unresolvedClassName
 
         /// The title of the report's section.
         var title: String {
@@ -102,6 +109,8 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
             case .superfluousIgnore: "Superfluous ignores"
             case .unattachedDirective: "Unattached directives"
             case .malformedDirective: "Malformed directives"
+            case .unreadableResource: "Unreadable resource files"
+            case .unresolvedClassName: "Unresolved class names in resource files"
             }
         }
     }
@@ -109,18 +118,21 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
     public let kind: Kind
     /// The file's path relative to the root, its components joined by `/`.
     public let path: String
-    public let line: Int
-    public let column: Int
-    /// What is there: a declaration's kind and name, as `instance method 'reset()'`, or a directive as written.
+    /// `nil` for a finding in a file without lines, as a binary property list, or one whose reader does not say where.
+    public let line: Int?
+    /// `nil` for a finding in a resource file.
+    public let column: Int?
+    /// What is there: a declaration's kind and name, as `instance method 'reset()'`, a directive or a class name as
+    /// written, or why a resource file cannot be read.
     public let subject: String
 
     public var description: String {
-        "\(path):\(line):\(column): \(subject)"
+        [path, line.map(String.init), column.map(String.init)].compactMap { $0 }.joined(separator: ":") + ": \(subject)"
     }
 
     public static func < (lhs: Finding, rhs: Finding) -> Bool {
-        (lhs.kind, lhs.path, lhs.line, lhs.column, lhs.subject) < (
-            rhs.kind, rhs.path, rhs.line, rhs.column, rhs.subject
+        (lhs.kind, lhs.path, lhs.line ?? 0, lhs.column ?? 0, lhs.subject) < (
+            rhs.kind, rhs.path, rhs.line ?? 0, rhs.column ?? 0, rhs.subject
         )
     }
 }

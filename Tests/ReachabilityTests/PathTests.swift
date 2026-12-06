@@ -47,6 +47,9 @@ struct PathTests {
         ("DerivedData/SourcePackages/checkouts/Package/Package.swift", nil),
         ("DerivedData/Build/Intermediates.noindex/App.build/DerivedSources/Assets.swift", nil),
         ("Tools/Builder.build/Builder.swift", "Tools/Builder.build/Builder.swift"),
+        ("DerivedData/Build/Products/Debug/App.app/Contents/Info.plist", nil),
+        ("Products/Info.plist", "Products/Info.plist"),
+        ("Build/Info.plist", "Build/Info.plist"),
     ] as [(String, String?)])
     func firstPartyFilesAreThoseNoBuildDirectoryHolds(path: String, firstPartyPath: String?) throws {
         let root = FileManager.default.temporaryDirectory

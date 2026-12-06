@@ -1,4 +1,6 @@
+import Foundation
 import IndexStoreReader
+import ResourceReferences
 import SourceFacts
 
 /// The rules that decide what keeps a first-party declaration alive, each stated over what the store records and what
@@ -351,7 +353,7 @@ enum Rules {
         }.sorted().flatMap { mains[$0]! }
     }
 
-    /// The modules that run as programs: each compiles a file with top-level code, or a type in `entryPoints`.
+    /// The modules that run as programs: each compiles a file with top-level code, or a declaration in `entryPoints`.
     static func programs(_ codebase: Codebase, entryPoints: [Root]) -> Set<ModuleID> {
         let model = codebase.model
         var programs = Set(entryPoints.flatMap { model.records[$0.location.record].modules })
@@ -361,6 +363,56 @@ enum Rules {
             }
         }
         return programs
+    }
+
+    /// A class a resource file names is a root, as the system finds it by that name and instantiates it.
+    ///
+    /// The Objective-C runtime finds a Swift class by a bare name only when `@objc(Name)` gives it that name, wherever
+    /// it is declared, and by `Module.Name` only when it is a top-level class with that Swift name in that module,
+    /// whatever `@objc` name it has (`NSClassFromString` and `Bundle.principalClass`, `swiftc` 6.4.2 on macOS 27). No
+    /// file says which module `$(PRODUCT_MODULE_NAME)` is, so such a name matches the top-level classes of that name in
+    /// every module.
+    static func classesNamed(by resources: [ResourceFile], _ codebase: Codebase) -> [Root] {
+        let model = codebase.model
+        var runtimeNamed: [String: [SymbolID]] = [:]
+        var topLevel: [String: [SymbolID]] = [:]
+        for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .class {
+            if symbol.parent == nil {
+                topLevel[symbol.info.name, default: []].append(id)
+            }
+            for attribute in codebase.declarations[id].flatMap(\.attributes) where attribute.name == "objc" {
+                if let name = attribute.arguments?.trimmingCharacters(in: .whitespaces) {
+                    runtimeNamed[name, default: []].append(id)
+                }
+            }
+        }
+        var named: Set<ClassName> = []
+        var roots: [Root] = []
+        for name in resources.flatMap(\.classNames) where named.insert(name).inserted {
+            let classes: [SymbolID]
+            var module: ModuleID?
+            switch name {
+            case .runtime(let runtimeName):
+                classes = runtimeNamed[runtimeName, default: []]
+            case .qualified(.product, let swiftName):
+                classes = topLevel[swiftName, default: []]
+            case .qualified(.named(let moduleName), let swiftName):
+                guard let id = model.modules.firstIndex(of: moduleName) else {
+                    continue
+                }
+                classes = topLevel[swiftName, default: []]
+                module = id
+            case .unresolved:
+                continue
+            }
+            for id in classes {
+                for definition in model.symbols[id].definitions
+                where module.map(model.records[definition.location.record].modules.contains) ?? true {
+                    roots.append(Root(symbol: id, location: definition.location))
+                }
+            }
+        }
+        return roots
     }
 
     /// A type that conforms, itself, through first-party protocols or through a superclass, to a protocol of a module

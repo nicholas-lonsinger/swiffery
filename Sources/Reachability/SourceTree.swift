@@ -3,10 +3,11 @@ import Foundation
 /// The checkout a store indexes: which of its source files are first-party, and what each is called relative to the
 /// root.
 ///
-/// A file is first-party when it lies under the root and no directory between the root and the file is named `.build`
-/// or `SourcePackages` or has a name ending in `.noindex`: SwiftPM keeps package checkouts and generated sources under
-/// `.build`, and Xcode keeps package checkouts under `SourcePackages` and generated sources under
-/// `Intermediates.noindex` in its derived data.
+/// A file is first-party when it lies under the root and no directory between the root and the file holds build
+/// output: one named `.build` or `SourcePackages`, one whose name ends in `.noindex`, or a `Products` directory in a
+/// `Build` directory. SwiftPM keeps package checkouts, generated sources and products under `.build`; Xcode keeps, in
+/// its derived data, package checkouts under `SourcePackages`, generated sources under `Build/Intermediates.noindex`
+/// and products, copies of the resource files they bundle among them, under `Build/Products`.
 public struct SourceTree: Sendable {
     /// The root, as given.
     let root: String
@@ -25,7 +26,7 @@ public struct SourceTree: Sendable {
     /// The path of a first-party file relative to the root, its components joined by `/`; `nil` for any other file.
     func firstPartyPath(of path: String) -> String? {
         guard let relative = relativeComponents(of: path), !relative.isEmpty,
-            !relative.dropLast().contains(where: Self.holdsBuildOutput)
+            !relative.indices.dropLast().contains(where: { Self.holdsBuildOutput(relative[...$0]) })
         else {
             return nil
         }
@@ -41,8 +42,14 @@ public struct SourceTree: Sendable {
         return Array(components[rootComponents.count...])
     }
 
-    private static func holdsBuildOutput(_ directory: String) -> Bool {
-        directory == ".build" || directory == "SourcePackages" || directory.hasSuffix(".noindex")
+    /// Whether the directory these components relative to the root lead to holds build output, apart from what its
+    /// ancestors hold.
+    static func holdsBuildOutput(_ directory: ArraySlice<String>) -> Bool {
+        guard let name = directory.last else {
+            return false
+        }
+        return name == ".build" || name == "SourcePackages" || name.hasSuffix(".noindex")
+            || (name == "Products" && directory.dropLast().last == "Build")
     }
 
     /// The path's components once symbolic links are resolved, so that two spellings of one file compare equal.
