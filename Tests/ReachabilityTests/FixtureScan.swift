@@ -1,0 +1,198 @@
+import Foundation
+import Testing
+
+@testable import IndexStoreReader
+@testable import Reachability
+
+/// The modules in `Fixtures`, compiled by `swiftc` into one index store, and the scan of that store.
+///
+/// The fixtures are copied to a temporary directory, which is the scan's root, so that a file can be compiled and then
+/// deleted, as an incremental build leaves its unit behind.
+struct FixtureScan: Sendable {
+    @TaskLocal static var current: FixtureScan?
+
+    /// A fixture module: the directories of `Fixtures` that hold its sources, and how it compiles.
+    struct Module: Sendable {
+        enum Role {
+            case library
+            case executable
+            case tests
+        }
+
+        let name: String
+        let directories: [String]
+        let role: Role
+
+        init(name: String, directory: String, role: Role, alsoCompiling otherDirectories: [String] = []) {
+            self.name = name
+            directories = [directory] + otherDirectories
+            self.role = role
+        }
+    }
+
+    /// In the order they compile.
+    static let modules: [Module] = {
+        var modules = [
+            Module(name: "Dependency", directory: "SourcePackages/checkouts/Dependency", role: .library),
+            Module(name: "Library", directory: "Library", role: .library, alsoCompiling: ["DerivedSources.noindex"]),
+            Module(name: "TwinA", directory: "Twin", role: .library),
+            Module(name: "TwinB", directory: "Twin", role: .library),
+            Module(name: "TestSupport", directory: "TestSupport", role: .library),
+            Module(name: "Tool", directory: "Tool", role: .executable),
+            Module(name: "TestHost", directory: "TestHost", role: .executable),
+            Module(name: "LibraryTests", directory: "LibraryTests", role: .tests),
+            Module(name: "ProgramCore", directory: "ProgramCore", role: .library),
+            Module(name: "Program", directory: "Program", role: .executable),
+            Module(name: "ProgramTests", directory: "ProgramTests", role: .tests),
+        ]
+        #if canImport(ObjectiveC)
+        modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
+        #endif
+        return modules
+    }()
+
+    /// The modules the scan is told are tests.
+    static let namedTestModules: Set<String> = ["TestHost"]
+
+    /// The fixture sources this platform compiles, relative to `Fixtures`.
+    static let sourcePaths: [String] = Set(
+        modules.flatMap { $0.directories.flatMap { sources(in: fixtures, $0) } }
+    ).sorted()
+
+    /// A Library source the build writes, compiles and deletes.
+    static let deletedSource = "Library/Deleted.swift"
+
+    static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+
+    /// Where the fixtures were copied: the scan's root.
+    let root: String
+    let store: String
+    let contents: IndexStoreContents
+    let scan: Scan
+
+    static func build(in directory: URL) throws -> FixtureScan {
+        let root = directory.appendingPathComponent("sources")
+        let modulesDirectory = directory.appendingPathComponent("modules")
+        let store = directory.appendingPathComponent("store").fileSystemPath
+        try FileManager.default.createDirectory(at: modulesDirectory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixtures, to: root)
+        let deleted = root.appendingPathComponent(deletedSource)
+        try "public typealias Deleted = NamedOnlyByADeletedFile\n".write(to: deleted, atomically: true, encoding: .utf8)
+
+        let compiler = try Toolchain.swiftcOnPath()
+        let testingArguments = try Self.testingArguments(swiftc: compiler)
+        for module in modules {
+            let objects = directory.appendingPathComponent("objects").appendingPathComponent(module.name)
+            try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
+            var arguments = ["-module-name", module.name, "-I", modulesDirectory.fileSystemPath]
+            arguments += ["-index-store-path", store, "-c"]
+            arguments += module.directories.flatMap { sources(in: root, $0) }
+                .map { root.appendingPathComponent($0).fileSystemPath }
+            let interface = modulesDirectory.appendingPathComponent("\(module.name).swiftmodule")
+            switch module.role {
+            case .library:
+                arguments += ["-parse-as-library", "-emit-module", "-emit-module-path", interface.fileSystemPath]
+            case .executable:
+                // A test module imports the executable it tests with `@testable import`.
+                arguments += ["-emit-module", "-emit-module-path", interface.fileSystemPath, "-enable-testing"]
+            case .tests:
+                arguments += ["-parse-as-library"] + testingArguments
+            }
+            let result = try Toolchain.run(compiler, arguments, in: objects.fileSystemPath)
+            try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
+        }
+        try FileManager.default.removeItem(at: deleted)
+
+        let contents = try IndexStoreLibrary().readStore(at: store, includingSystemRecords: false)
+        return FixtureScan(
+            root: root.fileSystemPath,
+            store: store,
+            contents: contents,
+            scan: try Scan(store: contents, tree: SourceTree(root: root.fileSystemPath), testModules: namedTestModules))
+    }
+
+    /// The Swift sources directly in a directory of `root`, relative to `root`.
+    private static func sources(in root: URL, _ directory: String) -> [String] {
+        let directoryPath = root.appendingPathComponent(directory).fileSystemPath
+        let names = try? FileManager.default.contentsOfDirectory(atPath: directoryPath)
+        return (names ?? []).filter { $0.hasSuffix(".swift") }.sorted().map { "\(directory)/\($0)" }
+    }
+
+    /// What `swiftc` needs to import XCTest and Swift Testing and expand Swift Testing's macros, where its toolchain
+    /// does not find them by itself: SwiftPM passes the same.
+    private static func testingArguments(swiftc: String) throws -> [String] {
+        var arguments: [String] = []
+        let plugins = try resourceDirectory(swiftc: swiftc).appendingPathComponent("host")
+            .appendingPathComponent("plugins").appendingPathComponent("testing")
+        if FileManager.default.fileExists(atPath: plugins.fileSystemPath) {
+            arguments += ["-plugin-path", plugins.fileSystemPath]
+        }
+        #if canImport(Darwin)
+        let platform = try Toolchain.run("/usr/bin/xcrun", ["--show-sdk-platform-path"])
+        try #require(platform.status == 0, "xcrun --show-sdk-platform-path \(platform.failure)")
+        let platformPath = String(decoding: platform.output, as: UTF8.self).trimmingCharacters(in: .newlines)
+        let developer = URL(fileURLWithPath: platformPath).appendingPathComponent("Developer")
+        arguments += [
+            "-F", developer.appendingPathComponent("Library").appendingPathComponent("Frameworks").fileSystemPath,
+            "-I", developer.appendingPathComponent("usr").appendingPathComponent("lib").fileSystemPath,
+        ]
+        #elseif os(Windows)
+        // The installer puts XCTest and Swift Testing in the platform's Developer/Library, in directories named for
+        // their versions, with modules for each architecture in a subdirectory.
+        let sdk = try #require(ProcessInfo.processInfo.environment["SDKROOT"], "SDKROOT is not set")
+        let library = URL(fileURLWithPath: sdk, isDirectory: true).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Library")
+        for installed in try FileManager.default.contentsOfDirectory(atPath: library.fileSystemPath).sorted()
+        where installed.hasPrefix("XCTest-") || installed.hasPrefix("Testing-") {
+            let modules = library.appendingPathComponent(installed).appendingPathComponent("usr")
+                .appendingPathComponent("lib").appendingPathComponent("swift").appendingPathComponent("windows")
+            let architectures = try FileManager.default.contentsOfDirectory(atPath: modules.fileSystemPath).sorted()
+                .map(modules.appendingPathComponent).filter { directory in
+                    var isDirectory: ObjCBool = false
+                    return !directory.lastPathComponent.hasSuffix(".swiftmodule")
+                        && FileManager.default.fileExists(atPath: directory.fileSystemPath, isDirectory: &isDirectory)
+                        && isDirectory.boolValue
+                }
+            arguments += ([modules] + architectures).flatMap { ["-I", $0.fileSystemPath] }
+        }
+        #endif
+        return arguments
+    }
+
+    private static func resourceDirectory(swiftc: String) throws -> URL {
+        struct TargetInfo: Decodable {
+            struct Paths: Decodable {
+                let runtimeResourcePath: String
+            }
+
+            let paths: Paths
+        }
+        let result = try Toolchain.run(swiftc, ["-print-target-info"])
+        try #require(result.status == 0, "swiftc -print-target-info \(result.failure)")
+        let info = try JSONDecoder().decode(TargetInfo.self, from: result.output)
+        return URL(fileURLWithPath: info.paths.runtimeResourcePath, isDirectory: true)
+    }
+}
+
+/// Builds the fixture scan once for the suite it marks, and removes it after the suite.
+struct FixtureScanTrait: SuiteTrait, TestScoping {
+    func provideScope(
+        for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void
+    ) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiffery-reachability-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch {
+                Issue.record(error, "could not remove the fixture scan's directory")
+            }
+        }
+        let fixture = try FixtureScan.build(in: directory)
+        try await FixtureScan.$current.withValue(fixture) { try await function() }
+    }
+}
+
+extension Trait where Self == FixtureScanTrait {
+    static var fixtureScan: Self { Self() }
+}
