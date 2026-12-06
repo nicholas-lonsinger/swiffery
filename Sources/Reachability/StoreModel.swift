@@ -25,8 +25,7 @@ struct StoreModel {
         fileprivate(set) var extendedType: SymbolID?
         /// The superclass and protocols a type or an extension declares, and an enumeration's raw type.
         fileprivate(set) var supertypes: [SymbolID] = []
-        /// The declarations it overrides or witnesses, whether recorded at its definition or at a conformance
-        /// declared apart from it.
+        /// The declarations it overrides or witnesses, as `witnesses` records them.
         fileprivate(set) var bases: [SymbolID] = []
         /// Whether a reference to it is one the compiler wrote, as a call a result builder's transformation makes.
         fileprivate(set) var isReferencedImplicitly = false
@@ -109,6 +108,16 @@ struct StoreModel {
         let location: Location
     }
 
+    /// A declaration that overrides another, or witnesses a requirement.
+    struct Witness {
+        let witness: SymbolID
+        let base: SymbolID
+        /// The type, or the extension of it, whose conformance is declared apart from the witness's definition and
+        /// records the witnessing: a conformance a superclass's member or a protocol extension's satisfies, or one an
+        /// extension declares for members written elsewhere. `nil` where the witness's own definition records it.
+        let conformer: SymbolID?
+    }
+
     private(set) var symbols: [Symbol] = []
     private(set) var records: [Record] = []
     /// The first-party files the records index, sorted by path.
@@ -124,6 +133,8 @@ struct StoreModel {
     /// Sorted by module, target and output directory.
     let compilations: [Compilation]
     private(set) var uses: [Use] = []
+    /// Each declaration's overriding or witnessing of another, once for each occurrence that records it.
+    private(set) var witnesses: [Witness] = []
     /// The references no relation attributes to a declaration.
     private(set) var unattributedReferences: [Reference] = []
     /// The references the compiler did not write to a function or initializer that do not call it: one passed as a
@@ -252,7 +263,7 @@ struct StoreModel {
                         symbols[symbol].isAccessor = true
                     }
                     if relation.roles.contains(.overrideOf) {
-                        addBase(related, to: symbol)
+                        addWitness(Witness(witness: symbol, base: related, conformer: nil))
                     }
                 }
             } else if occurrence.roles.contains(.reference) {
@@ -279,9 +290,11 @@ struct StoreModel {
                 }
             } else {
                 // A conformance declared apart from its witness records the witness's `overrideOf` here, on an
-                // occurrence that neither defines nor references the witness.
+                // occurrence that neither defines nor references the witness, contained by the conforming type or the
+                // extension that declares the conformance.
+                let conformer = occurrence.relations.first { $0.roles.contains(.containedBy) }.map { ids[$0.symbol] }
                 for relation in occurrence.relations where relation.roles.contains(.overrideOf) {
-                    addBase(ids[relation.symbol], to: symbol)
+                    addWitness(Witness(witness: symbol, base: ids[relation.symbol], conformer: conformer))
                 }
             }
         }
@@ -308,9 +321,10 @@ struct StoreModel {
         return symbols.count - 1
     }
 
-    private mutating func addBase(_ base: SymbolID, to symbol: SymbolID) {
-        if !symbols[symbol].bases.contains(base) {
-            symbols[symbol].bases.append(base)
+    private mutating func addWitness(_ witness: Witness) {
+        witnesses.append(witness)
+        if !symbols[witness.witness].bases.contains(witness.base) {
+            symbols[witness.witness].bases.append(witness.base)
         }
     }
 

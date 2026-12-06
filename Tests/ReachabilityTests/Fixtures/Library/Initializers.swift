@@ -7,7 +7,7 @@ public final class Car: Vehicle {}
 
 open class Part {
     // Runs as the implicit `super.init()` of `Bolt`'s initializer.
-    public init() {}
+    public init() {} // expect: redundant-public public initializer 'init()'
 }
 
 public final class Bolt: Part {
@@ -17,7 +17,7 @@ public final class Bolt: Part {
 open class Top {
     public init() {} // expect: unused initializer 'init()'
 
-    public init(x: Int) {} // expect: parameter 'x' of 'init(x:)'
+    public init(x: Int) {} // expect: parameter 'x' of 'init(x:)' // expect: redundant-public public initializer 'init(x:)'
 }
 
 public final class Leaf: Top {
@@ -27,12 +27,12 @@ public final class Leaf: Top {
 }
 
 open class Gear {
-    public init(teeth: Int) {} // expect: parameter 'teeth' of 'init(teeth:)'
+    public init(teeth: Int) {} // expect: parameter 'teeth' of 'init(teeth:)' // expect: redundant-public public initializer 'init(teeth:)'
 }
 
 open class Wheel: Gear {
     // Runs as the implicit `super.init()` of `Spur`'s initializer, which builds a `Gear` without delegating.
-    public init() {
+    public init() { // expect: redundant-public public initializer 'init()'
         super.init(teeth: 1)
     }
 }
@@ -44,20 +44,20 @@ public final class Spur: Wheel {
     }
 }
 
-open class Frame {
+open class Frame { // expect: redundant-public open class 'Frame'
     // Runs as the initializer a class declared in a body inherits.
-    public init() {}
+    public init() {} // expect: redundant-public public initializer 'init()'
 }
 
-open class Pane {
+open class Pane { // expect: redundant-public open class 'Pane'
     // Runs as the implicit `super.init()` of an initializer a class declared in a body writes.
-    public init() {}
+    public init() {} // expect: redundant-public public initializer 'init()'
 }
 
-open class Sheet {
+open class Sheet { // expect: redundant-public open class 'Sheet'
     public init() {} // expect: unused initializer 'init()'
 
-    public init(margin: Int) {} // expect: parameter 'margin' of 'init(margin:)'
+    public init(margin: Int) {} // expect: parameter 'margin' of 'init(margin:)' // expect: redundant-public public initializer 'init(margin:)'
 }
 
 public func buildLocalSubclasses() -> Int {

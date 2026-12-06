@@ -51,7 +51,8 @@ final class Collector: SyntaxVisitor {
     private func add(
         _ kind: Declaration.Kind, _ name: String, at namePosition: AbsolutePosition, range: Range<Position>,
         writtenIn node: some SyntaxProtocol, attributes: AttributeListSyntax?, modifiers: [Modifier] = [],
-        inheritance: InheritanceClauseSyntax? = nil, body: Body = .none, delegates: Bool = false,
+        inheritance: InheritanceClauseSyntax? = nil, implementation: [Range<Position>]? = nil,
+        untypedInitialValue: Range<Position>? = nil, body: Body = .none, delegates: Bool = false,
         parameters: [Parameter] = []
     ) -> Int {
         let scope: Declaration.Scope =
@@ -75,8 +76,11 @@ final class Collector: SyntaxVisitor {
                 modifiers: modifiers,
                 inheritance: inheritance?.inheritedTypes.map {
                     InheritedType(
-                        name: $0.type.trimmedDescription, position: locations.position($0.type.namePosition))
+                        name: $0.type.trimmedDescription, position: locations.position($0.type.namePosition),
+                        range: locations.range(of: $0.type))
                 } ?? [],
+                implementation: implementation ?? implementationRanges(of: node),
+                untypedInitialValue: untypedInitialValue,
                 genericParameters: node.asProtocol(WithGenericParametersSyntax.self)?.genericParameterClause?
                     .parameters.map(\.name.name) ?? [],
                 resultTypeNames: resultType?.names ?? [],
@@ -84,6 +88,36 @@ final class Collector: SyntaxVisitor {
                 delegates: delegates,
                 parameters: parameters))
         return declarations.count - 1
+    }
+
+    /// The code a declaration other than a variable writes for itself rather than for its interface.
+    private func implementationRanges(of node: some SyntaxProtocol) -> [Range<Position>] {
+        let syntax = Syntax(node)
+        let block: (any SyntaxProtocol)? =
+            if let group = syntax.asProtocol(DeclGroupSyntax.self) {
+                group.memberBlock
+            } else if let function = syntax.as(FunctionDeclSyntax.self) {
+                function.body
+            } else if let initializer = syntax.as(InitializerDeclSyntax.self) {
+                initializer.body
+            } else if let deinitializer = syntax.as(DeinitializerDeclSyntax.self) {
+                deinitializer.body
+            } else if let subscriptDecl = syntax.as(SubscriptDeclSyntax.self) {
+                subscriptDecl.accessorBlock
+            } else if let accessor = syntax.as(AccessorDeclSyntax.self) {
+                accessor.body
+            } else if syntax.is(AccessorBlockSyntax.self) {
+                syntax
+            } else {
+                nil
+            }
+        return block.map { [locations.range(of: $0)] } ?? []
+    }
+
+    private func modifier(_ modifier: DeclModifierSyntax) -> Modifier {
+        Modifier(
+            name: modifier.name.text, detail: modifier.detail?.detail.text,
+            position: locations.position(of: modifier.name))
     }
 
     /// Adds a declaration that one node writes, and visits the node's children inside it.
@@ -95,7 +129,7 @@ final class Collector: SyntaxVisitor {
     ) -> SyntaxVisitorContinueKind {
         open(
             kind, node, name: name, at: nameToken.positionAfterSkippingLeadingTrivia, attributes: attributes,
-            modifiers: modifiers.map(Modifier.init), inheritance: inheritance, body: body, delegates: delegates,
+            modifiers: modifiers.map(modifier), inheritance: inheritance, body: body, delegates: delegates,
             parameters: parameters)
     }
 
@@ -159,8 +193,7 @@ final class Collector: SyntaxVisitor {
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
         open(
             .extension, node, name: node.extendedType.trimmedDescription, at: node.extendedType.namePosition,
-            attributes: node.attributes, modifiers: node.modifiers.map(Modifier.init),
-            inheritance: node.inheritanceClause)
+            attributes: node.attributes, modifiers: node.modifiers.map(modifier), inheritance: node.inheritanceClause)
     }
 
     override func visitPost(_ node: ExtensionDeclSyntax) { close() }
@@ -222,7 +255,11 @@ final class Collector: SyntaxVisitor {
     override func visit(_ node: OperatorDeclSyntax) -> SyntaxVisitorContinueKind {
         open(
             .operator, node, name: node.name.text, at: node.name.positionAfterSkippingLeadingTrivia, attributes: nil,
-            modifiers: [Modifier(name: node.fixitySpecifier.text, detail: nil)])
+            modifiers: [
+                Modifier(
+                    name: node.fixitySpecifier.text, detail: nil,
+                    position: locations.position(of: node.fixitySpecifier))
+            ])
     }
 
     override func visitPost(_ node: OperatorDeclSyntax) { close() }
@@ -283,19 +320,24 @@ final class Collector: SyntaxVisitor {
 
     /// Each name a `var` or `let` binds is a declaration; the first of a binding holds what the binding writes.
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        let modifiers = node.modifiers.map(Modifier.init)
+        let modifiers = node.modifiers.map(modifier)
         var indices: [Int] = []
         for (offset, binding) in node.bindings.enumerated() {
             let start =
                 offset == 0 ? node.positionAfterSkippingLeadingTrivia : binding.positionAfterSkippingLeadingTrivia
             let whole = locations.position(start)..<locations.position(binding.endBeforeTrailingComma)
             let body = Body(binding.accessorBlock)
+            let value = binding.initializer.map { locations.range(of: $0.value) }
+            let typedValue = binding.typeAnnotation == nil ? nil : value
+            let implementation = [binding.accessorBlock.map(locations.range(of:)), typedValue].compactMap(\.self)
             var first: Int?
             for name in binding.pattern.nameTokens {
                 let index = add(
                     .variable, name.name, at: name.positionAfterSkippingLeadingTrivia,
                     range: first == nil ? whole : locations.range(of: name), writtenIn: node,
-                    attributes: node.attributes, modifiers: modifiers, body: body)
+                    attributes: node.attributes, modifiers: modifiers,
+                    implementation: first == nil ? implementation : [],
+                    untypedInitialValue: first == nil && binding.typeAnnotation == nil ? value : nil, body: body)
                 first = first ?? index
                 indices.append(index)
             }
@@ -315,7 +357,7 @@ final class Collector: SyntaxVisitor {
 
     /// Each element of a `case` is a declaration; the first holds what the elements share.
     override func visit(_ node: EnumCaseDeclSyntax) -> SyntaxVisitorContinueKind {
-        let modifiers = node.modifiers.map(Modifier.init)
+        let modifiers = node.modifiers.map(modifier)
         var indices: [Int] = []
         for (offset, element) in node.elements.enumerated() {
             let start =
@@ -365,6 +407,7 @@ final class Collector: SyntaxVisitor {
                     Attribute(
                         name: attribute.attributeName.trimmedDescription,
                         position: locations.position(attribute.attributeName.namePosition),
+                        range: locations.range(of: attribute),
                         arguments: attribute.arguments?.trimmedDescription,
                         clause: clauses.clause(enclosing: attribute))
                 ]
@@ -475,7 +518,7 @@ final class Collector: SyntaxVisitor {
                 position: locations.position(node.path.positionAfterSkippingLeadingTrivia),
                 range: locations.range(of: node),
                 attributes: attributes(node.attributes),
-                modifiers: node.modifiers.map(Modifier.init),
+                modifiers: node.modifiers.map(modifier),
                 clause: clauses.clause(enclosing: node)))
         return .skipChildren
     }
@@ -566,12 +609,6 @@ private final class DelegationFinder: SyntaxAnyVisitor {
             found = true
         }
         return .visitChildren
-    }
-}
-
-extension Modifier {
-    init(_ modifier: DeclModifierSyntax) {
-        self.init(name: modifier.name.text, detail: modifier.detail?.detail.text)
     }
 }
 

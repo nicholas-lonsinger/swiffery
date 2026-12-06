@@ -231,6 +231,41 @@ struct DeclarationTests {
             ])
     }
 
+    @Test func keywordsAttributesInheritedTypesImplementationsAndUntypedValuesAreWhereTheyAreWritten() {
+        let facts = FileFacts(
+            parsing: """
+                @objc(Named) public final class K: Base<Int>, P {
+                    public private(set) var a: Int = make()
+                    open var b = make()
+                    var c: Int { 0 }
+                    func f(x: Int = 1) -> Int { x }
+                    subscript(i: Int) -> Int { get { i } }
+                }
+                public extension K { func g() {} }
+                """)
+        func range(_ start: (Int, Int), _ end: (Int, Int)) -> Range<Position> {
+            Position(line: start.0, column: start.1)..<Position(line: end.0, column: end.1)
+        }
+        let declarations = facts.declarations
+        #expect(declarations.map(\.name) == ["K", "a", "b", "c", "get", "f", "subscript", "get", "K", "g"])
+        #expect(
+            declarations.map { $0.modifiers.map { "\($0.name) \($0.position.line):\($0.position.column)" } } == [
+                ["public 1:14", "final 1:21"], ["public 2:5", "private 2:12"], ["open 3:5"], [], [], [], [], [], [
+                    "public 8:1"
+                ], [],
+            ])
+        #expect(declarations[0].attributes.map(\.range) == [range((1, 1), (1, 13))])
+        #expect(declarations[0].inheritance.map(\.range) == [range((1, 36), (1, 45)), range((1, 47), (1, 48))])
+        #expect(
+            declarations.map(\.implementation) == [
+                [range((1, 49), (7, 2))], [range((2, 38), (2, 44))], [], [range((4, 16), (4, 21))],
+                [range((4, 16), (4, 21))], [range((5, 31), (5, 36))], [range((6, 30), (6, 43))],
+                [range((6, 36), (6, 41))], [range((8, 20), (8, 35))], [range((8, 31), (8, 33))],
+            ])
+        let untyped: [Range<Position>?] = [nil, nil, range((3, 18), (3, 24)), nil, nil, nil, nil, nil, nil, nil]
+        #expect(declarations.map(\.untypedInitialValue) == untyped)
+    }
+
     @Test func genericParametersAreThoseADeclarationsOwnClauseDeclares() {
         let facts = FileFacts(
             parsing: """

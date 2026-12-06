@@ -16,8 +16,9 @@ extension Swiffery {
             abstract: """
                 Print the first-party declarations nothing uses, those only tests or debug-only code use, those code \
                 the build did not compile may use, the parameters function bodies do not use, the imports of \
-                first-party modules files do not need, the swiffery: directives that change nothing or are wrong, and \
-                the resource files and class names in them the scan cannot read.
+                first-party modules files do not need, the public and open nothing outside a module needs, the \
+                swiffery: directives that change nothing or are wrong, and the resource files and class names in them \
+                the scan cannot read.
                 """)
 
         @Option(help: "The index store a build wrote.")
@@ -77,7 +78,9 @@ extension Swiffery {
             discussion: """
                 A declaration, parameter or import is reported only when a scan that compiled it reports it and none \
                 that compiled it shows it used or could not judge it; one a scan leaves undecided, or does not judge \
-                for code it did not compile, waits until a scan has compiled that code. A directive is superfluous \
+                for code it did not compile, waits until a scan has compiled that code. A public or open is reported \
+                when a scan judged it and no scan's rules keep it, with the rules of every scan applied together. A \
+                directive is superfluous \
                 only when it is in every scan that judged it. Files of scans that read one path with different \
                 contents are refused.
                 """)

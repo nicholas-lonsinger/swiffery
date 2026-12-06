@@ -41,6 +41,8 @@ struct Codebase {
     let compiledClauses: [[Bool]]
     /// The classes declared in a body that declare a superclass, once for each reference to it the store records.
     let localSubclasses: [LocalSubclass]
+    /// For each record, the symbol it defines at each declaration of its file, by index in the file's declarations.
+    let definedAt: [[Int: SymbolID]]
 
     /// A class declared in a body, which holds no symbol, nor do its members.
     struct LocalSubclass {
@@ -62,7 +64,6 @@ struct Codebase {
         }
 
         var declarations = [[Declaration]](repeating: [], count: model.symbols.count)
-        // For each record, the symbol it defines at each declaration of its file.
         var definedAt = [[Int: SymbolID]](repeating: [:], count: model.records.count)
         for (id, symbol) in model.symbols.enumerated() where symbol.info.hasDeclaration {
             for definition in symbol.definitions where !definition.isImplicit {
@@ -78,6 +79,7 @@ struct Codebase {
             }
         }
         self.declarations = declarations
+        self.definedAt = definedAt
 
         var uses = model.uses
         var unattributedReferences: [StoreModel.Reference] = []
