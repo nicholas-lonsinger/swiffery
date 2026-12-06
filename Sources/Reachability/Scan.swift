@@ -59,16 +59,15 @@ extension Verdicts {
         let parametersWithoutDirectives = parameters.reported(
             reached: withoutIgnores.anywhere, ignores: [], honouringNames: false)
         let declarations = listing.verdicts(liveness)
-        var publicKeywords = publicAccess.verdicts(listed: Set(declarations.keys))
-        let keptWithoutIgnores = publicKeywords.kept(
-            whereUnused: Set(sectionsWithoutIgnores.filter { $0.value == .unused }.keys.map(listing.pathPosition)),
-            given: codebase.compiledClausePlaces)
+        let publicKeywords = publicAccess.verdicts(
+            listed: Set(declarations.keys),
+            ignores: Dictionary(
+                uniqueKeysWithValues: ignores.map { (listing.site(of: $0.directive, in: $0.file), $0) }))
         var ignoreVerdicts = listing.importIgnoreVerdicts(imports.verdicts)
         for (ignore, roots) in zip(ignores, ignoredRoots) where ignore.coversCompiledCode {
             let marks = traversals.keepAlive(from: roots, in: &withoutIgnores)
             let changesReport =
                 listing.coversUnusedImport(ignore, imports.verdicts)
-                || publicAccess.keywords(coveredBy: ignore).contains { !keptWithoutIgnores.contains($0) }
                 || listing.changesSections(from: sectionsWithoutIgnores, marked: marks, in: withoutIgnores)
                 || parameters.reported(reached: withoutIgnores.anywhere, ignores: [ignore], honouringNames: false)
                     != parametersWithoutDirectives
@@ -77,7 +76,6 @@ extension Verdicts {
                 changesReport ? .needed : .superfluous
         }
         ignoreVerdicts.merge(parameters.nameVerdicts(reached: liveness.anywhere, ignores: ignores)) { $1 }
-        publicKeywords.rules.keep(ignores.flatMap(publicAccess.keywords(coveredBy:)))
         var digests = Dictionary(uniqueKeysWithValues: zip(model.files.map(\.path), sources.map(\.digest)))
         for resource in resources {
             digests[resource.path] = resource.digest
