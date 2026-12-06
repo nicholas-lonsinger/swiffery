@@ -6,7 +6,7 @@ import Reachability
 struct Swiffery: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Find unused Swift code from what an index store and the sources it compiled record.",
-        subcommands: [ScanCommand.self])
+        subcommands: [ScanCommand.self, CombineCommand.self])
 }
 
 extension Swiffery {
@@ -48,13 +48,60 @@ extension Swiffery {
                 """)
         var excludedPaths: [String] = []
 
+        @Option(
+            name: .customLong("verdicts"),
+            help: """
+                A file to write everything the scan judged to, with its verdict, for swiffery combine; --exclude \
+                leaves nothing out of it. The report is printed as well.
+                """)
+        var verdictsPath: String?
+
         func run() async throws {
             let library = try indexStoreLibrary.map(IndexStoreLibrary.init(path:)) ?? IndexStoreLibrary()
             let tree = try SourceTree(root: root)
             let excluded = try excludedPaths.map { try Glob($0, in: tree) }
             let contents = try library.readStore(at: indexStore, includingSystemRecords: false)
-            let scan = try await Scan(store: contents, tree: tree, testModules: Set(testModules))
-            print(scan.report(excluding: excluded), terminator: "")
+            let verdicts = try await Verdicts(scanning: contents, tree: tree, testModules: Set(testModules))
+            try verdictsPath.map(verdicts.write(to:))
+            print(verdicts.report(excluding: excluded), terminator: "")
+        }
+    }
+
+    struct CombineCommand: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "combine",
+            abstract: """
+                Print the report of several scans of one checkout, each of a build that compiles code the others may \
+                not, from the verdict files swiffery scan --verdicts wrote.
+                """,
+            discussion: """
+                A declaration, parameter or import is reported only when a scan that compiled it reports it and none \
+                that compiled it shows it used or could not judge it; one a scan leaves undecided, or does not judge \
+                for code it did not compile, waits until a scan has compiled that code. A directive is superfluous \
+                only when it is in every scan that judged it. Files of scans that read one path with different \
+                contents are refused.
+                """)
+
+        @Option(
+            name: .customLong("exclude"),
+            help: """
+                A glob of paths to leave out of the report, relative to the scans' root. * matches within a path \
+                component, ** across components, ? one character, and a directory covers the files under it. \
+                Repeatable.
+                """)
+        var excludedPaths: [String] = []
+
+        @Argument(help: "The verdict files, of scans of one checkout whose roots were the same directory of it.")
+        var verdictFiles: [String]
+
+        func run() throws {
+            let excluded = try excludedPaths.map { pattern in
+                guard let glob = Glob(rootRelative: pattern) else {
+                    throw ValidationError("--exclude takes a pattern relative to the scans' root: \(pattern)")
+                }
+                return glob
+            }
+            print(try Verdicts(combining: verdictFiles).report(excluding: excluded), terminator: "")
         }
     }
 }

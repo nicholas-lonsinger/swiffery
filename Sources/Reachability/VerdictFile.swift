@@ -1,0 +1,464 @@
+import Foundation
+import SourceFacts
+
+extension Verdicts {
+    /// The name of the format verdict files are written in: `swiffery-verdicts-` and the digest of a specimen's
+    /// encoding. It changes when the shape of the encoding does — a key, a case, how a place is written — and not
+    /// when what a scan judges does.
+    static let format = "swiffery-verdicts-" + ContentDigest(of: VerdictFile(specimen, format: "").encoded()).hex
+
+    /// Verdicts holding every verdict, place and kind of note a file can hold.
+    private static let specimen: Verdicts = {
+        var line = 0
+        func place() -> PathPosition {
+            line += 1
+            return PathPosition(path: "a/b.swift", Position(line: line, column: 2))
+        }
+        let declarations =
+            [DeclarationVerdict.used, .usedTestOrDebugCode]
+            + DeclarationVerdict.Use.allCases.map {
+                .listed($0, mayUse: [place()], mayUseInTestsOrDebugCode: [place()], subject: "s", within: [place()])
+            }
+        let needs: [Need] = [
+            .unneeded("s"), .undecided(subject: "s", by: [place()]), .undecided(subject: nil, by: [place()]),
+            .notJudged, .needed,
+        ]
+        let ignores: [IgnoreVerdict] = [.superfluous, .needed]
+        let places: [Finding.Place] = [.file, .line(1), .position(line: 1, column: 2)]
+        return Verdicts(
+            digests: ["a/b.swift": ContentDigest(value: 1)],
+            compiledClauses: [place()],
+            declarations: Dictionary(uniqueKeysWithValues: declarations.map { (place(), $0) }),
+            parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
+            imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
+            ignores: Dictionary(uniqueKeysWithValues: ignores.map { (IgnoreSite(place: place(), subject: "s"), $0) }),
+            notes: Set(
+                Note.Kind.allCases.flatMap { kind in
+                    places.map { Note(kind: kind, path: "a/c.plist", place: $0, subject: "s") }
+                }))
+    }()
+
+    /// Writes the verdicts to the file at `path`, as JSON naming `format`; equal verdicts write the same bytes.
+    ///
+    /// - Throws: `VerdictFileError` when the file cannot be written.
+    public func write(to path: String) throws {
+        do {
+            try encoded().write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch {
+            throw VerdictFileError("cannot write the verdict file \(path): \(error.localizedDescription)")
+        }
+    }
+
+    /// The verdicts the file at `path` holds.
+    ///
+    /// - Throws: `VerdictFileError` when the file cannot be read, is not a verdict file, or is one of another format.
+    public init(readingFrom path: String) throws {
+        let data: Data
+        do {
+            data = try Data(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            throw VerdictFileError("cannot read the verdict file \(path): \(error.localizedDescription)")
+        }
+        try self.init(decoding: data, from: path)
+    }
+
+    /// The verdicts the files at `paths` hold, combined.
+    ///
+    /// - Throws: `VerdictFileError` when a file cannot be read, is not a verdict file or is one of another format, or
+    ///   when two files read a file at one path with different contents.
+    public init(combining paths: [String]) throws {
+        var combined: Verdicts?
+        // The first of `paths` that holds a digest of each file.
+        var firstReader: [String: String] = [:]
+        for path in paths {
+            let verdicts = try Verdicts(readingFrom: path)
+            do {
+                combined = try combined?.combined(with: verdicts) ?? verdicts
+            } catch {
+                throw VerdictFileError(
+                    "\(error.path) is not the same file in the scans of \(firstReader[error.path]!) and \(path): "
+                        + "combine the scans of one checkout, each given the same directory of it as its root")
+            }
+            for file in verdicts.digests.keys where firstReader[file] == nil {
+                firstReader[file] = path
+            }
+        }
+        guard let combined else {
+            throw VerdictFileError("no verdict file to combine")
+        }
+        self = combined
+    }
+
+    func encoded() -> Data {
+        VerdictFile(self, format: Self.format).encoded()
+    }
+
+    /// - Parameter path: What error messages call the file.
+    init(decoding data: Data, from path: String) throws {
+        struct Header: Decodable {
+            let format: String
+        }
+        let decoder = JSONDecoder()
+        let header: Header
+        do {
+            header = try decoder.decode(Header.self, from: data)
+        } catch DecodingError.dataCorrupted {
+            throw VerdictFileError("\(path) is not a verdict file: it is not JSON, or is cut short")
+        } catch {
+            throw VerdictFileError("\(path) is not a verdict file: it names no format")
+        }
+        guard header.format == Self.format else {
+            throw VerdictFileError(
+                "\(path) holds verdicts in the format \(header.format), and this swiffery reads \(Self.format): scan "
+                    + "again with this swiffery")
+        }
+        do {
+            self = try decoder.decode(VerdictFile.self, from: data).verdicts()
+        } catch let error as DecodingError {
+            throw VerdictFileError("\(path) is not a verdict file of its format: \(error.reason)")
+        } catch let error as MalformedVerdicts {
+            throw VerdictFileError("\(path) is not a verdict file of its format: \(error.reason)")
+        }
+    }
+}
+
+/// A verdict file that could not be read or written, and why.
+public struct VerdictFileError: Error, CustomStringConvertible {
+    public let description: String
+
+    init(_ description: String) {
+        self.description = description
+    }
+}
+
+/// What makes a file of the verdict format hold what no scan writes.
+private struct MalformedVerdicts: Error {
+    let reason: String
+}
+
+extension DecodingError {
+    /// Where in the file decoding failed, and how.
+    fileprivate var reason: String {
+        func location(_ path: [any CodingKey]) -> String {
+            path.isEmpty
+                ? "the top level" : path.map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+        }
+        return switch self {
+        case .keyNotFound(let key, let context): "\(location(context.codingPath + [key])) is missing"
+        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
+            "at \(location(context.codingPath)): \(context.debugDescription)"
+        @unknown default: "\(self)"
+        }
+    }
+}
+
+/// Verdicts as a file holds them: each path once, in a table, and every list sorted.
+private struct VerdictFile: Codable {
+    var format: String
+    /// Every path a place names and every file the scan read, sorted by path.
+    var files: [File]
+    var compiledClauses: [At]
+    var declarations: Declarations
+    var parameters: Needs
+    var imports: Needs
+    var ignores: Ignores
+    var notes: [WrittenNote]
+
+    struct File: Codable {
+        var path: String
+        /// The digest of the file's contents when the scan read it whole, in hexadecimal.
+        var digest: String?
+    }
+
+    /// A place, written `[path, line, column]` with the path by index in `files`.
+    struct At: Codable {
+        let path: UInt32
+        let line: UInt32
+        let column: UInt32
+
+        init(from decoder: any Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            path = try container.decode(UInt32.self)
+            line = try container.decode(UInt32.self)
+            column = try container.decode(UInt32.self)
+            guard container.isAtEnd else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "a place holds three numbers")
+            }
+        }
+
+        init(path: Int, _ position: Position) {
+            self.path = UInt32(path)
+            line = UInt32(position.line)
+            column = UInt32(position.column)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.unkeyedContainer()
+            try container.encode(path)
+            try container.encode(line)
+            try container.encode(column)
+        }
+    }
+
+    struct Declarations: Codable {
+        var used: [At] = []
+        var usedTestOrDebugCode: [At] = []
+        var listed: [Listed] = []
+    }
+
+    struct Listed: Codable {
+        var at: At
+        var use: String
+        var subject: String
+        var within: [At]
+        var mayUse: [At]
+        var mayUseInTestsOrDebugCode: [At]
+    }
+
+    struct Needs: Codable {
+        var needed: [At] = []
+        var notJudged: [At] = []
+        var unneeded: [Subject] = []
+        var undecided: [Undecided] = []
+    }
+
+    struct Undecided: Codable {
+        var at: At
+        var by: [At]
+        var subject: String?
+    }
+
+    struct Ignores: Codable {
+        var needed: [Subject] = []
+        var superfluous: [Subject] = []
+    }
+
+    struct Subject: Codable {
+        var at: At
+        var subject: String
+    }
+
+    /// A note, with its line and column where its place has them.
+    struct WrittenNote: Codable {
+        var kind: String
+        var path: UInt32
+        var line: UInt32?
+        var column: UInt32?
+        var subject: String
+    }
+
+    init(_ verdicts: Verdicts, format: String) {
+        var named = Set(verdicts.digests.keys)
+        named.formUnion(verdicts.compiledClauses.map(\.path))
+        for (place, verdict) in verdicts.declarations {
+            named.insert(place.path)
+            if case .listed(let listed) = verdict {
+                for places in [listed.within, listed.mayUse, listed.mayUseInTestsOrDebugCode] {
+                    named.formUnion(places.map(\.path))
+                }
+            }
+        }
+        for needs in [verdicts.parameters, verdicts.imports] {
+            for (place, need) in needs {
+                named.insert(place.path)
+                if case .undecided(_, let clauses) = need {
+                    named.formUnion(clauses.map(\.path))
+                }
+            }
+        }
+        named.formUnion(verdicts.ignores.keys.map(\.place.path))
+        named.formUnion(verdicts.notes.map(\.path))
+        let paths = named.sorted()
+        let indices = Dictionary(uniqueKeysWithValues: paths.enumerated().map { ($1, $0) })
+        func at(_ place: PathPosition) -> At {
+            At(path: indices[place.path]!, place.position)
+        }
+        func sorted(_ places: some Sequence<PathPosition>) -> [At] {
+            places.sorted().map(at)
+        }
+        func needs(_ needs: [PathPosition: Need]) -> Needs {
+            var result = Needs()
+            for (place, need) in needs.sorted(by: { $0.key < $1.key }) {
+                switch need {
+                case .needed: result.needed.append(at(place))
+                case .notJudged: result.notJudged.append(at(place))
+                case .unneeded(let subject): result.unneeded.append(Subject(at: at(place), subject: subject))
+                case .undecided(let subject, let clauses):
+                    result.undecided.append(Undecided(at: at(place), by: sorted(clauses), subject: subject))
+                }
+            }
+            return result
+        }
+
+        self.format = format
+        files = paths.map { File(path: $0, digest: verdicts.digests[$0]?.hex) }
+        compiledClauses = sorted(verdicts.compiledClauses)
+        declarations = Declarations()
+        for (place, verdict) in verdicts.declarations.sorted(by: { $0.key < $1.key }) {
+            switch verdict {
+            case .used:
+                declarations.used.append(at(place))
+            case .usedTestOrDebugCode:
+                declarations.usedTestOrDebugCode.append(at(place))
+            case .listed(let listed):
+                declarations.listed.append(
+                    Listed(
+                        at: at(place), use: listed.use.name, subject: listed.subject, within: sorted(listed.within),
+                        mayUse: sorted(listed.mayUse), mayUseInTestsOrDebugCode: sorted(listed.mayUseInTestsOrDebugCode)
+                    ))
+            }
+        }
+        parameters = needs(verdicts.parameters)
+        imports = needs(verdicts.imports)
+        ignores = Ignores()
+        for (site, verdict) in verdicts.ignores.sorted(by: { $0.key < $1.key }) {
+            let written = Subject(at: at(site.place), subject: site.subject)
+            switch verdict {
+            case .needed: ignores.needed.append(written)
+            case .superfluous: ignores.superfluous.append(written)
+            }
+        }
+        notes = verdicts.notes.sorted().map { note in
+            let (line, column): (Int?, Int?) =
+                switch note.place {
+                case .file: (nil, nil)
+                case .line(let line): (line, nil)
+                case .position(let line, let column): (line, column)
+                }
+            return WrittenNote(
+                kind: note.kind.name, path: UInt32(indices[note.path]!), line: line.map(UInt32.init),
+                column: column.map(UInt32.init), subject: note.subject)
+        }
+    }
+
+    func encoded() -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        // Encoding fails only for a value JSON cannot hold, as a non-finite number; a file holds none.
+        return try! encoder.encode(self)
+    }
+
+    /// - Throws: `MalformedVerdicts` when the table holds a path twice or a digest that is not one, a place names a
+    ///   path the table does not hold, one thing has two verdicts, an undecided verdict names no clause, or a
+    ///   declaration's use or a note's kind or place is none a scan writes.
+    func verdicts() throws -> Verdicts {
+        func path(_ index: UInt32) throws -> String {
+            guard index < files.count else {
+                throw MalformedVerdicts(reason: "no path has the index \(index)")
+            }
+            return files[Int(index)].path
+        }
+        func place(_ at: At) throws -> PathPosition {
+            PathPosition(path: try path(at.path), Position(line: Int(at.line), column: Int(at.column)))
+        }
+        func places(_ ats: [At]) throws -> Set<PathPosition> {
+            Set(try ats.map(place))
+        }
+        func insert<Key, Value>(_ value: Value, at key: Key, into dictionary: inout [Key: Value]) throws {
+            guard dictionary.updateValue(value, forKey: key) == nil else {
+                throw MalformedVerdicts(reason: "two verdicts on \(key)")
+            }
+        }
+        func needs(_ written: Needs) throws -> [PathPosition: Need] {
+            var needs: [PathPosition: Need] = [:]
+            for at in written.needed {
+                try insert(.needed, at: try place(at), into: &needs)
+            }
+            for at in written.notJudged {
+                try insert(.notJudged, at: try place(at), into: &needs)
+            }
+            for unneeded in written.unneeded {
+                try insert(.unneeded(unneeded.subject), at: try place(unneeded.at), into: &needs)
+            }
+            for undecided in written.undecided {
+                guard !undecided.by.isEmpty else {
+                    let at = try place(undecided.at)
+                    throw MalformedVerdicts(reason: "the undecided verdict on \(at) names no clause")
+                }
+                try insert(
+                    .undecided(subject: undecided.subject, by: try places(undecided.by)), at: try place(undecided.at),
+                    into: &needs)
+            }
+            return needs
+        }
+
+        var digests: [String: ContentDigest] = [:]
+        var paths = Set<String>()
+        for file in files {
+            guard paths.insert(file.path).inserted else {
+                throw MalformedVerdicts(reason: "the table holds \(file.path) twice")
+            }
+            if let hex = file.digest {
+                guard hex.count == 16, let value = UInt64(hex, radix: 16) else {
+                    throw MalformedVerdicts(reason: "\(hex) is not a digest")
+                }
+                digests[file.path] = ContentDigest(value: value)
+            }
+        }
+        var declarations: [PathPosition: DeclarationVerdict] = [:]
+        for at in self.declarations.used {
+            try insert(.used, at: try place(at), into: &declarations)
+        }
+        for at in self.declarations.usedTestOrDebugCode {
+            try insert(.usedTestOrDebugCode, at: try place(at), into: &declarations)
+        }
+        for listed in self.declarations.listed {
+            guard let use = DeclarationVerdict.Use.allCases.first(where: { $0.name == listed.use }) else {
+                throw MalformedVerdicts(reason: "no declaration verdict is \(listed.use)")
+            }
+            try insert(
+                .listed(
+                    use, mayUse: try places(listed.mayUse),
+                    mayUseInTestsOrDebugCode: try places(listed.mayUseInTestsOrDebugCode), subject: listed.subject,
+                    within: try places(listed.within)),
+                at: try place(listed.at), into: &declarations)
+        }
+        var ignores: [IgnoreSite: IgnoreVerdict] = [:]
+        let ignoreSites = [(IgnoreVerdict.needed, self.ignores.needed), (.superfluous, self.ignores.superfluous)]
+        for (verdict, sites) in ignoreSites {
+            for site in sites {
+                try insert(verdict, at: IgnoreSite(place: try place(site.at), subject: site.subject), into: &ignores)
+            }
+        }
+        let notes = try self.notes.map { note in
+            guard let kind = Note.Kind.allCases.first(where: { $0.name == note.kind }) else {
+                throw MalformedVerdicts(reason: "no note is of the kind \(note.kind)")
+            }
+            let place: Finding.Place
+            switch (note.line, note.column) {
+            case (nil, nil): place = .file
+            case (let line?, nil): place = .line(Int(line))
+            case (let line?, let column?): place = .position(line: Int(line), column: Int(column))
+            case (nil, _?): throw MalformedVerdicts(reason: "a note has a column and no line")
+            }
+            return Note(kind: kind, path: try path(note.path), place: place, subject: note.subject)
+        }
+        return Verdicts(
+            digests: digests, compiledClauses: try places(compiledClauses), declarations: declarations,
+            parameters: try needs(parameters), imports: try needs(imports), ignores: ignores, notes: Set(notes))
+    }
+}
+
+extension DeclarationVerdict.Use {
+    /// What a verdict file calls the use.
+    fileprivate var name: String {
+        switch self {
+        case .unused: "unused"
+        case .usedOnlyByTestsOrDebugCode: "usedOnlyByTestsOrDebugCode"
+        case .unusedTestOrDebugCode: "unusedTestOrDebugCode"
+        case .usedTestOrDebugCode: "usedTestOrDebugCode"
+        }
+    }
+}
+
+extension Note.Kind {
+    /// What a verdict file calls the kind.
+    fileprivate var name: String {
+        switch self {
+        case .unattachedDirective: "unattachedDirective"
+        case .malformedDirective: "malformedDirective"
+        case .unreadableResource: "unreadableResource"
+        case .unresolvedClassName: "unresolvedClassName"
+        }
+    }
+}

@@ -17,6 +17,16 @@ Every import the scan reports can be deleted, all of them at once, and every mod
 
 A store holds the compilations of one build or more: a module, or a file two targets share, can be compiled more than once, with different flags, and each compilation compiles at most one clause of each `#if` block. Code in a clause whose conditions cannot hold without `DEBUG` set is debug-only, and does not ship. Code in a clause no compilation compiled is unknown: a declaration it names, or that one it names uses, gets no verdict from that store unless compiled code uses it.
 
+One build compiles one platform's and one configuration's code, so a library several platforms build is used by code no single store compiles. `swiffery scan --verdicts <file>` writes everything the scan judged to a file as well, used code included, with its verdict, and `swiffery combine <file>…` prints the report of the scans of a checkout's builds together, in the same sections:
+
+```
+swiffery scan --index-store DerivedData/Index.noindex/DataStore --root . --verdicts macos.json
+swiffery scan --index-store .build/out --root . --verdicts linux.json
+swiffery combine macos.json linux.json
+```
+
+A store is scanned where the paths it records exist, and only its verdict file travels. A verdict file names each file relative to the root, so the scans combined must be of one checkout, each given the same directory of it as its root: the checkout's own. A verdict file holds a digest of each file the scan read, line endings aside, and `combine` refuses two files that read one path with different contents; scans that share no path, as of builds of disjoint modules or of different roots, combine without a check. Combined, a declaration takes the most any scan that compiles it shows: used, then used only by tests or debug-only code, then unused, where test or debug-only code that one scan keeps alive and another may ship is used only by tests or debug-only code. One a scan leaves undecided stays undecided until a scan in the set has compiled each clause whose code may use it. A parameter or an import is reported when a scan reports it and no scan that compiles it uses it or could not judge it; one a scan does not judge only because code it did not compile may need it waits, as an undecided declaration does, until a scan in the set has compiled that code. An ignore directive is superfluous when every scan that judged it finds it so. A verdict file holds everything the scan judged, whatever `--exclude` leaves out of its report, and `combine` takes its own `--exclude`. A verdict file names its format, a digest of how a sample of every kind of verdict is encoded, which changes with the shape of the encoding, and `combine` refuses a file of another format than its own.
+
 The scan reads the store as it is, and a store an incremental build wrote can hold the units of files since deleted or moved out of a target: it drops the deleted ones but cannot tell the moved ones apart, so a clean build gives the exact answer. A store that defines a declaration where its source file declares none fails the scan; rebuilding makes them match.
 
 `IndexStoreReader` reads a Swift index store into `Sendable` values, on macOS, Linux and Windows. It loads `libIndexStore` at runtime, by default from the toolchain of the first `swiftc` on `PATH`.

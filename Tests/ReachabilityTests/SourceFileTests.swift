@@ -10,7 +10,7 @@ struct SourceFileTests {
             try FileManager.default.removeItem(at: file)
             try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
             let error = await #expect(throws: ScanError.self) {
-                try await Scan(store: contents, tree: SourceTree(root: root.fileSystemPath))
+                try await Verdicts(scanning: contents, tree: SourceTree(root: root.fileSystemPath))
             }
             let recorded = try #require(contents.units.compactMap(\.mainFile).first)
             #expect(error?.description.contains(recorded) == true)
@@ -21,7 +21,7 @@ struct SourceFileTests {
         try await withCompiledFile { root, file, contents in
             try Data("\nfunc compiled() {}\n".utf8).write(to: file)
             let error = await #expect(throws: ScanError.self) {
-                try await Scan(store: contents, tree: SourceTree(root: root.fileSystemPath))
+                try await Verdicts(scanning: contents, tree: SourceTree(root: root.fileSystemPath))
             }
             #expect(error?.description.hasPrefix("Compiled.swift:1:6: ") == true)
         }

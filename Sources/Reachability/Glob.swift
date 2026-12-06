@@ -13,7 +13,7 @@ public struct Glob: Sendable {
     ///
     /// - Throws: `ScanError` when an absolute pattern is not under the root.
     public init(_ pattern: String, in tree: SourceTree) throws {
-        var components: [String]
+        let components: [String]
         if NSString(string: pattern).isAbsolutePath {
             // Only the part before the first wildcard is a path the file system can resolve.
             let wildcard = pattern.firstIndex { $0 == "*" || $0 == "?" } ?? pattern.endIndex
@@ -28,8 +28,21 @@ public struct Glob: Sendable {
         } else {
             components = Self.components(of: pattern[...])
         }
-        components.removeAll { $0 == "." }
-        self.pattern = Array(components.isEmpty ? "**" : components.joined(separator: "/"))
+        self.init(components)
+    }
+
+    /// A pattern relative to a root no tree is at hand for, as the scans' that `swiffery combine` reads; `nil` for an
+    /// absolute pattern. `.` components and a trailing separator change nothing.
+    public init?(rootRelative pattern: String) {
+        guard !NSString(string: pattern).isAbsolutePath else {
+            return nil
+        }
+        self.init(Self.components(of: pattern[...]))
+    }
+
+    private init(_ components: [String]) {
+        let components = components.filter { $0 != "." }
+        pattern = Array(components.isEmpty ? "**" : components.joined(separator: "/"))
     }
 
     private static func components(of pattern: Substring) -> [String] {

@@ -180,7 +180,8 @@ struct Codebase {
     /// For each module, the names written in the clauses this store did not compile, of those `including` takes, in
     /// the files whose code can refer to the module's declarations: those of the module and of each module that
     /// depends on it, and those that import it, or a module that depends on it, in a clause this store did not compile.
-    func namesInUncompiledClauses(including: (FileID, Int) -> Bool) -> [Set<String>] {
+    /// Each name with the clauses that write it.
+    func namesInUncompiledClauses(including: (FileID, Int) -> Bool) -> [[String: Set<ClauseID>]] {
         var fileModules = [Set<ModuleID>](repeating: [], count: files.count)
         for record in model.records {
             if let file = record.file {
@@ -188,10 +189,15 @@ struct Codebase {
             }
         }
         let moduleIDs = Dictionary(uniqueKeysWithValues: model.modules.enumerated().map { ($1, $0) })
-        var names = [Set<String>](repeating: [], count: model.modules.count)
+        var names = [[String: Set<ClauseID>]](repeating: [:], count: model.modules.count)
         for (file, facts) in files.enumerated() {
-            let written = compiledClauses[file].indices.filter { !compiledClauses[file][$0] && including(file, $0) }
-                .reduce(into: Set<String>()) { $0.formUnion(facts.clauses[$1].names) }
+            var written: [String: Set<ClauseID>] = [:]
+            for clause in compiledClauses[file].indices
+            where !compiledClauses[file][clause] && including(file, clause) {
+                for name in facts.clauses[clause].names {
+                    written[name, default: []].insert(ClauseID(file: file, index: clause))
+                }
+            }
             guard !written.isEmpty else {
                 continue
             }
@@ -205,11 +211,33 @@ struct Codebase {
                 }
             }
             for module in visible {
-                names[module].formUnion(written)
+                names[module].merge(written) { $0.union($1) }
             }
         }
         return names
     }
+
+    /// Where each clause this store compiled starts.
+    var compiledClausePlaces: Set<PathPosition> {
+        Set(
+            files.indices.flatMap { file in
+                compiledClauses[file].indices.filter { compiledClauses[file][$0] }.map {
+                    place(of: ClauseID(file: file, index: $0))
+                }
+            })
+    }
+
+    /// Where a clause starts: its `#if`, `#elseif` or `#else`.
+    func place(of clause: ClauseID) -> PathPosition {
+        PathPosition(path: model.files[clause.file].path, files[clause.file].clauses[clause.index].range.lowerBound)
+    }
+}
+
+/// An `#if` clause of a first-party file.
+struct ClauseID: Hashable {
+    let file: FileID
+    /// By index in the file's clauses.
+    let index: Int
 }
 
 extension StoreModel.Location {
