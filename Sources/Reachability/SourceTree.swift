@@ -46,8 +46,20 @@ public struct SourceTree: Sendable {
     }
 
     /// The path's components once symbolic links are resolved, so that two spellings of one file compare equal.
+    ///
+    /// Resolution rewrites only a path that exists (on Windows, it can expand a short name there), so a path is
+    /// resolved up to its nearest existing ancestor and the rest kept as written.
     private static func components(of path: String) -> [String] {
-        URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        func exists(_ url: URL) -> Bool {
+            url.withUnsafeFileSystemRepresentation { FileManager.default.fileExists(atPath: String(cString: $0!)) }
+        }
+        var existing = URL(fileURLWithPath: path).standardizedFileURL
+        var missing: [String] = []
+        while existing.pathComponents.count > 1, !exists(existing) {
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        return existing.resolvingSymlinksInPath().pathComponents + missing
     }
 }
 

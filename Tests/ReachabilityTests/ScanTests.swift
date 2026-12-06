@@ -40,7 +40,7 @@ struct ScanTests {
 
     @Test func excludingPathsRemovesTheirFindingsOnly() throws {
         let tree = try SourceTree(root: fixture.root)
-        let excluded = fixture.scan.report(excluding: [try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree)])
+        let excluded = try fixture.scan.report(excluding: [Glob("Library", in: tree), Glob("**/Fakes.swift", in: tree)])
         let kept = (fixture.scan.unused + fixture.scan.reachedOnlyByTests).filter {
             !$0.path.hasPrefix("Library/") && $0.path != "TestSupport/Fakes.swift"
         }
