@@ -15,6 +15,12 @@ import Testing
     }
 }
 
+// The arguments supply the parameter, through the call the macro writes.
+@Test(arguments: 0..<2)
+func repeated(iteration: Int) {
+    #expect(swiftTestingOnly() == 2)
+}
+
 @Test func freeStanding() {
     #expect(swiftTestingOnly() == 2)
 }

@@ -1,18 +1,29 @@
 internal import SwiftSyntax
 
 /// Resolves each unqualified name a tree's code refers to against the names visible where it is written, and keeps
-/// the parameters some name resolves to.
+/// the parameters and local functions some name resolves to.
 ///
 /// A binding written inside an `#if` clause is visible only to the rest of that clause, so a name counts as a use
-/// of a parameter when it refers to it under any configuration.
-final class ParameterUsage: SyntaxVisitor {
+/// of a parameter or a local function when it refers to it under any configuration.
+final class NameUsage: SyntaxVisitor {
     /// The `FunctionParameterSyntax` and `AccessorParametersSyntax` nodes some name refers to.
-    private(set) var used: Set<SyntaxIdentifier> = []
+    private(set) var usedParameters: Set<SyntaxIdentifier> = []
+    /// The `FunctionDeclSyntax` nodes of the local functions, those declared as statements of code.
+    private var localFunctions: Set<SyntaxIdentifier> = []
 
     private enum Binding {
         case parameter(SyntaxIdentifier)
+        /// The local functions of one name a scope declares.
+        case localFunctions([SyntaxIdentifier])
         case other
     }
+
+    /// The local functions each local function's code refers to, under `nil` those that code outside every local
+    /// function does: as the function a call calls, and otherwise.
+    private var calls: [SyntaxIdentifier?: Set<SyntaxIdentifier>] = [:]
+    private var values: [SyntaxIdentifier?: Set<SyntaxIdentifier>] = [:]
+    /// The local functions whose bodies the walk is inside, innermost last.
+    private var enclosingLocalFunctions: [SyntaxIdentifier] = []
 
     /// The names bound by each enclosing scope, innermost last.
     private var scopes: [[String: Binding]] = []
@@ -23,6 +34,24 @@ final class ParameterUsage: SyntaxVisitor {
     init(_ tree: SourceFileSyntax) {
         super.init(viewMode: .sourceAccurate)
         walk(tree)
+    }
+
+    /// How code that runs refers to each local function, by its `FunctionDeclSyntax` node.
+    var localFunctionUses: [SyntaxIdentifier: Declaration.LocalFunctionUse] {
+        var referenced: Set<SyntaxIdentifier?> = [nil]
+        var pending: [SyntaxIdentifier?] = [nil]
+        while let context = pending.popLast() {
+            for function in calls[context, default: []].union(values[context, default: []])
+            where referenced.insert(function).inserted {
+                pending.append(function)
+            }
+        }
+        let asValues = referenced.reduce(into: Set<SyntaxIdentifier>()) { $0.formUnion(values[$1, default: []]) }
+        var uses: [SyntaxIdentifier: Declaration.LocalFunctionUse] = [:]
+        for function in localFunctions {
+            uses[function] = asValues.contains(function) ? .asValue : referenced.contains(function) ? .called : .unreferenced
+        }
+        return uses
     }
 
     // MARK: Scopes
@@ -39,11 +68,19 @@ final class ParameterUsage: SyntaxVisitor {
         }
     }
 
-    private func resolve(_ name: String) {
+    /// Resolves `name`, written as the function a call calls when `isCalled`.
+    private func resolve(_ name: String, isCalled: Bool = false) {
         for scope in scopes[firstVisibleScope...].reversed() {
             if let binding = scope[name] {
-                if case .parameter(let parameter) = binding {
-                    used.insert(parameter)
+                switch binding {
+                case .parameter(let parameter):
+                    usedParameters.insert(parameter)
+                case .localFunctions(let functions) where isCalled:
+                    calls[enclosingLocalFunctions.last, default: []].formUnion(functions)
+                case .localFunctions(let functions):
+                    values[enclosingLocalFunctions.last, default: []].formUnion(functions)
+                case .other:
+                    break
                 }
                 return
             }
@@ -75,7 +112,17 @@ final class ParameterUsage: SyntaxVisitor {
     private func walkStatements(_ statements: CodeBlockItemListSyntax) {
         var declared: [String: Binding] = [:]
         for statement in statements {
-            if case .decl(let declaration) = statement.item, let name = declaration.visibleThroughoutItsScope {
+            guard case .decl(let declaration) = statement.item, let name = declaration.visibleThroughoutItsScope else {
+                continue
+            }
+            if declaration.is(FunctionDeclSyntax.self), declaration.isInCode {
+                localFunctions.insert(declaration.id)
+                if case .localFunctions(let overloads) = declared[name] {
+                    declared[name] = .localFunctions(overloads + [declaration.id])
+                } else {
+                    declared[name] = .localFunctions([declaration.id])
+                }
+            } else {
                 declared[name] = .other
             }
         }
@@ -152,7 +199,7 @@ final class ParameterUsage: SyntaxVisitor {
                     walk(initializer)
                 } else {
                     // `if let x` unwraps the `x` already visible.
-                    bound.forEach(resolve)
+                    bound.forEach { resolve($0) }
                 }
             }
             bind(bound)
@@ -268,7 +315,14 @@ final class ParameterUsage: SyntaxVisitor {
         walk(node.attributes)
         walk(node.signature)
         if let body = node.body {
+            let isLocal = localFunctions.contains(node.id)
+            if isLocal {
+                enclosingLocalFunctions.append(node.id)
+            }
             withScope(Self.names(of: node.signature.parameterClause)) { walk(body) }
+            if isLocal {
+                enclosingLocalFunctions.removeLast()
+            }
         }
         return .skipChildren
     }
@@ -355,7 +409,9 @@ final class ParameterUsage: SyntaxVisitor {
     // MARK: References
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        node.baseName.boundName.map(resolve)
+        if let name = node.baseName.boundName {
+            resolve(name, isCalled: node.parent?.as(FunctionCallExprSyntax.self)?.calledExpression.id == node.id)
+        }
         return .skipChildren
     }
 

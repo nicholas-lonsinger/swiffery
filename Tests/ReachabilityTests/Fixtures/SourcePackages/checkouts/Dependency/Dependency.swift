@@ -9,3 +9,10 @@ open class Job {
 }
 
 public func unusedInADependency() {}
+
+@resultBuilder
+public enum Summing {
+    public static func buildBlock(_ parts: Int...) -> Int {
+        parts.reduce(0, +)
+    }
+}

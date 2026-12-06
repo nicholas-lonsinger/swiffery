@@ -1,6 +1,6 @@
 open class Vehicle {
     // Runs as `Car`'s inherited initializer.
-    public init(wheels: Int) {}
+    public init(wheels: Int) {} // expect: parameter 'wheels' of 'init(wheels:)'
 }
 
 public final class Car: Vehicle {}
@@ -11,13 +11,13 @@ open class Part {
 }
 
 public final class Bolt: Part {
-    public init(size: Int) {}
+    public init(size: Int) {} // expect: parameter 'size' of 'init(size:)'
 }
 
 open class Top {
     public init() {} // expect: unused initializer 'init()'
 
-    public init(x: Int) {}
+    public init(x: Int) {} // expect: parameter 'x' of 'init(x:)'
 }
 
 public final class Leaf: Top {
@@ -27,7 +27,7 @@ public final class Leaf: Top {
 }
 
 open class Gear {
-    public init(teeth: Int) {}
+    public init(teeth: Int) {} // expect: parameter 'teeth' of 'init(teeth:)'
 }
 
 open class Wheel: Gear {
@@ -57,7 +57,7 @@ open class Pane {
 open class Sheet {
     public init() {} // expect: unused initializer 'init()'
 
-    public init(margin: Int) {}
+    public init(margin: Int) {} // expect: parameter 'margin' of 'init(margin:)'
 }
 
 public func buildLocalSubclasses() -> Int {

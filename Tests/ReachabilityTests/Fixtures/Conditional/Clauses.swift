@@ -195,7 +195,7 @@ func overloadCaller() {
     #endif
 }
 
-func pickOverload(_ value: Int) {}
+func pickOverload(_ value: Int) {} // expect: parameter 'value' of 'pickOverload(_:)'
 
 // A compiled clause names it, and uses the other overload.
 func pickOverload(_ value: String) {} // expect: unused function 'pickOverload(_:)'

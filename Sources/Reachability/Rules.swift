@@ -93,30 +93,17 @@ enum Rules {
             }
         }
 
-        var localClasses: [FilePosition: [Declaration]] = [:]
-        for (file, facts) in codebase.files.enumerated() {
-            for (index, declaration) in facts.declarations.enumerated()
-            where declaration.isLocal && declaration.kind == .class {
-                guard let superclass = declaration.inheritance.first else {
-                    continue
-                }
-                localClasses[FilePosition(file: file, position: superclass.position)] = facts.declarations
-                    .filter { $0.parent == index && $0.kind == .initializer }
+        for subclass in codebase.localSubclasses {
+            let designated = subclass.members.filter { member in
+                member.kind == .initializer && !member.modifiers.contains { $0.name == "convenience" }
             }
-        }
-        for use in codebase.uses where model.symbols[use.target].info.kind == .class {
-            guard let file = model.records[use.location.record].file,
-                let written = localClasses[FilePosition(file: file, position: use.location.position)]
-            else {
-                continue
-            }
-            let designated = written.filter { !$0.modifiers.contains { $0.name == "convenience" } }
             let run =
                 designated.isEmpty
-                ? initializers[use.target, default: []]
-                : designated.contains { !$0.delegates } ? argumentlessInitializers[use.target, default: []] : []
+                ? initializers[subclass.superclass, default: []]
+                : designated.contains { !$0.delegates }
+                    ? argumentlessInitializers[subclass.superclass, default: []] : []
             for initializer in run {
-                graph.keep(initializer, aliveWith: use.user)
+                graph.keep(initializer, aliveWith: subclass.user)
             }
         }
     }
@@ -243,24 +230,45 @@ enum Rules {
         }
     }
 
-    /// The members the compiler calls on a type that carries each attribute, where the store records no use.
-    private static let attributeCalledMembers: [String: Set<String>] = [
+    /// The members the compiler calls by name on a type that carries an attribute, where the store records none of
+    /// the calls, each by its name as the store spells it, under the attribute.
+    ///
+    /// The store records the compiler's calls of a result builder's methods, of a wrapper's `init(wrappedValue:)` and
+    /// of `subscript(dynamicMember:)`, each as an implicit reference.
+    private static let unrecordedAttributeCalls: [String: Set<String>] = [
         // A wrapped property's accessors read `wrappedValue`, or the enclosing-instance subscript in its stead, and
-        // its `$` name reads `projectedValue`.
-        "propertyWrapper": ["wrappedValue", "projectedValue", "subscript(_enclosingInstance:wrapped:storage:)"],
+        // its `$` name `projectedValue`, or the projected enclosing-instance subscript; a wrapped parameter's `$`
+        // argument passes through `init(projectedValue:)`.
+        "propertyWrapper": [
+            "wrappedValue", "projectedValue", "subscript(_enclosingInstance:wrapped:storage:)",
+            "subscript(_enclosingInstance:projected:storage:)", "init(projectedValue:)",
+        ],
         // Calling a value of the type calls one of these.
         "dynamicCallable": ["dynamicallyCall(withArguments:)", "dynamicallyCall(withKeywordArguments:)"],
     ]
 
-    /// A `@propertyWrapper` or `@dynamicCallable` type keeps alive the members the compiler calls on it.
-    static func attributeCalledMembers(_ codebase: Codebase, into graph: inout RetentionGraph) {
+    /// The type whose attribute makes the compiler call `symbol`, a member of it or of an extension of it, by name
+    /// where the store records none of the calls.
+    static func unrecordedAttributeCaller(of symbol: SymbolID, _ codebase: Codebase) -> SymbolID? {
         let model = codebase.model
-        for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
-            guard let type = model.enclosingType(of: id) else {
-                continue
-            }
-            let attributes = codebase.declarations[type].flatMap(\.attributes)
-            if attributes.contains(where: { attributeCalledMembers[$0.name]?.contains(symbol.info.name) == true }) {
+        guard let parent = model.symbols[symbol].parent,
+            [.class, .struct, .enum, .protocol, .extension].contains(model.symbols[parent].info.kind),
+            let type = model.enclosingType(of: symbol)
+        else {
+            return nil
+        }
+        let name = model.symbols[symbol].info.name
+        let isCalled = codebase.declarations[type].flatMap(\.attributes).contains { attribute in
+            unrecordedAttributeCalls[attribute.name]?.contains(name) == true
+        }
+        return isCalled ? type : nil
+    }
+
+    /// A type keeps alive the members the compiler calls on it by name for an attribute it carries, where the store
+    /// records none of the calls.
+    static func attributeCalledMembers(_ codebase: Codebase, into graph: inout RetentionGraph) {
+        for (id, symbol) in codebase.model.symbols.enumerated() where symbol.isDefined {
+            if let type = unrecordedAttributeCaller(of: id, codebase) {
                 graph.keep(id, aliveWith: type)
             }
         }

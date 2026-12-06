@@ -7,13 +7,15 @@ extension FileFacts {
         let tree = Parser.parse(source: source)
         let locations = Locations(tree)
         let clauses = ClauseTable(tree, locations)
-        let collector = Collector(tree, locations, clauses, usedParameters: ParameterUsage(tree).used)
+        let collector = Collector(tree, locations, clauses, usage: NameUsage(tree))
         let (declarations, written) = collector.finished()
         self.init(
             declarations: declarations,
             imports: collector.imports,
             clauses: clauses.clauses,
             directives: Directive.all(in: tree, locations, written: written, declarations: declarations),
-            hasTopLevelCode: collector.hasTopLevelCode)
+            hasTopLevelCode: collector.hasTopLevelCode,
+            selectors: collector.selectors,
+            unnamedCallees: collector.unnamedCallees)
     }
 }

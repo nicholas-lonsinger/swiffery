@@ -28,7 +28,7 @@ struct Codebase {
     let uses: [StoreModel.Use]
     /// The references no relation attributes that are written outside every declaration — top-level code, or a
     /// freestanding macro's arguments at file scope — or in a file outside the first-party ones.
-    let unattributedReferences: [StoreModel.UnattributedReference]
+    let unattributedReferences: [StoreModel.Reference]
     /// For each symbol, whether a build without `debugFlag` may compile it: it is outside the analyzed code, or one of
     /// its definitions is written where such a build may compile code.
     let ships: [Bool]
@@ -39,6 +39,17 @@ struct Codebase {
     /// in another is compiled only if that one is. A clause in which the compiler records nothing, as one holding only
     /// literals, counts as not compiled.
     let compiledClauses: [[Bool]]
+    /// The classes declared in a body that declare a superclass, once for each reference to it the store records.
+    let localSubclasses: [LocalSubclass]
+
+    /// A class declared in a body, which holds no symbol, nor do its members.
+    struct LocalSubclass {
+        let superclass: SymbolID
+        /// The declaration the store attributes the reference to the superclass to: the one around the class.
+        let user: SymbolID
+        /// The declarations written directly in it.
+        let members: [Declaration]
+    }
 
     /// - Throws: `ScanError` when a file does not declare what the store defines in it.
     init(model: StoreModel, files: [FileFacts]) throws {
@@ -69,7 +80,7 @@ struct Codebase {
         self.declarations = declarations
 
         var uses = model.uses
-        var unattributedReferences: [StoreModel.UnattributedReference] = []
+        var unattributedReferences: [StoreModel.Reference] = []
         for reference in model.unattributedReferences {
             let location = reference.location
             switch Site(of: location, model, files, definedAt[location.record]) {
@@ -83,6 +94,25 @@ struct Codebase {
         }
         self.uses = uses
         self.unattributedReferences = unattributedReferences
+
+        var localClasses: [FilePosition: [Declaration]] = [:]
+        for (file, facts) in files.enumerated() {
+            for (index, declaration) in facts.declarations.enumerated()
+            where declaration.isLocal && declaration.kind == .class {
+                if let superclass = declaration.inheritance.first {
+                    localClasses[FilePosition(file: file, position: superclass.position)] = facts.declarations
+                        .filter { $0.parent == index }
+                }
+            }
+        }
+        localSubclasses = uses.compactMap { use in
+            guard model.symbols[use.target].info.kind == .class, let file = model.records[use.location.record].file,
+                let members = localClasses[FilePosition(file: file, position: use.location.position)]
+            else {
+                return nil
+            }
+            return LocalSubclass(superclass: use.target, user: use.user, members: members)
+        }
 
         ships = model.symbols.map { symbol in
             symbol.definitions.isEmpty || symbol.definitions.contains { Self.ships(at: $0.location, files, model) }

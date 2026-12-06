@@ -2,8 +2,9 @@ import IndexStoreReader
 import SourceFacts
 
 /// What one index store and the first-party files it compiled show to be unused, used only by tests or by debug-only
-/// code, or left undecided by code the store's build did not compile, the `// swiffery:` directives that are wrong or
-/// change nothing, and the first-party resource files, and class names in them, the scan cannot read.
+/// code, or left undecided by code the store's build did not compile, the parameters function bodies do not use, the
+/// `// swiffery:` directives that are wrong or change nothing, and the first-party resource files, and class names in
+/// them, the scan cannot read.
 public struct Scan: Sendable {
     /// Sorted by kind, path, line, column and subject.
     public let findings: [Finding]
@@ -49,21 +50,31 @@ public struct Scan: Sendable {
 
         let traversals = Traversals(graph: graph, codebase: codebase, testModules: testModules)
         let listing = Listing(codebase: codebase, testModules: testModules)
+        let parameters = UnusedParameters(codebase, namedInUncompiledCode: traversals.namedAnywhere)
         let liveness = traversals.liveness(from: roots + ignoredRoots.joined())
         let declarations = listing.findings(in: listing.sections(liveness))
+        let reportedParameters = parameters.reported(reached: liveness.reached, ignores: ignores, honouringNames: true)
         var withoutIgnores = traversals.liveness(from: roots)
         let sectionsWithoutIgnores = listing.sections(withoutIgnores)
+        let parametersWithoutDirectives = parameters.reported(
+            reached: withoutIgnores.reached, ignores: [], honouringNames: false)
         var directives = listing.malformedAndUnattachedDirectives()
         for (ignore, roots) in zip(ignores, ignoredRoots) where ignore.coversCompiledCode {
-            if !listing.changesSections(
-                from: sectionsWithoutIgnores, keepingAlive: roots, besides: &withoutIgnores, traversals)
-            {
+            let marks = traversals.keepAlive(from: roots, in: &withoutIgnores)
+            let changesReport =
+                listing.changesSections(from: sectionsWithoutIgnores, marked: marks, in: withoutIgnores)
+                || parameters.reported(reached: withoutIgnores.reached, ignores: [ignore], honouringNames: false)
+                    != parametersWithoutDirectives
+            withoutIgnores.unmark(marks)
+            if !changesReport {
                 directives.append(
                     listing.finding(
                         .superfluousIgnore, at: ignore.file, ignore.directive.position, subject: ignore.directive.text))
             }
         }
-        findings = (declarations + directives + resources.flatMap(\.findings)).sorted()
+        directives += parameters.superfluousNames(reached: liveness.reached, ignores: ignores)
+        findings = (declarations + parameters.findings(reportedParameters) + directives + resources.flatMap(\.findings))
+            .sorted()
     }
 
     /// What `swiffery scan` prints: a section for each kind of finding, less the findings in files `excluded` matches.
@@ -86,8 +97,10 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         /// A declaration this store gives no verdict on: no code it compiled uses it in the build the verdict is about,
         /// and code it did not compile may, as that code names it, or names a declaration that uses it.
         case undecided
-        /// An ignore directive on code this store compiled that changes no declaration's finding when it is the only
-        /// one.
+        /// A parameter its function's body does not use.
+        case unusedParameter
+        /// An ignore directive on code this store compiled that changes no other finding when it is the only one, or
+        /// an `ignore:parameters` name whose parameter its function's body uses or an exemption covers.
         case superfluousIgnore
         /// A directive written where nothing takes it.
         case unattachedDirective
@@ -107,6 +120,7 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
             case .unused: "Unused"
             case .usedOnlyByTestsOrDebugCode: "Used only by tests or debug-only code"
             case .undecided: "Undecided, as code this build did not compile may use them"
+            case .unusedParameter: "Unused parameters"
             case .superfluousIgnore: "Superfluous ignores"
             case .unattachedDirective: "Unattached directives"
             case .malformedDirective: "Malformed directives"
@@ -170,7 +184,7 @@ private struct Traversals {
     /// What the names in the clauses this store did not compile may refer to: those a build without `DEBUG` may
     /// compile outside the test modules, and all of them.
     private let namedWhereShipping: [SymbolID]
-    private let namedAnywhere: [SymbolID]
+    let namedAnywhere: [SymbolID]
 
     init(graph: RetentionGraph, codebase: Codebase, testModules: Set<ModuleID>) {
         self.graph = graph
@@ -309,15 +323,12 @@ private struct Listing {
         return isAlive(in: liveness.possiblyReached) ? .undecided : .unused
     }
 
-    /// Whether keeping alive what `roots` keep alive, besides what `liveness` holds, moves a listed place out of the
-    /// section `sections`, the sections of `liveness`, put it in; `liveness` is left as it was.
+    /// Whether marking `marks`, which turned the liveness `sections` was taken from into `liveness`, moves a listed
+    /// place out of the section `sections` put it in.
     func changesSections(
-        from sections: [FilePosition: Finding.Kind], keepingAlive roots: [Rules.Root], besides liveness: inout Liveness,
-        _ traversals: Traversals
+        from sections: [FilePosition: Finding.Kind], marked marks: Liveness.Marks, in liveness: Liveness
     ) -> Bool {
-        let marks = traversals.keepAlive(from: roots, in: &liveness)
-        defer { liveness.unmark(marks) }
-        return marks.all.contains { symbol in
+        marks.all.contains { symbol in
             codebase.model.symbols[symbol].definitions.map(FilePosition.init).contains { place in
                 listed[place] != nil && section(of: place, liveness) != sections[place]
             }

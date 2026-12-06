@@ -16,5 +16,5 @@ public final class Session {
         }
     }
 
-    func record(_ name: String) {}
+    func record(_ name: String) {} // expect: parameter 'name' of 'record(_:)'
 }
