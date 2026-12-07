@@ -7,6 +7,7 @@ final class Collector: SyntaxVisitor {
     private let usedParameters: Set<SyntaxIdentifier>
     private let localFunctionUses: [SyntaxIdentifier: Declaration.LocalFunctionUse]
     private let memberBases: [SyntaxIdentifier: TypeEvidence]
+    private let unboundNames: Set<SyntaxIdentifier>
 
     /// In the order they were met; `finished()` sorts them.
     private var declarations: [Declaration] = []
@@ -27,6 +28,7 @@ final class Collector: SyntaxVisitor {
         usedParameters = usage.usedParameters
         localFunctionUses = usage.localFunctionUses
         memberBases = usage.memberBases
+        unboundNames = usage.unboundNames
         super.init(viewMode: .sourceAccurate)
         walk(tree)
     }
@@ -517,25 +519,34 @@ final class Collector: SyntaxVisitor {
     // MARK: Members
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        noteMember(node.declName, of: node)
+        if node.declName.namesMember {
+            memberNames.append(node.memberName(on: memberBases[node.id] ?? .unknown, locations))
+        }
         return .visitChildren
     }
 
     override func visit(_ node: KeyPathPropertyComponentSyntax) -> SyntaxVisitorContinueKind {
-        noteMember(node.declName, of: node)
+        if node.declName.namesMember {
+            memberNames.append(
+                MemberName(
+                    position: locations.memberPosition(node.declName), name: node.declName.baseName.name,
+                    access: .keyPathComponent(base: memberBases[node.id] ?? .unknown)))
+        }
         return .visitChildren
     }
 
-    private func noteMember(_ name: DeclReferenceExprSyntax, of node: some SyntaxProtocol) {
-        switch name.baseName.tokenKind {
-        case .keyword(.self), .integerLiteral:
-            break
-        default:
+    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        guard unboundNames.contains(node.id) else {
+            return .visitChildren
+        }
+        let types = enclosing.reversed().filter { declarations[$0].kind.declaresMembers }
+        if !types.isEmpty {
             memberNames.append(
                 MemberName(
-                    position: locations.memberPosition(name), name: name.baseName.name,
-                    base: memberBases[node.id] ?? .unknown))
+                    position: locations.memberPosition(node), name: node.baseName.name,
+                    access: .unqualified(in: types.map { declarations[$0].namePosition })))
         }
+        return .visitChildren
     }
 
     // MARK: Imports
@@ -640,6 +651,27 @@ private final class DelegationFinder: SyntaxAnyVisitor {
             found = true
         }
         return .visitChildren
+    }
+}
+
+extension DeclReferenceExprSyntax {
+    /// Whether, named after a `.` or in a key path's component, it names a member: `self` and a tuple element's index
+    /// name none.
+    fileprivate var namesMember: Bool {
+        switch baseName.tokenKind {
+        case .keyword(.self), .integerLiteral: false
+        default: true
+        }
+    }
+}
+
+extension Declaration.Kind {
+    /// Whether it declares or extends a type, whose members code in its body names unqualified.
+    fileprivate var declaresMembers: Bool {
+        switch self {
+        case .class, .struct, .enum, .actor, .protocol, .extension: true
+        default: false
+        }
     }
 }
 

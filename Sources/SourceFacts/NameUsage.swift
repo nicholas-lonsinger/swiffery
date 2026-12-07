@@ -1,8 +1,8 @@
 internal import SwiftSyntax
 
 /// Resolves each unqualified name a tree's code refers to against the names visible where it is written, and keeps
-/// the parameters and local functions some name resolves to, and what the code shows of the type of each value a
-/// member is named on.
+/// the parameters and local functions some name resolves to, the names that may name a member of a type they are
+/// written in, and what the code shows of the type of each value a member is named on.
 ///
 /// A binding an `#if` clause among statements makes is visible after the block too, where under some configurations
 /// the name keeps the binding it had before the block: a name counts as a use of a parameter or a local function when
@@ -14,6 +14,9 @@ final class NameUsage: SyntaxVisitor {
     /// For each `MemberAccessExprSyntax` and `KeyPathPropertyComponentSyntax` node, what the code shows of the type of
     /// the value it names its member on.
     private(set) var memberBases: [SyntaxIdentifier: TypeEvidence] = [:]
+    /// The `DeclReferenceExprSyntax` nodes of the unqualified identifiers that may name a member of a type they are
+    /// written in: no binding visible there hides one under every configuration.
+    private(set) var unboundNames: Set<SyntaxIdentifier> = []
     /// The `FunctionDeclSyntax` nodes of the local functions, those declared as statements of code.
     private var localFunctions: Set<SyntaxIdentifier> = []
 
@@ -21,7 +24,8 @@ final class NameUsage: SyntaxVisitor {
         case parameter(SyntaxIdentifier, TypeEvidence)
         /// The local functions of one name a scope declares.
         case localFunctions([SyntaxIdentifier])
-        /// A type, or a function declared outside code: what the index records at a reference to it tells what it is.
+        /// A type, a generic parameter, or a function declared outside code: what the index records at a reference to
+        /// it tells what it is.
         case declaration
         /// Any other binding: a variable, a pattern's name.
         case value(TypeEvidence)
@@ -35,6 +39,15 @@ final class NameUsage: SyntaxVisitor {
             case .parameter, .value: true
             case .localFunctions, .declaration: false
             case .configured(let bindings): bindings.contains(where: \.isValue)
+            }
+        }
+
+        /// Whether the name refers to it rather than to a member of a type it is written in, under every
+        /// configuration: those an `#if` block's clauses leave out may leave the name to the member.
+        var hidesMembers: Bool {
+            switch self {
+            case .parameter, .value, .localFunctions, .declaration: true
+            case .configured: false
             }
         }
     }
@@ -149,9 +162,7 @@ final class NameUsage: SyntaxVisitor {
         if let access = expression.as(MemberAccessExprSyntax.self), let base = access.base,
             access.declName.argumentNames == nil, !access.declName.isProjection
         {
-            return .member(
-                of: evidence(of: base), named: access.declName.baseName.name,
-                at: locations.memberPosition(access.declName))
+            return .member(access.memberName(on: evidence(of: base), locations))
         }
         if let call = expression.as(FunctionCallExprSyntax.self) {
             if let reference = call.calledExpression.as(DeclReferenceExprSyntax.self),
@@ -398,7 +409,7 @@ final class NameUsage: SyntaxVisitor {
 
     override func visit(_ node: CatchClauseSyntax) -> SyntaxVisitorContinueKind {
         withScope {
-            if node.catchItems.isEmpty {
+            if node.catchItems.isEmpty || node.catchItems.contains(where: { $0.pattern == nil }) {
                 bind([("error", .value(.unknown))])
             }
             for item in node.catchItems {
@@ -460,7 +471,7 @@ final class NameUsage: SyntaxVisitor {
             if isLocal {
                 enclosingLocalFunctions.append(node.id)
             }
-            withScope(names(of: node.signature.parameterClause)) { walk(body) }
+            withScope(names(of: node.signature.parameterClause, node.genericParameterClause)) { walk(body) }
             if isLocal {
                 enclosingLocalFunctions.removeLast()
             }
@@ -472,7 +483,7 @@ final class NameUsage: SyntaxVisitor {
         walk(node.attributes)
         walk(node.signature)
         if let body = node.body {
-            withScope(names(of: node.signature.parameterClause)) { walk(body) }
+            withScope(names(of: node.signature.parameterClause, node.genericParameterClause)) { walk(body) }
         }
         return .skipChildren
     }
@@ -481,7 +492,7 @@ final class NameUsage: SyntaxVisitor {
         walk(node.attributes)
         walk(node.parameterClause)
         if let accessors = node.accessorBlock {
-            withScope(names(of: node.parameterClause)) { walk(accessors) }
+            withScope(names(of: node.parameterClause, node.genericParameterClause)) { walk(accessors) }
         }
         return .skipChildren
     }
@@ -506,8 +517,10 @@ final class NameUsage: SyntaxVisitor {
         return .skipChildren
     }
 
-    private func names(of clause: FunctionParameterClauseSyntax) -> [String: Binding] {
-        var names: [String: Binding] = [:]
+    private func names(
+        of clause: FunctionParameterClauseSyntax, _ generics: GenericParameterClauseSyntax?
+    ) -> [String: Binding] {
+        var names = genericParameters(generics)
         for parameter in clause.parameters {
             guard let name = (parameter.secondName ?? parameter.firstName).boundName else {
                 continue
@@ -523,28 +536,38 @@ final class NameUsage: SyntaxVisitor {
         return names
     }
 
-    // MARK: Type declarations, which see no enclosing scope
+    private func genericParameters(_ clause: GenericParameterClauseSyntax?) -> [String: Binding] {
+        var names: [String: Binding] = [:]
+        for parameter in clause?.parameters ?? [] {
+            names[parameter.name.name] = .declaration
+        }
+        return names
+    }
 
-    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { enterType() }
+    // MARK: Type declarations, which see no enclosing scope, only their own generic parameters
+
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { enterType(node) }
     override func visitPost(_ node: StructDeclSyntax) { leaveType() }
-    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { enterType() }
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { enterType(node) }
     override func visitPost(_ node: ClassDeclSyntax) { leaveType() }
-    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { enterType() }
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { enterType(node) }
     override func visitPost(_ node: EnumDeclSyntax) { leaveType() }
-    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { enterType() }
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { enterType(node) }
     override func visitPost(_ node: ActorDeclSyntax) { leaveType() }
-    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind { enterType() }
+    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind { enterType(node) }
     override func visitPost(_ node: ProtocolDeclSyntax) { leaveType() }
-    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind { enterType() }
+    override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind { enterType(node) }
     override func visitPost(_ node: ExtensionDeclSyntax) { leaveType() }
 
-    private func enterType() -> SyntaxVisitorContinueKind {
+    private func enterType(_ node: some DeclSyntaxProtocol) -> SyntaxVisitorContinueKind {
         enclosingFirstVisibleScopes.append(firstVisibleScope)
         firstVisibleScope = scopes.count
+        scopes.append(genericParameters(node.asProtocol(WithGenericParametersSyntax.self)?.genericParameterClause))
         return .visitChildren
     }
 
     private func leaveType() {
+        scopes.removeLast()
         firstVisibleScope = enclosingFirstVisibleScopes.removeLast()
     }
 
@@ -553,6 +576,9 @@ final class NameUsage: SyntaxVisitor {
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
         if let name = node.baseName.boundName {
             resolve(name, isCalled: node.parent?.as(FunctionCallExprSyntax.self)?.calledExpression.id == node.id)
+            if case .identifier = node.baseName.tokenKind, binding(of: name)?.hidesMembers != true {
+                unboundNames.insert(node.id)
+            }
         }
         return .skipChildren
     }
@@ -577,8 +603,9 @@ final class NameUsage: SyntaxVisitor {
                     property.declName.isProjection
                     ? .unknown
                     : .member(
-                        of: base, named: property.declName.baseName.name,
-                        at: locations.memberPosition(property.declName))
+                        MemberName(
+                            position: locations.memberPosition(property.declName),
+                            name: property.declName.baseName.name, access: .keyPathComponent(base: base)))
             default:
                 base = .unknown
             }

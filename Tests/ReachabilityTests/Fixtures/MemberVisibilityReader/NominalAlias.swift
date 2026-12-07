@@ -1,4 +1,5 @@
 import Almanac
+import AlmanacExtras
 import Catalog // expect: unused-import import of 'Catalog'
 
 // swiffery:ignore - reads members the compiler synthesizes for a type through a typealias

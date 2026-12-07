@@ -29,3 +29,17 @@ func makeFolio() -> Folio {
 func makeMark() -> Mark {
     Mark()
 }
+
+func makeTally() -> Tally<Int> {
+    Tally()
+}
+
+func seasonLens() -> Lens<Season> {
+    Lens(.spring)
+}
+
+func seasonHolderLens() -> Lens<SeasonHolder> {
+    Lens(SeasonHolder())
+}
+
+typealias SeasonLens = Lens<Season>

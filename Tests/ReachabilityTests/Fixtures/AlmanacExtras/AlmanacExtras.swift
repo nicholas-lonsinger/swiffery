@@ -18,3 +18,19 @@ extension ManagedBuffer: @retroactive Hashable {
 }
 
 open class Folio: Archive {}
+
+public typealias Seasonal = Season
+
+/// Forwards the member names it does not declare to the value it wraps, and wraps what they name.
+@dynamicMemberLookup
+public struct Lens<Wrapped> {
+    let wrapped: Wrapped
+
+    public init(_ wrapped: Wrapped) {
+        self.wrapped = wrapped
+    }
+
+    public subscript<Value>(dynamicMember path: KeyPath<Wrapped, Value>) -> Lens<Value> {
+        Lens<Value>(wrapped[keyPath: path])
+    }
+}

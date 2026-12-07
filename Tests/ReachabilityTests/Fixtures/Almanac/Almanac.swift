@@ -4,15 +4,15 @@ public enum Season: String, CaseIterable {
     case spring
 }
 
-public typealias Seasonal = Season
-
 public enum Chapters {
     public enum Month: Int, CaseIterable {
         case january
     }
 }
 
-public struct Tally<Element>: Hashable {}
+public struct Tally<Element>: Hashable {
+    public init() {}
+}
 
 public actor Clerk {}
 

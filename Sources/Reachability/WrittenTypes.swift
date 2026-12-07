@@ -11,6 +11,8 @@ struct WrittenTypes {
     private let codebase: Codebase
     /// For each file, the symbols the store records a reference to at each position.
     private let referenced: [[Position: [SymbolID]]]
+    /// For each file, the types and extensions the store defines at each position.
+    private let declaredTypes: [[Position: [SymbolID]]]
     /// For each type, the extensions of it that declare a conformance.
     private let conformingExtensions: [SymbolID: [SymbolID]]
 
@@ -27,6 +29,14 @@ struct WrittenTypes {
             }
         }
         self.referenced = referenced
+        var declaredTypes = [[Position: [SymbolID]]](repeating: [:], count: codebase.files.count)
+        for (id, symbol) in model.symbols.enumerated()
+        where [SymbolKind.struct, .class, .enum, .protocol, .extension].contains(symbol.info.kind) {
+            for definition in symbol.definitions where !definition.isImplicit {
+                declaredTypes[definition.file][definition.location.position, default: []].append(id)
+            }
+        }
+        self.declaredTypes = declaredTypes
         var conformingExtensions: [SymbolID: [SymbolID]] = [:]
         for (id, symbol) in model.symbols.enumerated() where !symbol.supertypes.isEmpty {
             if let extended = symbol.extendedType {
@@ -47,17 +57,46 @@ struct WrittenTypes {
     /// None for an element of a tuple whose type the source writes. On a value of a struct, class, enum or actor whose
     /// type the source writes, or on the type itself, the member is one the compiler synthesizes, as the file's records
     /// reference every member a declaration writes; only the type's own file or an extension declaring a conformance
-    /// makes the compiler synthesize one. So the declarers are the type, the extensions declaring its conformances, and for a
-    /// class the same of each superclass, as far as records the scan reads define them.
+    /// makes the compiler synthesize one. So the declarers are the type, the extensions declaring its conformances, and
+    /// for a class the same of each superclass, as far as records the scan reads define them. A member a
+    /// `@dynamicMemberLookup` subscript reaches is another type's, which the store does not show: where it records the
+    /// subscript at a member access's `.`, and anywhere in a key path, where it records none.
     func declarers(of member: MemberName, in file: FileID) -> Set<SymbolID>? {
-        switch resolved(member.base, in: file) {
-        case .written(.tuple(let elements), _)? where elements.contains(where: { $0.label == member.name }):
-            return []
-        case .nominal(let type)?:
-            return declarers(ofMembersOf: type)
-        default:
+        switch member.access {
+        case .dot(let dot, let base):
+            guard !isRecorded(dot, in: file) else {
+                return nil
+            }
+            let type = resolved(base, in: file)
+            if case .nominal(let nominal)? = type {
+                return declarers(ofMembersOf: nominal)
+            }
+            return element(named: member.name, of: type) == nil ? nil : []
+        case .keyPathComponent(let base):
+            return element(named: member.name, of: resolved(base, in: file)) == nil ? nil : []
+        case .unqualified(let types):
+            var found: Set<SymbolID> = []
+            for position in types {
+                guard let type = declaredType(at: position, in: file), let members = declarers(ofMembersOf: type) else {
+                    return nil
+                }
+                found.formUnion(members)
+            }
+            return found
+        }
+    }
+
+    /// The struct, class, enum or actor the store defines, or defines an extension of, at `position` in `file`.
+    private func declaredType(at position: Position, in file: FileID) -> SymbolID? {
+        let symbols = codebase.model.symbols
+        let types = Set(
+            declaredTypes[file][position, default: []].map { symbols[$0].extendedType ?? $0 })
+        guard types.count == 1, let only = types.first,
+            [SymbolKind.struct, .class, .enum].contains(symbols[only].info.kind)
+        else {
             return nil
         }
+        return only
     }
 
     /// `nil` for a class whose superclasses the store may not show all of: one no record the scan reads defines.
@@ -99,16 +138,23 @@ struct WrittenTypes {
             return value(at: position, in: file)
         case .result(let position):
             return writtenType(at: position, in: file, of: .function)
-        case .member(let base, let name, let position):
-            if isRecorded(position, in: file) {
-                return value(at: position, in: file)
-            }
-            guard case .written(.tuple(let elements), let tupleFile)? = resolved(base, in: file),
-                let element = elements.first(where: { $0.label == name })
-            else {
+        case .member(let member):
+            let base: TypeEvidence
+            switch member.access {
+            case .dot(let dot, let dotBase):
+                if isRecorded(dot, in: file) {
+                    return nil
+                }
+                if isRecorded(member.position, in: file) {
+                    return value(at: member.position, in: file)
+                }
+                base = dotBase
+            case .keyPathComponent(let componentBase):
+                base = componentBase
+            case .unqualified:
                 return nil
             }
-            return resolved(element.type, in: tupleFile)
+            return element(named: member.name, of: resolved(base, in: file)).flatMap { resolved($0.type, in: $0.file) }
         case .unwrapped(let optional):
             guard case .written(.optional(let wrapped), let optionalFile)? = resolved(optional, in: file) else {
                 return nil
@@ -136,6 +182,16 @@ struct WrittenTypes {
             return .nominal(only)
         }
         return writtenType(at: position, in: file, of: .typealias)
+    }
+
+    /// The type of the element `name` labels in `type`, a tuple type, and the file it is written in.
+    private func element(named name: String, of type: Resolved?) -> (type: TypeEvidence, file: FileID)? {
+        guard case .written(.tuple(let elements), let file)? = type,
+            let element = elements.first(where: { $0.label == name })
+        else {
+            return nil
+        }
+        return (element.type, file)
     }
 
     /// The type of the value named at `position` in `file`: the written type of the variable or property the store
