@@ -59,6 +59,12 @@ let package = Package(
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
+            name: "SwifferyTests",
+            dependencies: ["IndexStoreReader"],
+            exclude: ["Fixtures"],
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
+        .testTarget(
             name: "ReachabilityTests",
             dependencies: ["IndexStoreReader", "Reachability", "ResourceReferences", "SourceFacts"],
             exclude: ["Fixtures"],

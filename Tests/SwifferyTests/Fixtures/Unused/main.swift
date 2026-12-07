@@ -1,0 +1,3 @@
+func unused() {}
+
+print("unused")

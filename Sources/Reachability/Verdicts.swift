@@ -108,11 +108,19 @@ public struct Verdicts: Sendable, Equatable {
         }
     }
 
-    /// What `swiffery scan` and `swiffery combine` print: a section for each kind of finding, less the findings in
-    /// files `excluded` matches.
-    public func report(excluding excluded: [Glob] = []) -> String {
-        let findings = findings.filter { finding in !excluded.contains { $0.matches(finding.path) } }
-        return Finding.Kind.allCases.map { kind in
+    /// The report, less the findings in files `excluded` matches.
+    public func report(excluding excluded: [Glob] = []) -> Report {
+        Report(findings: findings.filter { finding in !excluded.contains { $0.matches(finding.path) } })
+    }
+}
+
+/// What `swiffery scan` and `swiffery combine` print: a section for each kind of finding.
+public struct Report: Equatable, Sendable, CustomStringConvertible {
+    /// What the report lists, sorted.
+    public let findings: [Finding]
+
+    public var description: String {
+        Finding.Kind.allCases.map { kind in
             "\(kind.title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
         }.joined(separator: "\n")
     }
