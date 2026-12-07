@@ -15,7 +15,6 @@ extension FileFacts {
             clauses: clauses.clauses,
             directives: Directive.all(in: tree, locations, written: written, declarations: declarations),
             hasTopLevelCode: collector.hasTopLevelCode,
-            selectors: collector.selectors,
             sugaredTypeCalls: collector.sugaredTypeCalls,
             memberNames: collector.memberNames)
     }

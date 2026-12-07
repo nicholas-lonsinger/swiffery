@@ -314,17 +314,41 @@ enum Rules {
         "objc", "IBAction", "IBOutlet", "IBInspectable", "IBSegueAction", "NSManaged", "GKInspectable",
     ]
 
-    /// A member visible to Objective-C lives with its type: a selector, key-value coding or Interface Builder can name
-    /// it by string. The store gives a `c:` USR to each member the compiler exposes in a non-generic class that
-    /// inherits from `NSObject`; in any other class, an attribute that exposes it marks it. The names the compiler
-    /// checks, `#selector` and `#keyPath`, are references the store records.
+    /// Whether Objective-C can name `symbol` by string — a selector, key-value coding, Interface Builder, a scripting
+    /// definition — where the store records no reference. The store gives a `c:` USR to a non-generic class that
+    /// inherits from `NSObject` and to each member the compiler exposes in one; in any other class, an attribute marks
+    /// it: one that exposes it, or for a method, property or initializer, `@objc` on its extension or `@objcMembers`
+    /// on its class or a superclass, which this takes to expose it whether or not it is `@nonobjc` or Objective-C can
+    /// represent its type.
+    static func isExposedToObjectiveC(_ symbol: SymbolID, _ codebase: Codebase) -> Bool {
+        let model = codebase.model
+        func carries(_ id: SymbolID, _ attributes: Set<String>) -> Bool {
+            codebase.declarations[id].contains { $0.attributes.contains { attributes.contains($0.name) } }
+        }
+        if model.symbols[symbol].info.usr.hasPrefix("c:") || carries(symbol, objcAttributes) {
+            return true
+        }
+        guard objcMemberKinds.contains(model.symbols[symbol].info.kind), let parent = model.symbols[symbol].parent,
+            let type = model.enclosingType(of: symbol), model.symbols[type].info.kind == .class,
+            !model.symbols[type].info.usr.hasPrefix("c:")
+        else {
+            return false
+        }
+        return (model.symbols[parent].info.kind == .extension && carries(parent, ["objc"]))
+            || sequence(first: type, next: model.superclass(of:)).contains { carries($0, ["objcMembers"]) }
+    }
+
+    /// The kinds of member that `@objcMembers`, or `@objc` on an extension, exposes.
+    private static let objcMemberKinds: Set<SymbolKind> = [
+        .instanceMethod, .classMethod, .staticMethod, .instanceProperty, .classProperty, .staticProperty, .constructor,
+    ]
+
+    /// A member visible to Objective-C lives with its type. The names the compiler checks, `#selector` and `#keyPath`,
+    /// are references the store records.
     static func objcMembers(_ codebase: Codebase, into graph: inout RetentionGraph) {
         let model = codebase.model
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
-            let isExposed =
-                symbol.info.usr.hasPrefix("c:")
-                || codebase.declarations[id].contains { $0.attributes.contains { objcAttributes.contains($0.name) } }
-            if isExposed, let type = model.enclosingType(of: id) {
+            if isExposedToObjectiveC(id, codebase), let type = model.enclosingType(of: id) {
                 graph.keep(id, aliveWith: type, for: .running)
             }
         }
