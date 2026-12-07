@@ -128,22 +128,25 @@ public struct ContentMismatch: Error {
 }
 
 /// Where in a first-party file something is written: its path relative to the root, its components joined by `/`,
-/// and a position.
+/// and a position; for a declaration only the compiler writes, which one, as it can write several at one position.
 struct PathPosition: Hashable, Comparable, Sendable, CustomStringConvertible {
     let path: String
     let position: Position
+    /// The digest of the USR of the declaration only the compiler writes that it names.
+    let compilerWritten: UInt64?
 
     var description: String {
-        "\(path):\(position.line):\(position.column)"
+        "\(path):\(position.line):\(position.column)" + (compilerWritten.map { " \($0)" } ?? "")
     }
 
-    init(path: String, _ position: Position) {
+    init(path: String, _ position: Position, compilerWritten: UInt64? = nil) {
         self.path = path
         self.position = position
+        self.compilerWritten = compilerWritten
     }
 
     static func < (lhs: PathPosition, rhs: PathPosition) -> Bool {
-        (lhs.path, lhs.position) < (rhs.path, rhs.position)
+        (lhs.path, lhs.position, lhs.compilerWritten ?? 0) < (rhs.path, rhs.position, rhs.compilerWritten ?? 0)
     }
 }
 

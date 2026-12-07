@@ -594,8 +594,10 @@ extension SeededGenerator {
             }
         }
         let subjects = ["class property 'p'", "static property 'p'", "struct 'S'"]
-        // The places the report can list, and one in each file it cannot.
-        let ruled = declared + Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: 4, column: 1)) }
+        // The places the report can list, one in each file it cannot, and two the compiler writes at one position.
+        let ruled =
+            declared + Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: 4, column: 1)) }
+            + [1, 2].map { PathPosition(path: Self.paths[0], Position(line: 5, column: 1), compilerWritten: $0) }
         func declarationRules() -> KeepRules {
             KeepRules(
                 rules: entries({ some(ruled, most: 2) }) { _ in some(ruled, most: 2).union([pick(ruled)]) },

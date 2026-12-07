@@ -4,34 +4,40 @@ import Testing
 
 @testable import Reachability
 
-/// Builds of one generated checkout, each taken from its retention graph to its verdict file by the scan's own
+/// Builds of one checkout, each taken from its retention graph to its verdict file by the scan's own
 /// pipeline, then combined, against one traversal of every build's graph together: a build that compiles every clause,
 /// in which a rule needed only to run its keepers binds only the build whose own code keeps them alive.
 struct CombiningGraphsTests {
     @Test func combiningBuildsReportsWhatOneTraversalOfTheirGraphsShows() throws {
+        for (checkout, builds) in Checkout.rarelyDrawn {
+            try expectCombinedFindingsAreTheOracles(checkout, builds)
+        }
         var generator = SeededGenerator(seed: 0x96a9)
         for _ in 0..<10000 {
             let checkout = generator.checkout()
             let builds = (0..<Int.random(in: 1...3, using: &generator)).map { _ in generator.build(of: checkout) }
-            let files = try builds.map { build in
-                try Verdicts(decoding: checkout.verdicts(of: build).encoded(), from: "build.json")
-            }
-            let combined = try files.dropFirst().reduce(files[0]) { try $0.combined(with: $1) }
-            let oracle = Oracle(checkout: checkout, builds: builds)
-            let isEveryClauseCompiled = checkout.clauses.indices.allSatisfy { clause in
-                builds.contains { $0.compiled.contains(clause) }
-            }
-            if isEveryClauseCompiled {
-                #expect(combined.findings == oracle.findings, "\(checkout)\n\(builds)")
-            } else {
-                // Code no build compiled may keep alive what the oracle compiles it to keep, and the combination leaves
-                // that undecided; what it reports unused or used only by tests, the oracle shows is.
-                let sections = oracle.sections(ignoring: Set(checkout.ignores.indices))
-                for finding in combined.findings where [.unused, .usedOnlyByTestsOrDebugCode].contains(finding.kind) {
-                    let section = sections[finding.declaration] ?? nil
-                    #expect(
-                        section == .unused || section == finding.kind, "\(finding)\n\(checkout)\n\(builds)")
-                }
+            try expectCombinedFindingsAreTheOracles(checkout, builds)
+        }
+    }
+
+    private func expectCombinedFindingsAreTheOracles(_ checkout: Checkout, _ builds: [Build]) throws {
+        let files = try builds.map { build in
+            try Verdicts(decoding: checkout.verdicts(of: build).encoded(), from: "build.json")
+        }
+        let combined = try files.dropFirst().reduce(files[0]) { try $0.combined(with: $1) }
+        let oracle = Oracle(checkout: checkout, builds: builds)
+        let isEveryClauseCompiled = checkout.clauses.indices.allSatisfy { clause in
+            builds.contains { $0.compiled.contains(clause) }
+        }
+        if isEveryClauseCompiled {
+            #expect(combined.findings == oracle.findings, "\(checkout)\n\(builds)")
+        } else {
+            // Code no build compiled may keep alive what the oracle compiles it to keep, and the combination leaves
+            // that undecided; what it reports unused or used only by tests, the oracle shows is.
+            let sections = oracle.sections(ignoring: Set(checkout.ignores.indices))
+            for finding in combined.findings where [.unused, .usedOnlyByTestsOrDebugCode].contains(finding.kind) {
+                let section = sections[finding.declaration] ?? nil
+                #expect(section == .unused || section == finding.kind, "\(finding)\n\(checkout)\n\(builds)")
             }
         }
     }
@@ -159,7 +165,8 @@ private struct Checkout: CustomStringConvertible {
                         Placing.Declaration.Definition(
                             place: place(of: index), isImplicit: false, ships: ships(declaration.clause))
                     ],
-                    isListable: declaration.isListed, whole: whole, isInTestModules: build.isTest(declaration))
+                    isListable: declaration.isListed, whole: whole, isInTestModules: build.isTest(declaration),
+                    usr: "d\(index)")
             },
             paths: Self.paths)
         func root(_ declaration: Int) -> Traversals.Root {
@@ -185,6 +192,32 @@ private struct Checkout: CustomStringConvertible {
             directives: judged.directives, ignored: judged.ignored,
             publicKeywords: PublicKeywords(judged: [:], rules: KeepRules(), ignored: [:]), ignores: [:], notes: [])
     }
+}
+
+extension Checkout {
+    /// Checkouts with their builds that a run of the generator draws too rarely to meet.
+    static let rarelyDrawn: [(Checkout, [Build])] = [
+        // An unlisted declaration, as an extension, that code no build compiled names, keeping a declaration alive
+        // with one only the other build keeps alive, in a clause only the first build compiles: no build's verdicts
+        // show the declaration may be kept, and only the first build's file shows the extension undecided.
+        (
+            Checkout(
+                declarations: [
+                    Declaration(kind: .listed, type: nil, clause: nil, module: 0),
+                    Declaration(kind: .unlisted, type: nil, clause: nil, module: 0),
+                    Declaration(kind: .listed, type: nil, clause: 1, module: 0),
+                ],
+                code: [
+                    Code(keepers: [0], kept: 1, purpose: .compiling, clause: 0),
+                    Code(keepers: [1, 0], kept: 2, purpose: .compiling, clause: 1),
+                ],
+                clauses: [false, false], ignores: []),
+            [
+                Build(compiled: [1], testModules: 3, roots: []),
+                Build(compiled: [], testModules: 3, roots: [0]),
+            ]
+        )
+    ]
 }
 
 /// What one build of a checkout compiles and runs.
@@ -300,8 +333,7 @@ private struct Oracle {
                 let binds =
                     !shipping
                     || compiling.contains { build in
-                        (code.keepers.count == 2 || checkout.ships(code.clause))
-                            && checkout.ships(checkout.declarations[code.kept].clause)
+                        checkout.ships(code.clause) && checkout.ships(checkout.declarations[code.kept].clause)
                             && code.keepers.allSatisfy { keeper in
                                 let written = checkout.declarations[keeper]
                                 return checkout.ships(written.clause) && (builds != nil || !build.isTest(written))
@@ -371,16 +403,19 @@ extension SeededGenerator {
             let kept = Int.random(in: declarations.indices, using: &self)
             let written = (keepers + [kept]).compactMap { declarations[$0].clause }
             // A module uses only its own and lower ones', and code in a clause names only what that clause or no
-            // clause declares.
+            // clause declares. A pair's code is the declaration it keeps — an extension declaring a conformance, a
+            // member overriding or witnessing — which names both keepers.
+            let isPair = keepers.count == 2
             guard !keepers.contains(kept), Set(keepers).count == keepers.count,
-                keepers.allSatisfy({ declarations[$0].module >= declarations[kept].module }), Set(written).count <= 1
+                keepers.allSatisfy({ declarations[$0].module >= declarations[kept].module }), Set(written).count <= 1,
+                !isPair || written.first == declarations[kept].clause
             else {
                 continue
             }
             code.append(
                 Checkout.Code(
                     keepers: keepers, kept: kept, purpose: chance(25) ? .running : .compiling,
-                    clause: written.first ?? clause()))
+                    clause: isPair ? written.first : written.first ?? clause()))
         }
         let ignores = (0..<Int.random(in: 0...2, using: &self)).map { _ in
             Array(

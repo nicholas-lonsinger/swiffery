@@ -35,6 +35,8 @@ _ = ConvenienceBase(count: 1)
 _ = callerOfIgnored()
 _ = Coded(rawValue: 0)
 _ = Iterated.allCases
+_ = InheritsPair()
+constructsInheritedPair()
 
 #if NEITHER
 _ = undecidedOnTheRight()

@@ -1,13 +1,16 @@
+import Foundation
 import SourceFacts
 
 /// Where a build's declarations are written, as its verdict file names them, and what its traversals show there.
 ///
 /// A declaration is named by where it is written, and a part of one — an accessor, a deinitializer, a parameter, a
 /// generic parameter — by the declaration it is a part of: a part's code is compiled while its declaration's is, and
-/// the report deletes the two together.
+/// the report deletes the two together. One only the compiler writes is named by its position and the digest of its
+/// USR, as the compiler writes several at one position, such as the initializers a subclass inherits.
 ///
-/// Several declarations can be written at one place, as a file's in two modules and the members the compiler writes at
-/// a type's name: a view shows the place as alive as the most alive of them.
+/// Several declarations can be written at one place, as a file's in two modules: a view shows the place as alive as
+/// the most alive of them. A listed place shows the declarations the compiler writes at its position too, which the
+/// report deletes with it.
 struct Placing {
     /// A declaration as its place and its verdict need it.
     struct Declaration {
@@ -27,11 +30,20 @@ struct Placing {
         let whole: SymbolID?
         /// Whether every module that defines it is a test module.
         let isInTestModules: Bool
+        /// What names it, with its position, when only the compiler writes it.
+        let usr: String
 
         /// Whether a build without `DEBUG` may compile it: it is outside the analyzed code, or a definition ships.
         var ships: Bool {
             definitions.isEmpty || definitions.contains(where: \.ships)
         }
+    }
+
+    /// A place a verdict file names: where a declaration is written, and for one only the compiler writes, the digest
+    /// of its USR.
+    private struct Place: Hashable {
+        let position: FilePosition
+        let compilerWritten: UInt64?
     }
 
     /// What a build shows of its declarations, at their places, with no directive, and what its ignore directives
@@ -50,17 +62,17 @@ struct Placing {
     /// The path of each file, relative to the root.
     private let paths: [String]
     /// The place each declaration is named by; `nil` outside the analyzed code.
-    private let places: [FilePosition?]
-    /// Every declaration defined at each place.
+    private let places: [Place?]
+    /// Every declaration defined at each position a finding can name, those the compiler writes included.
     private let declared: [FilePosition: [SymbolID]]
-    /// The declarations at each place a finding can name.
+    /// The declarations at each position a finding can name.
     private let listed: [FilePosition: [SymbolID]]
-    /// Every other place a declaration is named by: an extension's, or one only the compiler writes at, as a macro's
-    /// expansion.
-    private let unlisted: Set<FilePosition>
+    /// Every other place a declaration is named by, with the declarations it names: an extension's, or a declaration's
+    /// only the compiler writes.
+    private let unlisted: [Place: [SymbolID]]
     /// Whether what is written at each place is production code: a build without `DEBUG` may compile it, and a
     /// declaration there is outside the test modules.
-    private let isProduction: [FilePosition: Bool]
+    private let isProduction: [Place: Bool]
 
     init(_ declarations: [Declaration], paths: [String]) {
         self.declarations = declarations
@@ -77,27 +89,41 @@ struct Placing {
                 }
             }
         }
-        func written(_ id: SymbolID) -> FilePosition? {
+        func place(_ id: SymbolID) -> Place? {
             let definitions = declarations[id].definitions
-            return (definitions.first { !$0.isImplicit } ?? definitions.first)?.place
+            guard let written = definitions.first(where: { !$0.isImplicit }) else {
+                return definitions.first.map { definition in
+                    Place(
+                        position: definition.place,
+                        compilerWritten: ContentDigest(of: Data(declarations[id].usr.utf8)).value)
+                }
+            }
+            return Place(position: written.place, compilerWritten: nil)
         }
         places = declarations.indices.map { id in
             var named = id
-            while let whole = declarations[named].whole, written(whole) != nil {
+            while let whole = declarations[named].whole, place(whole) != nil {
                 named = whole
             }
-            return written(named)
+            return place(named)
         }
-        var isProduction: [FilePosition: Bool] = [:]
-        for (place, symbols) in listed {
-            isProduction[place] = ships[place]! && !symbols.allSatisfy { declarations[$0].isInTestModules }
+        var isProduction: [Place: Bool] = [:]
+        for (position, symbols) in listed {
+            isProduction[Place(position: position, compilerWritten: nil)] =
+                ships[position]! && !symbols.allSatisfy { declarations[$0].isInTestModules }
         }
-        let unlisted = Set(places.lazy.compactMap(\.self).filter { listed[$0] == nil })
-        for place in unlisted {
-            let here = declared[place]!
+        var unlisted: [Place: [SymbolID]] = [:]
+        for (id, place) in places.enumerated() {
+            if let place, place.compilerWritten != nil || listed[place.position] == nil {
+                unlisted[place, default: []].append(id)
+            }
+        }
+        for (place, here) in unlisted {
             isProduction[place] =
                 here.contains { !declarations[$0].isInTestModules }
-                && here.contains { id in declarations[id].definitions.contains { $0.place == place && $0.ships } }
+                && here.contains { id in
+                    declarations[id].definitions.contains { $0.place == place.position && $0.ships }
+                }
         }
         self.declared = declared
         self.listed = listed
@@ -122,15 +148,15 @@ struct Placing {
         let with = traversals.liveness(from: roots + ignores.flatMap(\.roots))
         var verdicts: [PathPosition: DeclarationVerdict] = [:]
         verdicts.reserveCapacity(listed.count)
-        for place in listed.keys {
-            verdicts[pathPosition(place)] = verdict(
-                of: place, without, subject: subject, enclosingType: enclosingType, clausePlace: clausePlace)
+        for position in listed.keys {
+            verdicts[pathPosition(Place(position: position, compilerWritten: nil))] = verdict(
+                of: position, without, subject: subject, enclosingType: enclosingType, clausePlace: clausePlace)
         }
         let rules = rules(
             traversals.graph.rules(for: .compiling), without: without, with: with, clausePlace: clausePlace)
         let directives = raises(
-            at: Array(listed.keys) + unlisted, from: { values(of: $0, without) }, to: { values(of: $0, with) },
-            clausePlace: clausePlace)
+            at: listed.keys.map { Place(position: $0, compilerWritten: nil) } + unlisted.keys,
+            from: { values(of: $0, without) }, to: { values(of: $0, with) }, clausePlace: clausePlace)
         var ignored: [IgnoreSite: Raises] = [:]
         for (index, ignore) in ignores.enumerated() {
             let marks = traversals.keepAlive(from: ignore.roots, in: &without)
@@ -146,9 +172,9 @@ struct Placing {
             withDirectives: with)
     }
 
-    /// How alive `view` shows the declarations defined at a place to be together: the most any of them is.
-    private func standing(of place: FilePosition, in view: AlivenessView) -> Aliveness<ClauseID> {
-        let declarations = declared[place]!
+    /// How alive `view` shows the declarations a place names to be together: the most any of them is.
+    private func standing(of place: Place, in view: AlivenessView) -> Aliveness<ClauseID> {
+        let declarations = unlisted[place] ?? declared[place.position]!
         if declarations.contains(where: view.isKeptAlive) {
             return .alive
         }
@@ -158,7 +184,7 @@ struct Placing {
 
     /// What each view of `liveness` shows of a place: what ships keeps nothing alive that is not production code.
     private func values(
-        of place: FilePosition, _ liveness: Liveness
+        of place: Place, _ liveness: Liveness
     ) -> (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>) {
         (
             isProduction[place] == false ? .dead : standing(of: place, in: liveness.shipping),
@@ -173,12 +199,13 @@ struct Placing {
     /// not compile may raise it. Tests and debug-only code are used when something compiled keeps a declaration there
     /// alive, and else unused, undecided while code the store did not compile may keep it alive.
     private func verdict(
-        of place: FilePosition, _ liveness: Liveness, subject: (SymbolID) -> String,
+        of position: FilePosition, _ liveness: Liveness, subject: (SymbolID) -> String,
         enclosingType: (SymbolID) -> SymbolID?, clausePlace: (ClauseID) -> PathPosition
     ) -> DeclarationVerdict {
         let use: DeclarationVerdict.Use
         let mayUse: Set<ClauseID>
         let mayUseInTestsOrDebugCode: Set<ClauseID>
+        let place = Place(position: position, compilerWritten: nil)
         let (shipping, anywhere) = values(of: place, liveness)
         if isProduction[place]! {
             if shipping == .alive {
@@ -195,7 +222,7 @@ struct Placing {
         return .listed(
             use, mayUse: Set(mayUse.map(clausePlace)),
             mayUseInTestsOrDebugCode: Set(mayUseInTestsOrDebugCode.map(clausePlace)),
-            subject: listed[place]!.map(subject).min()!, within: within(place, enclosingType))
+            subject: listed[position]!.map(subject).min()!, within: within(position, enclosingType))
     }
 
     /// The listed places of the types the declarations at a listed place are members of, directly or not.
@@ -206,7 +233,7 @@ struct Placing {
             while let type = enclosing {
                 for definition in declarations[type].definitions where !definition.isImplicit {
                     if listed[definition.place] != nil {
-                        types.insert(pathPosition(definition.place))
+                        types.insert(pathPosition(Place(position: definition.place, compilerWritten: nil)))
                     }
                 }
                 enclosing = enclosingType(type)
@@ -224,12 +251,12 @@ struct Placing {
     /// itself does, with and without the ignore directives: a declaration more alive at one place keeps nothing for
     /// another there. In what ships, a rule holds only where this build ships its keepers' code: a keeper in a test
     /// module, or debug-only, leaves it out, as another build that ships the same declaration gives the rules of the
-    /// code it ships.
+    /// code it ships. A declaration only the compiler writes at a listed place keeps the place, which shows it.
     private func rules(
         _ rules: [RetentionGraph.Rule], without: Liveness, with: Liveness, clausePlace: (ClauseID) -> PathPosition
     ) -> DeclarationRules {
-        var held: [FilePosition: [(shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)]] = [:]
-        func holds(_ place: FilePosition) -> [(shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)] {
+        var held: [Place: [(shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)]] = [:]
+        func holds(_ place: Place) -> [(shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)] {
             if let values = held[place] {
                 return values
             }
@@ -238,20 +265,20 @@ struct Placing {
             return values
         }
 
-        var shipping: [Set<FilePosition>: Set<FilePosition>] = [:]
-        var anywhere: [Set<FilePosition>: Set<FilePosition>] = [:]
+        var shipping: [Set<Place>: Set<Place>] = [:]
+        var anywhere: [Set<Place>: Set<Place>] = [:]
         for rule in rules {
             guard let kept = places[rule.kept] else {
                 continue
             }
             // The places of the keepers the view does not keep alive, if the rule is carried there.
             func keepers(
-                _ views: [AlivenessView], _ value: (FilePosition) -> [Aliveness<ClauseID>], onlyShipped: Bool
-            ) -> Set<FilePosition>? {
+                _ views: [AlivenessView], _ value: (Place) -> [Aliveness<ClauseID>], onlyShipped: Bool
+            ) -> Set<Place>? {
                 guard !views[0].isKeptAlive(rule.kept), value(kept)[0] != .alive else {
                     return nil
                 }
-                var keepers = Set<FilePosition>()
+                var keepers = Set<Place>()
                 for keeper in rule.keepers where !views[0].isKeptAlive(keeper) {
                     // Every declaration outside the analyzed code, the only kind with no place, is alive.
                     let place = places[keeper]!
@@ -276,15 +303,25 @@ struct Placing {
                 shipping[keepers, default: []].insert(kept)
             }
         }
+        for place in unlisted.keys where place.compilerWritten != nil && listed[place.position] != nil {
+            let listedPlace = Place(position: place.position, compilerWritten: nil)
+            let (shippingValue, anywhereValue) = values(of: listedPlace, without)
+            if anywhereValue != .alive {
+                anywhere[[place], default: []].insert(listedPlace)
+            }
+            if shippingValue != .alive, isProduction[place]! {
+                shipping[[place], default: []].insert(listedPlace)
+            }
+        }
 
         func keepRules(
-            _ rules: [Set<FilePosition>: Set<FilePosition>], _ value: (FilePosition) -> Aliveness<ClauseID>
+            _ rules: [Set<Place>: Set<Place>], _ value: (Place) -> Aliveness<ClauseID>
         ) -> KeepRules {
             var carried = Dictionary(
                 rules.map { (Set($0.key.map(pathPosition)), Set($0.value.map(pathPosition))) },
                 uniquingKeysWith: { $0.union($1) })
             var untilCompiled: [Set<PathPosition>: Set<PathPosition>] = [:]
-            for place in unlisted {
+            for place in unlisted.keys {
                 switch value(place) {
                 case .dead:
                     break
@@ -303,9 +340,9 @@ struct Placing {
 
     /// What `after` shows of `places` above what `before` does, in each view.
     private func raises(
-        at places: some Sequence<FilePosition>,
-        from before: (FilePosition) -> (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>),
-        to after: (FilePosition) -> (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>),
+        at places: some Sequence<Place>,
+        from before: (Place) -> (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>),
+        to after: (Place) -> (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>),
         clausePlace: (ClauseID) -> PathPosition
     ) -> Raises {
         var raises = Raises()
@@ -321,8 +358,9 @@ struct Placing {
         return raises
     }
 
-    private func pathPosition(_ place: FilePosition) -> PathPosition {
-        PathPosition(path: paths[place.file], place.position)
+    private func pathPosition(_ place: Place) -> PathPosition {
+        PathPosition(
+            path: paths[place.position.file], place.position.position, compilerWritten: place.compilerWritten)
     }
 }
 

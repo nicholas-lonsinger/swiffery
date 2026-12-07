@@ -179,7 +179,7 @@ private struct Listing {
                 whole: isPart ? symbol.parent : nil,
                 isInTestModules: symbol.definitions.allSatisfy {
                     model.records[$0.location.record].modules.allSatisfy(testModules.contains)
-                })
+                }, usr: info.usr)
         }
     }
 

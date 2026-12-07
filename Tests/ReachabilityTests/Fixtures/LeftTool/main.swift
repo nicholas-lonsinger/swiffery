@@ -36,6 +36,7 @@ _ = InheritsConvenience(label: "left")
 _ = SplitHolder().leftOnly()
 _ = Holding()
 _ = compares()
+_ = InheritsPair()
 
 func unusedInLeftTool() {} // expect left: unused function 'unusedInLeftTool()' // expect combined: unused function 'unusedInLeftTool()'
 

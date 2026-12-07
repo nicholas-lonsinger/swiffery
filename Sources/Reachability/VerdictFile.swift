@@ -33,10 +33,10 @@ extension Verdicts {
         let ignores: [IgnoreVerdict] = [.superfluous, .needed]
         let places: [Finding.Place] = [.file, .line(1), .position(line: 1, column: 2)]
         let declarationPlaces = declarations.map { _ in place() }
-        let ruled = [place(), place()]
+        let ruled = [place(), place(), PathPosition(path: "a/b.swift", place().position, compilerWritten: 1)]
         func rules() -> KeepRules {
             KeepRules(
-                rules: [[]: [ruled[0]], [ruled[0], declarationPlaces[0]]: [ruled[1]]],
+                rules: [[]: [ruled[0], ruled[2]], [ruled[0], declarationPlaces[0]]: [ruled[1]]],
                 untilCompiled: [[place()]: [ruled[1]]])
         }
         func raises() -> Raises {
@@ -205,13 +205,16 @@ private struct VerdictFile: Codable {
         let path: UInt32
         let line: UInt32
         let column: UInt32
+        /// The digest of the USR of the declaration only the compiler writes that it names.
+        let compilerWritten: UInt64?
 
         var description: String {
-            "[\(path),\(line),\(column)]"
+            "[\(path),\(line),\(column)" + (compilerWritten.map { ",\($0)" } ?? "") + "]"
         }
 
         static func < (lhs: At, rhs: At) -> Bool {
-            (lhs.path, lhs.line, lhs.column) < (rhs.path, rhs.line, rhs.column)
+            (lhs.path, lhs.line, lhs.column, lhs.compilerWritten ?? 0)
+                < (rhs.path, rhs.line, rhs.column, rhs.compilerWritten ?? 0)
         }
 
         init(from decoder: any Decoder) throws {
@@ -219,15 +222,18 @@ private struct VerdictFile: Codable {
             path = try container.decode(UInt32.self)
             line = try container.decode(UInt32.self)
             column = try container.decode(UInt32.self)
+            compilerWritten = container.isAtEnd ? nil : try container.decode(UInt64.self)
             guard container.isAtEnd else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "a place holds three numbers")
+                throw DecodingError.dataCorruptedError(
+                    in: container, debugDescription: "a place holds three or four numbers")
             }
         }
 
-        init(path: Int, _ position: Position) {
+        init(path: Int, _ position: Position, compilerWritten: UInt64?) {
             self.path = UInt32(path)
             line = UInt32(position.line)
             column = UInt32(position.column)
+            self.compilerWritten = compilerWritten
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -235,6 +241,9 @@ private struct VerdictFile: Codable {
             try container.encode(path)
             try container.encode(line)
             try container.encode(column)
+            if let compilerWritten {
+                try container.encode(compilerWritten)
+            }
         }
     }
 
@@ -429,7 +438,7 @@ private struct VerdictFile: Codable {
         let paths = named.sorted()
         let indices = Dictionary(uniqueKeysWithValues: paths.enumerated().map { ($1, $0) })
         func at(_ place: PathPosition) -> At {
-            At(path: indices[place.path]!, place.position)
+            At(path: indices[place.path]!, place.position, compilerWritten: place.compilerWritten)
         }
         func sorted(_ places: some Sequence<PathPosition>) -> Distinct<At> {
             Distinct(Set(places.lazy.map(at)))
@@ -545,7 +554,9 @@ private struct VerdictFile: Codable {
             return files[Int(index)].path
         }
         func place(_ at: At) throws -> PathPosition {
-            PathPosition(path: try path(at.path), Position(line: Int(at.line), column: Int(at.column)))
+            PathPosition(
+                path: try path(at.path), Position(line: Int(at.line), column: Int(at.column)),
+                compilerWritten: at.compilerWritten)
         }
         func places(_ ats: Distinct<At>) throws -> Set<PathPosition> {
             Set(try ats.elements.map(place))

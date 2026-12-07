@@ -52,3 +52,21 @@ public final class InheritsConvenience: ConvenienceBase { // expect right: unuse
         super.init(count: count)
     }
 }
+
+// Two initializers a subclass inherits, which the compiler writes at one place: both builds construct the subclass with
+// one, and only the left build compiles a call of the other, in a function only the right build's tool calls.
+open class InheritedPair {
+    public init() {}
+
+    public init(count: Int) { // expect left: unused initializer 'init(count:)' // expect right: undecided initializer 'init(count:)' // expect combined: redundant-public public initializer 'init(count:)'
+        _ = count
+    }
+}
+
+public final class InheritsPair: InheritedPair {}
+
+public func constructsInheritedPair() { // expect left: unused function 'constructsInheritedPair()'
+    #if LEFT
+    _ = InheritsPair(count: 1)
+    #endif
+}
