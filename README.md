@@ -1,5 +1,7 @@
 # swiffery
 
+swiffery finds unused code in Swift projects, on macOS, Linux and Windows. It reads what a build recorded in its index store, with the source files that build compiled, and reports what nothing needs.
+
 `swiffery scan` reads the index store a build wrote and the first-party source files it compiled, and lists, a section each, the Swift declarations nothing uses; those a release build may compile that only tests or debug-only code use; those the store gives no verdict on, as code its build did not compile may use them; the parameters of used functions that their bodies do not use; the imports of first-party modules a file does not need; the `public` and `open` keywords nothing outside their declarations' modules needs; the `// swiffery:ignore` directives that change no other finding; and the `// swiffery:` comments that nothing takes or that are malformed:
 
 ```
@@ -38,3 +40,27 @@ The scan reads the store as it is, and a store an incremental build wrote can ho
 `SourceFacts` reads from one Swift file's text what the store leaves out: declarations with their attributes, modifiers, interfaces and `#if` clauses, parameters and whether bodies use them, imports, and `// swiffery:` directives.
 
 `swift test` runs the tests. They compile the sources in each test target's `Fixtures` with that `swiftc` and read the store it writes.
+
+## Getting swiffery
+
+Each [release](../../releases) carries an archive per platform, holding the `swiffery` executable and `LICENSE`, and a `SHA256SUMS` file with each archive's SHA-256:
+
+| Archive | Runs on |
+|---|---|
+| `swiffery-<tag>-macos-universal.tar.gz` | macOS 12 or later, on Apple silicon and Intel |
+| `swiffery-<tag>-linux-x86_64.tar.gz` | Linux on x86_64 |
+| `swiffery-<tag>-linux-aarch64.tar.gz` | Linux on aarch64 |
+
+In the directory holding `SHA256SUMS` and the archives you downloaded, `shasum -a 256 --check --ignore-missing SHA256SUMS` checks them; `sha256sum` takes the same options. The macOS executable is not notarized.
+
+To build it instead on macOS or Linux, `swift build -c release` with Swift 6.4 writes it into `.build/release`.
+
+## What it needs to run
+
+`swiffery` reads a store with the `libIndexStore` of a Swift toolchain, which Xcode and the toolchains swift.org publishes include: by default that of the first `swiftc` on `PATH`, or the file `--index-store-library` names. It needs, besides, the index store a build wrote, as a debug build by Xcode or `swift build` writes one, and the source files at the paths the store records.
+
+The Linux executables link the Swift standard library and Foundation statically, and load glibc 2.38 or later, `libstdc++` and `libxml2.so.2`, which Ubuntu 24.04's `libxml2` package installs.
+
+## License
+
+swiffery is licensed under the [Apache License 2.0](LICENSE). `Sources/CIndexStore/indexstore` holds a header from the LLVM Project, licensed under the Apache License 2.0 with LLVM Exceptions in its `LICENSE.TXT`.

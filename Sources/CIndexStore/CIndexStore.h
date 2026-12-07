@@ -1,6 +1,8 @@
 #ifndef SWIFFERY_CINDEXSTORE_H
 #define SWIFFERY_CINDEXSTORE_H
 
+// indexstore/ holds clang/include/indexstore/indexstore.h and clang/LICENSE.TXT of
+// https://github.com/swiftlang/llvm-project at tag swift-6.4.3-RELEASE, unmodified.
 #include "indexstore/indexstore.h"
 
 // The types of the functions the reader resolves at runtime, taken from their
