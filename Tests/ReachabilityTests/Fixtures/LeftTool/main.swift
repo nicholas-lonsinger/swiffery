@@ -39,6 +39,7 @@ _ = compares()
 _ = InheritsPair()
 _ = splitting()
 _ = yieldType()
+_ = Resizer().resize(1, by: 2)
 
 func produced() -> Int {
     let product: Producer.Product = 1

@@ -64,34 +64,33 @@ extension Verdicts {
             subject: codebase.subject(of:), enclosingType: model.enclosingType(of:), clausePlace: codebase.place(of:),
             alongside: { index, liveness in
                 parametersWithIgnore.append(
-                    parameters.verdicts(
-                        reached: liveness.anywhere, ignores: [judgedIgnores[index].0], honouringNames: false))
+                    parameters.verdicts(reached: liveness.anywhere, ignores: [judgedIgnores[index].0]))
             })
-        let parametersWithoutDirectives = parameters.verdicts(
-            reached: judged.withoutDirectives.anywhere, ignores: [], honouringNames: false)
-        let importsWithoutDirectives = listing.importVerdicts(imports.verdicts, ignores: [], honouringDirectives: false)
+        let parametersWithoutDirectives = parameters.verdicts(reached: judged.withoutDirectives.anywhere, ignores: [])
+        let importsWithoutDirectives = listing.importVerdicts(imports.verdicts, ignores: [])
         var ignored = judged.ignored
         for ((ignore, _), parameters) in zip(judgedIgnores, parametersWithIgnore) {
-            let site = listing.site(of: ignore.directive, in: ignore.file)
-            ignored[site]!.parameters = parameters.raised(over: parametersWithoutDirectives)
-            ignored[site]!.imports = listing.importVerdicts(
-                imports.verdicts, ignores: [ignore], honouringDirectives: false
-            ).raised(over: importsWithoutDirectives)
+            let imports = listing.importVerdicts(imports.verdicts, ignores: [ignore])
+            ignored[listing.site(of: ignore.directive, in: ignore.file)]!.needs = Needs(
+                parameters: parameters.raised(over: parametersWithoutDirectives),
+                imports: imports.raised(over: importsWithoutDirectives))
         }
+        let parametersWithIgnores = parameters.verdicts(reached: judged.withDirectives.anywhere, ignores: ignores)
+        let importsWithIgnores = listing.importVerdicts(imports.verdicts, ignores: ignores)
         var directives = judged.directives
-        directives.parameters = parameters.verdicts(
-            reached: judged.withDirectives.anywhere, ignores: ignores, honouringNames: true
-        ).raised(over: parametersWithoutDirectives)
-        directives.imports = listing.importVerdicts(imports.verdicts, ignores: ignores, honouringDirectives: true)
-            .raised(over: importsWithoutDirectives)
+        directives.needs = Needs(
+            parameters: parametersWithIgnores.raised(over: parametersWithoutDirectives),
+            imports: importsWithIgnores.raised(over: importsWithoutDirectives))
+        var exempted = parameters.nameRaises(reached: judged.withDirectives.anywhere).mapValues {
+            Needs(parameters: $0)
+        }
+        for (site, raised) in listing.importDirectiveRaises(imports.verdicts) {
+            exempted[site] = Needs(imports: raised)
+        }
         let publicKeywords = publicAccess.verdicts(
             listed: Set(judged.verdicts.keys),
             ignores: Dictionary(
                 uniqueKeysWithValues: ignores.map { (listing.site(of: $0.directive, in: $0.file), $0) }))
-        var ignoreVerdicts = listing.importIgnoreVerdicts(imports.verdicts)
-        ignoreVerdicts.merge(
-            parameters.nameVerdicts(reached: judged.withDirectives.anywhere, ignores: ignores)
-        ) { $1 }
         var digests = Dictionary(uniqueKeysWithValues: zip(model.files.map(\.path), sources.map(\.digest)))
         for resource in resources {
             digests[resource.path] = resource.digest
@@ -101,12 +100,11 @@ extension Verdicts {
             compiledClauses: codebase.compiledClausePlaces,
             declarations: judged.verdicts,
             declarationRules: judged.rules,
-            parameters: parametersWithoutDirectives,
-            imports: importsWithoutDirectives,
+            needs: Needs(parameters: parametersWithoutDirectives, imports: importsWithoutDirectives),
             directives: directives,
             ignored: ignored,
+            exempted: exempted,
             publicKeywords: publicKeywords.simplified(),
-            ignores: ignoreVerdicts,
             notes: Set(listing.malformedAndUnattachedDirectives() + resources.flatMap(\.notes)))
     }
 }
@@ -210,26 +208,14 @@ private struct Listing {
     }
 
     /// What the store shows of each import it compiled: one it judges unused is unneeded, and one it would but for
-    /// code no compilation compiled is undecided, unless one of `ignores` covers it, or with `honouringDirectives` an
-    /// ignore directive on it, which makes it needed; one it judges used is needed; any other it does not judge.
-    func importVerdicts(
-        _ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore], honouringDirectives: Bool
-    ) -> [PathPosition: Need] {
-        var ignoredImports = Set<ImportUse.Site>()
-        for (file, facts) in codebase.files.enumerated() where honouringDirectives {
-            for directive in facts.directives {
-                if case .import(let index) = directive.effect {
-                    ignoredImports.insert(ImportUse.Site(file: file, index: index))
-                }
-            }
-        }
+    /// code no compilation compiled is undecided, unless one of `ignores` covers it, which makes it needed; one it
+    /// judges used is needed; any other it does not judge.
+    func importVerdicts(_ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore]) -> [PathPosition: Need] {
         let ignores = Dictionary(grouping: ignores, by: \.file)
         var needs: [PathPosition: Need] = [:]
         for (site, verdict) in verdicts {
             let imported = codebase.files[site.file].imports[site.index]
-            let isIgnored =
-                ignoredImports.contains(site)
-                || ignores[site.file]?.contains(where: { $0.covers(imported.range.lowerBound) }) == true
+            let isIgnored = ignores[site.file]?.contains(where: { $0.covers(imported.range.lowerBound) }) == true
             let subject = "import of '\(imported.path[0])'"
             let need: Need
             switch verdict {
@@ -246,31 +232,33 @@ private struct Listing {
             case .reexport, .notJudged:
                 need = .notJudged
             }
-            needs[pathPosition(FilePosition(file: site.file, position: imported.range.lowerBound))] = need
+            needs[place(of: site)] = need
         }
         return needs
     }
 
-    /// Each ignore directive on an import this store compiled: needed when the import is unused, superfluous
-    /// otherwise.
-    func importIgnoreVerdicts(_ verdicts: [ImportUse.Site: ImportUse.Verdict]) -> [IgnoreSite: IgnoreVerdict] {
-        var ignoreVerdicts: [IgnoreSite: IgnoreVerdict] = [:]
+    /// For each ignore directive on an import this store compiled, what it raises of what the store shows: the import
+    /// is needed.
+    func importDirectiveRaises(_ verdicts: [ImportUse.Site: ImportUse.Verdict]) -> [IgnoreSite: [PathPosition: Need]] {
+        var raises: [IgnoreSite: [PathPosition: Need]] = [:]
         for (file, facts) in codebase.files.enumerated() {
             for directive in facts.directives {
                 guard case .import(let index) = directive.effect else {
                     continue
                 }
-                switch verdicts[ImportUse.Site(file: file, index: index)]! {
-                case .notJudged(.notCompiled):
-                    continue
-                case .unused:
-                    ignoreVerdicts[site(of: directive, in: file)] = .needed
-                case .used, .reexport, .undecided, .notJudged:
-                    ignoreVerdicts[site(of: directive, in: file)] = .superfluous
+                let site = ImportUse.Site(file: file, index: index)
+                if verdicts[site] != .notJudged(.notCompiled) {
+                    raises[self.site(of: directive, in: file)] = [place(of: site): .needed]
                 }
             }
         }
-        return ignoreVerdicts
+        return raises
+    }
+
+    /// Where an import is written: at its first token.
+    private func place(of site: ImportUse.Site) -> PathPosition {
+        pathPosition(
+            FilePosition(file: site.file, position: codebase.files[site.file].imports[site.index].range.lowerBound))
     }
 
     /// Where a directive of `file` is, with its text.

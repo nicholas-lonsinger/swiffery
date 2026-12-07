@@ -62,16 +62,27 @@ func takesFromALocalType() -> Int {
 func neverCompiled(value: Int) {}
 #endif
 
-// Nothing about the parameters of a function that is unused, or ignored, is judged, nor so the names.
+// Nothing about the parameters of a function that is unused is judged, nor so the names.
 // swiffery:ignore:parameters value - for a caller to come
 func namedButUnused(value: Int) -> Int { // expect: unused function 'namedButUnused(value:)'
     value
 }
 
-// swiffery:ignore - kept whole // expect: superfluous-ignore
-// swiffery:ignore:parameters value - for a caller to come
+// The ignore, judged alone, keeps the parameter out of the report; the name, judged with it in place, changes nothing.
+// swiffery:ignore - kept whole
+// swiffery:ignore:parameters value - for a caller to come // expect: superfluous-ignore parameter 'value'
 func namedAndIgnored(value: Int) -> Int {
-    value
+    1
+}
+
+// A name keeps out only the parameters of the function it is on.
+// swiffery:ignore:parameters scale - for a caller to come
+func namedScaled(width: Int, scale: Int) -> Int {
+    width
+}
+
+func unnamedScaled(width: Int, scale: Int) -> Int { // expect: parameter 'scale' of 'unnamedScaled(width:scale:)'
+    width
 }
 
 // Only an ignore keeps the function used, so a name whose parameter the body does not use is needed while it does.

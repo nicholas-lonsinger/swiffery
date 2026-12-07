@@ -37,6 +37,7 @@ _ = Coded(rawValue: 0)
 _ = Iterated.allCases
 _ = InheritsPair()
 constructsInheritedPair()
+_ = resizing(Resizer())
 
 #if NEITHER
 _ = undecidedOnTheRight()

@@ -188,9 +188,9 @@ private struct Checkout: CustomStringConvertible {
         return Verdicts(
             digests: Dictionary(uniqueKeysWithValues: Self.paths.map { ($0, ContentDigest(value: 1)) }),
             compiledClauses: Set(build.compiled.map { clausePlace(ClauseID(file: 0, index: $0)) }),
-            declarations: judged.verdicts, declarationRules: judged.rules, parameters: [:], imports: [:],
-            directives: judged.directives, ignored: judged.ignored,
-            publicKeywords: PublicKeywords(judged: [:], rules: KeepRules(), ignored: [:]), ignores: [:], notes: [])
+            declarations: judged.verdicts, declarationRules: judged.rules, needs: Needs(),
+            directives: judged.directives, ignored: judged.ignored, exempted: [:],
+            publicKeywords: PublicKeywords(judged: [:], rules: KeepRules(), ignored: [:]), notes: [])
     }
 }
 

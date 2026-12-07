@@ -30,7 +30,6 @@ extension Verdicts {
             rules: KeepRules(
                 rules: [[]: [keywords[0]], [keywords[0]]: [keywords[1]]], untilCompiled: [[place()]: [keywords[1]]]),
             ignored: [IgnoreSite(place: place(), subject: "s"): [keywords[1]]])
-        let ignores: [IgnoreVerdict] = [.superfluous, .needed]
         let places: [Finding.Place] = [.file, .line(1), .position(line: 1, column: 2)]
         let declarationPlaces = declarations.map { _ in place() }
         let ruled = [place(), place(), PathPosition(path: "a/b.swift", place().position, compilerWritten: 1)]
@@ -39,26 +38,27 @@ extension Verdicts {
                 rules: [[]: [ruled[0], ruled[2]], [ruled[0], declarationPlaces[0]]: [ruled[1]]],
                 untilCompiled: [[place()]: [ruled[1]]])
         }
+        func everyNeed() -> Needs {
+            Needs(
+                parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
+                imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }))
+        }
         func raises() -> Raises {
             func values() -> [PathPosition: Aliveness<PathPosition>] {
                 [place(): .alive, place(): .undecided(by: [place()])]
             }
-            return Raises(
-                shipping: values(), anywhere: values(),
-                parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
-                imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }))
+            return Raises(shipping: values(), anywhere: values(), needs: everyNeed())
         }
         return Verdicts(
             digests: ["a/b.swift": ContentDigest(value: 1)],
             compiledClauses: [place()],
             declarations: Dictionary(uniqueKeysWithValues: zip(declarationPlaces, declarations)),
             declarationRules: DeclarationRules(shipping: rules(), anywhere: rules()),
-            parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
-            imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
+            needs: everyNeed(),
             directives: raises(),
             ignored: [IgnoreSite(place: place(), subject: "s"): raises()],
+            exempted: [IgnoreSite(place: place(), subject: "s"): everyNeed()],
             publicKeywords: publicKeywords,
-            ignores: Dictionary(uniqueKeysWithValues: ignores.map { (IgnoreSite(place: place(), subject: "s"), $0) }),
             notes: Set(
                 Note.Kind.allCases.flatMap { kind in
                     places.map { Note(kind: kind, path: "a/c.plist", place: $0, subject: "s") }
@@ -186,12 +186,12 @@ private struct VerdictFile: Codable {
     var files: [File]
     var compiledClauses: Distinct<At>
     var declarations: Declarations
-    var parameters: Needs
-    var imports: Needs
+    var parameters: NeedList
+    var imports: NeedList
     var directives: Raised
     var ignored: [IgnoreRaises]
+    var exempted: [Exempted]
     var publicKeywords: Keywords
-    var ignores: Ignores
     var notes: [WrittenNote]
 
     struct File: Codable {
@@ -269,7 +269,8 @@ private struct VerdictFile: Codable {
         var mayUseInTestsOrDebugCode: Distinct<At>
     }
 
-    struct Needs: Codable {
+    /// What each parameter, or each import, needs.
+    struct NeedList: Codable {
         var needed: [At] = []
         var notJudged: [At] = []
         var unneeded: [Subject] = []
@@ -286,8 +287,8 @@ private struct VerdictFile: Codable {
     struct Raised: Codable {
         var shipping: Values
         var anywhere: Values
-        var parameters: Needs
-        var imports: Needs
+        var parameters: NeedList
+        var imports: NeedList
     }
 
     /// How alive places are, but those dead.
@@ -301,11 +302,19 @@ private struct VerdictFile: Codable {
         var by: NonEmpty<At>
     }
 
-    /// What an ignore directive raises.
+    /// What an `ignore` or `ignore:all` directive raises.
     struct IgnoreRaises: Codable {
         var at: At
         var subject: String
         var raises: Raised
+    }
+
+    /// What an ignore directive on an import, or a name an `ignore:parameters` directive lists, raises.
+    struct Exempted: Codable {
+        var at: At
+        var subject: String
+        var parameters: NeedList
+        var imports: NeedList
     }
 
     /// Keywords and the rules over them; each keyword is named by its index in `keeping.places`.
@@ -369,11 +378,6 @@ private struct VerdictFile: Codable {
         var keep: NonEmpty<UInt32>
     }
 
-    struct Ignores: Codable {
-        var needed: [Subject] = []
-        var superfluous: [Subject] = []
-    }
-
     struct Subject: Codable {
         var at: At
         var subject: String
@@ -405,9 +409,9 @@ private struct VerdictFile: Codable {
                 named.formUnion((value.clauses ?? []).map(\.path))
             }
         }
-        named.formUnion(verdicts.ignored.keys.map(\.place.path))
-        let directiveNeeds = ([verdicts.directives] + verdicts.ignored.values).flatMap { [$0.parameters, $0.imports] }
-        for needs in [verdicts.parameters, verdicts.imports] + directiveNeeds {
+        named.formUnion((Array(verdicts.ignored.keys) + verdicts.exempted.keys).map(\.place.path))
+        let raisedNeeds = [verdicts.directives.needs] + verdicts.ignored.values.map(\.needs) + verdicts.exempted.values
+        for needs in ([verdicts.needs] + raisedNeeds).flatMap({ [$0.parameters, $0.imports] }) {
             for (place, need) in needs {
                 named.insert(place.path)
                 if case .undecided(_, let clauses) = need {
@@ -433,7 +437,6 @@ private struct VerdictFile: Codable {
             named.insert(site.place.path)
             named.formUnion(covered.map(\.path))
         }
-        named.formUnion(verdicts.ignores.keys.map(\.place.path))
         named.formUnion(verdicts.notes.map(\.path))
         let paths = named.sorted()
         let indices = Dictionary(uniqueKeysWithValues: paths.enumerated().map { ($1, $0) })
@@ -443,8 +446,8 @@ private struct VerdictFile: Codable {
         func sorted(_ places: some Sequence<PathPosition>) -> Distinct<At> {
             Distinct(Set(places.lazy.map(at)))
         }
-        func needs(_ needs: [PathPosition: Need]) -> Needs {
-            var result = Needs()
+        func needs(_ needs: [PathPosition: Need]) -> NeedList {
+            var result = NeedList()
             for (place, need) in needs.sorted(by: { $0.key < $1.key }) {
                 switch need {
                 case .needed: result.needed.append(at(place))
@@ -472,7 +475,7 @@ private struct VerdictFile: Codable {
         func raised(_ raises: Raises) -> Raised {
             Raised(
                 shipping: values(raises.shipping), anywhere: values(raises.anywhere),
-                parameters: needs(raises.parameters), imports: needs(raises.imports))
+                parameters: needs(raises.needs.parameters), imports: needs(raises.needs.imports))
         }
 
         self.format = format
@@ -496,11 +499,16 @@ private struct VerdictFile: Codable {
                     ))
             }
         }
-        parameters = needs(verdicts.parameters)
-        imports = needs(verdicts.imports)
+        parameters = needs(verdicts.needs.parameters)
+        imports = needs(verdicts.needs.imports)
         directives = raised(verdicts.directives)
         ignored = verdicts.ignored.sorted { $0.key < $1.key }.map { site, raises in
             IgnoreRaises(at: at(site.place), subject: site.subject, raises: raised(raises))
+        }
+        exempted = verdicts.exempted.sorted { $0.key < $1.key }.map { site, raised in
+            Exempted(
+                at: at(site.place), subject: site.subject, parameters: needs(raised.parameters),
+                imports: needs(raised.imports))
         }
         let keywords = Keeping.written(
             verdicts.publicKeywords.rules,
@@ -513,14 +521,6 @@ private struct VerdictFile: Codable {
         publicKeywords.ignored = verdicts.publicKeywords.ignored.sorted { $0.key < $1.key }.compactMap {
             site, covered in
             keywords.numbered(covered).map { Ignored(at: at(site.place), subject: site.subject, keep: $0) }
-        }
-        ignores = Ignores()
-        for (site, verdict) in verdicts.ignores.sorted(by: { $0.key < $1.key }) {
-            let written = Subject(at: at(site.place), subject: site.subject)
-            switch verdict {
-            case .needed: ignores.needed.append(written)
-            case .superfluous: ignores.superfluous.append(written)
-            }
         }
         notes = verdicts.notes.sorted().map { note in
             let (line, column): (Int?, Int?) =
@@ -566,7 +566,7 @@ private struct VerdictFile: Codable {
                 throw MalformedVerdicts(reason: "two verdicts on \(key)")
             }
         }
-        func needs(_ written: Needs) throws -> [PathPosition: Need] {
+        func needs(_ written: NeedList) throws -> [PathPosition: Need] {
             var needs: [PathPosition: Need] = [:]
             for at in written.needed {
                 try insert(.needed, at: try place(at), into: &needs)
@@ -598,7 +598,7 @@ private struct VerdictFile: Codable {
             }
             return Raises(
                 shipping: try values(written.shipping), anywhere: try values(written.anywhere),
-                parameters: try needs(written.parameters), imports: try needs(written.imports))
+                needs: Needs(parameters: try needs(written.parameters), imports: try needs(written.imports)))
         }
 
         var digests: [String: ContentDigest] = [:]
@@ -651,12 +651,11 @@ private struct VerdictFile: Codable {
                 try raises(written.raises), at: IgnoreSite(place: try place(written.at), subject: written.subject),
                 into: &ignored)
         }
-        var ignores: [IgnoreSite: IgnoreVerdict] = [:]
-        let ignoreSites = [(IgnoreVerdict.needed, self.ignores.needed), (.superfluous, self.ignores.superfluous)]
-        for (verdict, sites) in ignoreSites {
-            for site in sites {
-                try insert(verdict, at: IgnoreSite(place: try place(site.at), subject: site.subject), into: &ignores)
-            }
+        var exempted: [IgnoreSite: Needs] = [:]
+        for written in self.exempted {
+            try insert(
+                Needs(parameters: try needs(written.parameters), imports: try needs(written.imports)),
+                at: IgnoreSite(place: try place(written.at), subject: written.subject), into: &exempted)
         }
         let notes = try self.notes.map { note in
             guard let kind = Note.Kind.allCases.first(where: { $0.name == note.kind }) else {
@@ -676,10 +675,10 @@ private struct VerdictFile: Codable {
             declarationRules: DeclarationRules(
                 shipping: try self.declarations.keeping.shipping.read(place: place).rules,
                 anywhere: try self.declarations.keeping.anywhere.read(place: place).rules),
-            parameters: try needs(parameters), imports: try needs(imports), directives: try raises(directives),
-            ignored: ignored,
+            needs: Needs(parameters: try needs(parameters), imports: try needs(imports)),
+            directives: try raises(directives), ignored: ignored, exempted: exempted,
             publicKeywords: PublicKeywords(judged: judged, rules: keywords.rules, ignored: ignoredKeywords),
-            ignores: ignores, notes: Set(notes))
+            notes: Set(notes))
     }
 }
 

@@ -36,7 +36,7 @@ let registry = Registry(of: Int.self)
 print(Registry.capacity(for: Int.self), Registry.Entry.make(Int.self), registry.count(of: Int.self))
 print(Registry(for: String.self, reserving: 1))
 print(withLocalFunctions())
-print(namedAndIgnored(value: 1))
+print(namedAndIgnored(value: 1), namedScaled(width: 1, scale: 2), unnamedScaled(width: 1, scale: 2))
 var dial = Dial()
 dial.level = 1
 print(takesFromALocalType(), dial.level, Signal.raised(code: 1))

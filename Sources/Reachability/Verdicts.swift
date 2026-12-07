@@ -15,18 +15,16 @@ public struct Verdicts: Sendable, Equatable {
     var declarations: [PathPosition: DeclarationVerdict]
     /// What keeps declarations alive besides what each build's verdicts show, with no directive.
     var declarationRules: DeclarationRules
-    /// Each named parameter of a function whose parameters a build judged, at its name, as the builds show it with no
-    /// directive.
-    var parameters: [PathPosition: Need]
-    /// Each import of a first-party file a build compiled, at its first token, as the builds show it with no directive.
-    var imports: [PathPosition: Need]
-    /// What the builds' directives raise together.
+    /// What the parameters and imports the builds judged need with no directive.
+    var needs: Needs
+    /// What the builds' `ignore` and `ignore:all` directives raise together.
     var directives: Raises
     /// What each `ignore` and `ignore:all` directive a build judged raises when it is the only directive.
     var ignored: [IgnoreSite: Raises]
+    /// What each ignore directive on an import, and each name an `ignore:parameters` directive lists, that a build
+    /// judged raises: its import is needed, and the parameters of its name that bodies do not use are not judged.
+    var exempted: [IgnoreSite: Needs]
     var publicKeywords: PublicKeywords
-    /// Each ignore directive on an import, and each name an `ignore:parameters` directive lists, that a build judged.
-    var ignores: [IgnoreSite: IgnoreVerdict]
     var notes: Set<Note>
 
     /// What these verdicts and `other`'s show together: a thing either has a verdict on takes the verdict both give
@@ -45,12 +43,11 @@ public struct Verdicts: Sendable, Equatable {
             compiledClauses: compiledClauses.union(other.compiledClauses),
             declarations: declarations.joined(with: other.declarations),
             declarationRules: declarationRules.joined(with: other.declarationRules),
-            parameters: parameters.joined(with: other.parameters),
-            imports: imports.joined(with: other.imports),
+            needs: needs.joined(with: other.needs),
             directives: directives.joined(with: other.directives),
             ignored: ignored.joined(with: other.ignored),
+            exempted: exempted.joined(with: other.exempted),
             publicKeywords: publicKeywords.joined(with: other.publicKeywords),
-            ignores: ignores.joined(with: other.ignores),
             notes: notes.union(other.notes))
     }
 
@@ -59,7 +56,9 @@ public struct Verdicts: Sendable, Equatable {
     /// section, as that stands for it.
     ///
     /// An `ignore` or `ignore:all` directive is superfluous when, were it the only directive, the report would list
-    /// what it lists with none, and it would keep no `public` or `open` the report lists.
+    /// what it lists with none, and it would keep no `public` or `open` the report lists; an ignore directive on an
+    /// import, or a name an `ignore:parameters` directive lists, when, with the `ignore` and `ignore:all` directives
+    /// and no other, the report would list the same with it as without it.
     public var findings: [Finding] {
         let declarations = DeclarationValues(self)
         let sections = declarations.sections(raisedBy: directives)
@@ -72,11 +71,10 @@ public struct Verdicts: Sendable, Equatable {
             }
             findings.append(Finding(kind, at: place, subject: listed.subject))
         }
-        for (kind, needs, raised) in [
-            (Finding.Kind.unusedParameter, parameters, directives.parameters),
-            (.unusedImport, imports, directives.imports),
-        ] {
-            for (place, need) in needs.joined(with: raised) {
+        let ignoredNeeds = needs.joined(with: directives.needs)
+        let reported = exempted.values.reduce(ignoredNeeds) { $0.joined(with: $1) }
+        for (kind, needs) in [(Finding.Kind.unusedParameter, reported.parameters), (.unusedImport, reported.imports)] {
+            for (place, need) in needs {
                 if let subject = need.reportedSubject(given: compiledClauses) {
                     findings.append(Finding(kind, at: place, subject: subject))
                 }
@@ -89,25 +87,24 @@ public struct Verdicts: Sendable, Equatable {
         }
         let unignored = declarations.sections(raisedBy: Raises())
         for (site, raises) in ignored where !kept.keepingIgnores.contains(site) {
-            let changesReport =
-                declarations.changes(unignored, raisedBy: raises) || changes(parameters, raisedBy: raises.parameters)
-                || changes(imports, raisedBy: raises.imports)
-            if !changesReport {
+            if !declarations.changes(unignored, raisedBy: raises) && !changes(needs, raisedBy: raises.needs) {
                 findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
             }
         }
-        for (site, verdict) in ignores where verdict == .superfluous && !kept.keepingIgnores.contains(site) {
+        for (site, raised) in exempted where !changes(ignoredNeeds, raisedBy: raised) {
             findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
         }
         return findings.sorted()
     }
 
     /// Whether `raised` changes what the report lists of `needs`.
-    private func changes(_ needs: [PathPosition: Need], raisedBy raised: [PathPosition: Need]) -> Bool {
-        raised.contains { place, need in
-            let unraised = needs[place]
-            return unraised?.reportedSubject(given: compiledClauses)
-                != (unraised?.joined(with: need) ?? need).reportedSubject(given: compiledClauses)
+    private func changes(_ needs: Needs, raisedBy raised: Needs) -> Bool {
+        [(needs.parameters, raised.parameters), (needs.imports, raised.imports)].contains { needs, raised in
+            raised.contains { place, need in
+                let unraised = needs[place]
+                return unraised?.reportedSubject(given: compiledClauses)
+                    != (unraised?.joined(with: need) ?? need).reportedSubject(given: compiledClauses)
+            }
         }
     }
 
@@ -348,13 +345,23 @@ struct DeclarationRules: Joinable, Hashable, Sendable {
 struct Raises: Joinable, Hashable, Sendable {
     var shipping: [PathPosition: Aliveness<PathPosition>] = [:]
     var anywhere: [PathPosition: Aliveness<PathPosition>] = [:]
-    var parameters: [PathPosition: Need] = [:]
-    var imports: [PathPosition: Need] = [:]
+    var needs = Needs()
 
     func joined(with other: Raises) -> Raises {
         Raises(
             shipping: shipping.joined(with: other.shipping), anywhere: anywhere.joined(with: other.anywhere),
-            parameters: parameters.joined(with: other.parameters), imports: imports.joined(with: other.imports))
+            needs: needs.joined(with: other.needs))
+    }
+}
+
+/// What builds show, or directives raise, of what each named parameter of a function whose parameters a build judged,
+/// at its name, and each import of a first-party file a build compiled, at its first token, needs.
+struct Needs: Joinable, Hashable, Sendable {
+    var parameters: [PathPosition: Need] = [:]
+    var imports: [PathPosition: Need] = [:]
+
+    func joined(with other: Needs) -> Needs {
+        Needs(parameters: parameters.joined(with: other.parameters), imports: imports.joined(with: other.imports))
     }
 }
 
@@ -535,18 +542,6 @@ struct IgnoreSite: Hashable, Comparable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Whether an ignore directive on an import, or a name an `ignore:parameters` directive lists, changes what a build
-/// reports.
-enum IgnoreVerdict: Joinable, Hashable, Sendable {
-    /// Were it the only one, the build's report would be the same without it.
-    case superfluous
-    case needed
-
-    func joined(with other: IgnoreVerdict) -> IgnoreVerdict {
-        self == .superfluous && other == .superfluous ? .superfluous : .needed
-    }
-}
-
 /// What every build that reads a file finds in it, whatever it compiled: the malformed and unattached directives, the
 /// unreadable resource files and the unresolved class names in resource files.
 struct Note: Hashable, Comparable, Sendable {
@@ -599,8 +594,8 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         /// A `public` or `open` that no build needs: written `internal` in its place, or deleted from an extension, it
         /// leaves every module of every build compiling.
         case redundantPublic
-        /// An ignore directive on compiled code that changes no other finding when it is the only one, or an
-        /// `ignore:parameters` name whose parameter its function's body uses or an exemption covers.
+        /// An ignore directive on compiled code, or a name of an `ignore:parameters` directive on a used function,
+        /// that changes no other finding.
         case superfluousIgnore
         /// A directive written where nothing takes it.
         case unattachedDirective

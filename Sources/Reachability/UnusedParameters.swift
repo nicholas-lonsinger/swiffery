@@ -44,13 +44,6 @@ struct UnusedParameters {
         let cannotGo: Bool
         /// The clauses this store did not compile whose code names its function, and so may fix its signature.
         let mayBeFixedBy: Set<ClauseID>
-        /// Whether an `ignore:parameters` directive on its function names it.
-        let isNamed: Bool
-
-        /// Whether the code alone, compiled or not, may keep it.
-        var isKept: Bool {
-            cannotGo || !mayBeFixedBy.isEmpty
-        }
     }
 
     private let codebase: Codebase
@@ -92,13 +85,6 @@ struct UnusedParameters {
                         isReferenced: declaration.scope != .localFunction(.unreferenced)))
                 functionAt[file, default: [:]][index] = function
 
-                let named = facts.directives.flatMap { directive -> [String] in
-                    guard case .parameters(let names, let declarations) = directive.effect, declarations.contains(index)
-                    else {
-                        return []
-                    }
-                    return names
-                }
                 let isOwnSignature: Bool
                 let mayBeFixedBy: Set<ClauseID>
                 switch declaration.scope {
@@ -126,7 +112,7 @@ struct UnusedParameters {
                     unread.append(
                         Unread(
                             function: function, parameter: parameter, name: name, cannotGo: cannotGo,
-                            mayBeFixedBy: mayBeFixedBy, isNamed: named.contains(name)))
+                            mayBeFixedBy: mayBeFixedBy))
                 }
             }
         }
@@ -228,13 +214,13 @@ struct UnusedParameters {
         function.isReferenced && function.owners.contains(where: reached.isKeptAlive)
     }
 
-    /// What a scan that reaches what `reached` shows alive and honours `ignores`, and every `ignore:parameters`
-    /// directive when `honouringNames`, shows of each judged parameter: one it reports is unneeded; one whose body uses
-    /// it is needed; one the compiled code alone shows cannot go, or that a directive keeps out of the report, is not
-    /// judged; one only code this store did not compile may keep is undecided, with what the report would call it were
-    /// the function used and that code not there. An unread parameter of a function that is not used is none of these,
-    /// as nothing this build compiles needs it or would report it.
-    func verdicts(reached: AlivenessView, ignores: [Ignore], honouringNames: Bool) -> [PathPosition: Need] {
+    /// What a scan that reaches what `reached` shows alive and honours `ignores` shows of each judged parameter: one it
+    /// reports is unneeded; one whose body uses it is needed; one the compiled code alone shows cannot go, or that one
+    /// of `ignores` keeps out of the report, is not judged; one only code this store did not compile may keep is
+    /// undecided, with what the report would call it were the function used and that code not there. An unread
+    /// parameter of a function that is not used is none of these, as nothing this build compiles needs it or would
+    /// report it.
+    func verdicts(reached: AlivenessView, ignores: [Ignore]) -> [PathPosition: Need] {
         var verdicts: [PathPosition: Need] = [:]
         for (file, position) in read {
             verdicts[place(file, position)] = .needed
@@ -245,9 +231,7 @@ struct UnusedParameters {
             let declaration = codebase.files[function.file].declarations[function.declaration]
             let subject = "parameter '\(parameter.name)' of '\(declaration.signature)'"
             let isUsed = isUsed(function, reached: reached)
-            if parameter.cannotGo || honouringNames && parameter.isNamed
-                || ignores.isCovering(parameter.parameter.position, in: function.file)
-            {
+            if parameter.cannotGo || ignores.isCovering(parameter.parameter.position, in: function.file) {
                 verdicts[place] = .notJudged
             } else if !parameter.mayBeFixedBy.isEmpty {
                 verdicts[place] = .undecided(
@@ -259,44 +243,36 @@ struct UnusedParameters {
         return verdicts
     }
 
-    /// For each name of an `ignore:parameters` directive, as the subject of the finding that reports it: superfluous
-    /// when the directive is on declarations none of whose parameters is ever judged, or when the name's parameter, in
-    /// a scan that reaches what `reached` shows alive and honours `ignores`, is judged and is one its body uses or the
-    /// code alone shows cannot go; needed when it is judged and neither. A name whose function is unused or ignored is
-    /// not judged, as its parameters are not.
+    /// For each name of an `ignore:parameters` directive this scan judges, as the subject of the finding that reports
+    /// it, what it raises of what `verdicts(reached:ignores:)` shows: the parameters of that name that the bodies of
+    /// the functions the directive is on do not use are not judged.
     ///
-    /// Whether a parameter is ever judged, whether its body uses it and what the code alone shows depend on no
-    /// directive, so every superfluous name can go at once without changing the report.
-    func nameVerdicts(reached: AlivenessView, ignores: [Ignore]) -> [IgnoreSite: IgnoreVerdict] {
-        var verdicts: [IgnoreSite: IgnoreVerdict] = [:]
+    /// A name is judged when the directive is on declarations none of whose parameters is ever judged, or on a
+    /// function used in a scan that reaches what `reached` shows alive; a name whose functions are unused is not, as
+    /// their parameters are not.
+    func nameRaises(reached: AlivenessView) -> [IgnoreSite: [PathPosition: Need]] {
+        var raises: [IgnoreSite: [PathPosition: Need]] = [:]
         for (file, facts) in codebase.files.enumerated() {
             for directive in facts.directives {
                 guard case .parameters(let names, let declarations) = directive.effect else {
                     continue
                 }
-                let isNeverJudged = !declarations.contains(where: facts.isJudgeable)
-                let used = declarations.compactMap { functionAt[file]?[$0] }.filter {
-                    isUsed(functions[$0], reached: reached)
+                let onDirective = Set(declarations.compactMap { functionAt[file]?[$0] })
+                guard !declarations.contains(where: facts.isJudgeable)
+                    || onDirective.contains(where: { isUsed(functions[$0], reached: reached) })
+                else {
+                    continue
                 }
                 for name in names {
-                    let judged = used.filter { function in
-                        facts.declarations[functions[function].declaration].parameters.contains { parameter in
-                            parameter.name == name && !ignores.isCovering(parameter.position, in: file)
-                        }
-                    }
-                    guard isNeverJudged || !judged.isEmpty else {
-                        continue
-                    }
-                    let isNeeded = unread.contains { parameter in
-                        judged.contains(parameter.function) && parameter.name == name && !parameter.isKept
-                    }
+                    let named = unread.filter { onDirective.contains($0.function) && $0.name == name }
                     let site = IgnoreSite(
                         place: place(file, directive.position), subject: "parameter '\(name)' in \(directive.text)")
-                    verdicts[site] = isNeeded ? .needed : .superfluous
+                    raises[site] = Dictionary(
+                        uniqueKeysWithValues: named.map { (place(file, $0.parameter.position), Need.notJudged) })
                 }
             }
         }
-        return verdicts
+        return raises
     }
 
     private func place(_ file: FileID, _ position: Position) -> PathPosition {
