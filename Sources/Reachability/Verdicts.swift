@@ -11,14 +11,21 @@ public struct Verdicts: Sendable, Equatable {
     var digests: [String: ContentDigest]
     /// Where each `#if` clause a build compiled starts.
     var compiledClauses: Set<PathPosition>
-    /// Each declaration the report can list, at its name.
+    /// Each declaration the report can list, at its name, as the builds show it with no directive.
     var declarations: [PathPosition: DeclarationVerdict]
-    /// Each named parameter of a function whose parameters a build judged, at its name.
+    /// What keeps declarations alive besides what each build's verdicts show, with no directive.
+    var declarationRules: DeclarationRules
+    /// Each named parameter of a function whose parameters a build judged, at its name, as the builds show it with no
+    /// directive.
     var parameters: [PathPosition: Need]
-    /// Each import of a first-party file a build compiled, at its first token.
+    /// Each import of a first-party file a build compiled, at its first token, as the builds show it with no directive.
     var imports: [PathPosition: Need]
+    /// What the builds' directives raise together.
+    var directives: Raises
+    /// What each `ignore` and `ignore:all` directive a build judged raises when it is the only directive.
+    var ignored: [IgnoreSite: Raises]
     var publicKeywords: PublicKeywords
-    /// Each ignore directive, and each name an `ignore:parameters` directive lists, that a build judged.
+    /// Each ignore directive on an import, and each name an `ignore:parameters` directive lists, that a build judged.
     var ignores: [IgnoreSite: IgnoreVerdict]
     var notes: Set<Note>
 
@@ -37,28 +44,39 @@ public struct Verdicts: Sendable, Equatable {
             digests: digests,
             compiledClauses: compiledClauses.union(other.compiledClauses),
             declarations: declarations.joined(with: other.declarations),
+            declarationRules: declarationRules.joined(with: other.declarationRules),
             parameters: parameters.joined(with: other.parameters),
             imports: imports.joined(with: other.imports),
+            directives: directives.joined(with: other.directives),
+            ignored: ignored.joined(with: other.ignored),
             publicKeywords: publicKeywords.joined(with: other.publicKeywords),
             ignores: ignores.joined(with: other.ignores),
             notes: notes.union(other.notes))
     }
 
-    /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section its verdict
-    /// puts it in, unless a type it is a member of is in the same section, as that stands for it.
+    /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section what the
+    /// builds' verdicts, directives and rules show of it puts it in, unless a type it is a member of is in the same
+    /// section, as that stands for it.
+    ///
+    /// An `ignore` or `ignore:all` directive is superfluous when, were it the only directive, the report would list
+    /// what it lists with none, and it would keep no `public` or `open` the report lists.
     public var findings: [Finding] {
-        let sections = declarations.compactMapValues { $0.section(given: compiledClauses) }
+        let declarations = DeclarationValues(self)
+        let sections = declarations.sections(raisedBy: directives)
         var findings = notes.map(\.finding)
         for (place, kind) in sections {
-            guard case .listed(let listed) = declarations[place]!,
+            guard case .listed(let listed) = self.declarations[place]!,
                 !listed.within.contains(where: { sections[$0] == kind })
             else {
                 continue
             }
             findings.append(Finding(kind, at: place, subject: listed.subject))
         }
-        for (kind, needs) in [(Finding.Kind.unusedParameter, parameters), (.unusedImport, imports)] {
-            for (place, need) in needs {
+        for (kind, needs, raised) in [
+            (Finding.Kind.unusedParameter, parameters, directives.parameters),
+            (.unusedImport, imports, directives.imports),
+        ] {
+            for (place, need) in needs.joined(with: raised) {
                 if let subject = need.reportedSubject(given: compiledClauses) {
                     findings.append(Finding(kind, at: place, subject: subject))
                 }
@@ -69,10 +87,28 @@ public struct Verdicts: Sendable, Equatable {
         for (place, keyword) in publicKeywords.judged where !kept.keywords.contains(place) {
             findings.append(Finding(.redundantPublic, at: place, subject: keyword.subject))
         }
+        let unignored = declarations.sections(raisedBy: Raises())
+        for (site, raises) in ignored where !kept.keepingIgnores.contains(site) {
+            let changesReport =
+                declarations.changes(unignored, raisedBy: raises) || changes(parameters, raisedBy: raises.parameters)
+                || changes(imports, raisedBy: raises.imports)
+            if !changesReport {
+                findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
+            }
+        }
         for (site, verdict) in ignores where verdict == .superfluous && !kept.keepingIgnores.contains(site) {
             findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
         }
         return findings.sorted()
+    }
+
+    /// Whether `raised` changes what the report lists of `needs`.
+    private func changes(_ needs: [PathPosition: Need], raisedBy raised: [PathPosition: Need]) -> Bool {
+        raised.contains { place, need in
+            let unraised = needs[place]
+            return unraised?.reportedSubject(given: compiledClauses)
+                != (unraised?.joined(with: need) ?? need).reportedSubject(given: compiledClauses)
+        }
     }
 
     /// What `swiffery scan` and `swiffery combine` print: a section for each kind of finding, less the findings in
@@ -92,22 +128,25 @@ public struct ContentMismatch: Error {
 }
 
 /// Where in a first-party file something is written: its path relative to the root, its components joined by `/`,
-/// and a position.
+/// and a position; for a declaration only the compiler writes, which one, as it can write several at one position.
 struct PathPosition: Hashable, Comparable, Sendable, CustomStringConvertible {
     let path: String
     let position: Position
+    /// The digest of the USR of the declaration only the compiler writes that it names.
+    let compilerWritten: UInt64?
 
     var description: String {
-        "\(path):\(position.line):\(position.column)"
+        "\(path):\(position.line):\(position.column)" + (compilerWritten.map { " \($0)" } ?? "")
     }
 
-    init(path: String, _ position: Position) {
+    init(path: String, _ position: Position, compilerWritten: UInt64? = nil) {
         self.path = path
         self.position = position
+        self.compilerWritten = compilerWritten
     }
 
     static func < (lhs: PathPosition, rhs: PathPosition) -> Bool {
-        (lhs.path, lhs.position) < (rhs.path, rhs.position)
+        (lhs.path, lhs.position, lhs.compilerWritten ?? 0) < (rhs.path, rhs.position, rhs.compilerWritten ?? 0)
     }
 }
 
@@ -197,11 +236,11 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
         case usedTestOrDebugCode
 
         /// Whether a build may ship it: production code in one build is production code combined.
-        private var isProduction: Bool {
+        var isProduction: Bool {
             self == .unused || self == .usedOnlyByTestsOrDebugCode
         }
 
-        private var isKeptAlive: Bool {
+        var isKeptAlive: Bool {
             self == .usedOnlyByTestsOrDebugCode || self == .usedTestOrDebugCode
         }
 
@@ -246,21 +285,135 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
         }
     }
 
-    /// The report's section for it when the builds compiled the clauses `compiled` holds: none for what compiled code
-    /// keeps alive, unless it is production code only tests or debug-only code keep alive; undecided while a clause
-    /// whose code may raise it is not among them.
-    func section(given compiled: Set<PathPosition>) -> Finding.Kind? {
+    /// How alive what a build without `DEBUG` ships keeps it: never, for tests and debug-only code.
+    var shipping: Aliveness<PathPosition> {
+        switch self {
+        case .used: .alive
+        case .usedTestOrDebugCode: .dead
+        case .listed(let listed): listed.mayUse.isEmpty ? .dead : .undecided(by: listed.mayUse)
+        }
+    }
+
+    /// How alive what anything compiled keeps it.
+    var anywhere: Aliveness<PathPosition> {
+        switch self {
+        case .used, .usedTestOrDebugCode:
+            return .alive
+        case .listed(let listed):
+            let clauses = listed.mayUse.union(listed.mayUseInTestsOrDebugCode)
+            return listed.use.isKeptAlive ? .alive : clauses.isEmpty ? .dead : .undecided(by: clauses)
+        }
+    }
+
+    /// The report's section for it when it is as alive as `shipping` and `anywhere` say, each at least what it says
+    /// itself: none for what compiled code keeps alive, unless it is production code only tests or debug-only code
+    /// keep alive; undecided while code no build compiled may raise it.
+    func section(shipping: Aliveness<PathPosition>, anywhere: Aliveness<PathPosition>) -> Finding.Kind? {
         guard case .listed(let listed) = self else {
             return nil
         }
-        switch listed.use {
-        case .usedTestOrDebugCode:
-            return nil
-        case .usedOnlyByTestsOrDebugCode:
-            return listed.mayUse.areCompiled(in: compiled) ? .usedOnlyByTestsOrDebugCode : .undecided
-        case .unused, .unusedTestOrDebugCode:
-            return listed.mayUse.union(listed.mayUseInTestsOrDebugCode).areCompiled(in: compiled) ? .unused : .undecided
+        guard listed.use.isProduction else {
+            return anywhere == .alive ? nil : anywhere == .dead ? .unused : .undecided
         }
+        switch (shipping, anywhere) {
+        case (.alive, _): return nil
+        case (.dead, .alive): return .usedOnlyByTestsOrDebugCode
+        case (.dead, .dead): return .unused
+        default: return .undecided
+        }
+    }
+}
+
+/// The rules by which a build keeps a declaration alive while it keeps others alive, over the places they are written,
+/// that another build's verdicts can make bind: in each view, each whose kept declaration the build does not keep
+/// alive itself, for what compiling the keepers' code needs, as that code stays while any build keeps them and the
+/// build still compiles it.
+///
+/// A place a declaration the report can list is written at takes what the verdicts show of it; any other place, what
+/// the rules keep whatever else is kept and until clauses are compiled: how alive the build shows it.
+struct DeclarationRules: Joinable, Hashable, Sendable {
+    /// The rules of what a build without `DEBUG` ships.
+    var shipping: KeepRules
+    /// The rules of everything compiled.
+    var anywhere: KeepRules
+
+    func joined(with other: DeclarationRules) -> DeclarationRules {
+        DeclarationRules(
+            shipping: shipping.joined(with: other.shipping), anywhere: anywhere.joined(with: other.anywhere))
+    }
+}
+
+/// What directives raise of what builds show with none: how alive a place is in each view of what is compiled, and what
+/// a parameter or an import needs.
+struct Raises: Joinable, Hashable, Sendable {
+    var shipping: [PathPosition: Aliveness<PathPosition>] = [:]
+    var anywhere: [PathPosition: Aliveness<PathPosition>] = [:]
+    var parameters: [PathPosition: Need] = [:]
+    var imports: [PathPosition: Need] = [:]
+
+    func joined(with other: Raises) -> Raises {
+        Raises(
+            shipping: shipping.joined(with: other.shipping), anywhere: anywhere.joined(with: other.anywhere),
+            parameters: parameters.joined(with: other.parameters), imports: imports.joined(with: other.imports))
+    }
+}
+
+/// How alive the builds' verdicts and rules show the place of each declaration the report can list to be, and the
+/// report's section for it, with no directive or as directives raise it.
+private struct DeclarationValues {
+    private let verdicts: [PathPosition: DeclarationVerdict]
+    private let shipping: KeepRules.FixedPoint
+    private let anywhere: KeepRules.FixedPoint
+    /// What the rules and the verdicts give each place with no directive; a dead place is left out.
+    private let unraised:
+        (shipping: [PathPosition: Aliveness<PathPosition>], anywhere: [PathPosition: Aliveness<PathPosition>])
+
+    init(_ verdicts: Verdicts) {
+        self.verdicts = verdicts.declarations
+        shipping = KeepRules.FixedPoint(verdicts.declarationRules.shipping, given: verdicts.compiledClauses)
+        anywhere = KeepRules.FixedPoint(verdicts.declarationRules.anywhere, given: verdicts.compiledClauses)
+        unraised = (
+            shipping.values(besides: verdicts.declarations.lazy.map { ($0.key, $0.value.shipping) }),
+            anywhere.values(besides: verdicts.declarations.lazy.map { ($0.key, $0.value.anywhere) })
+        )
+    }
+
+    /// The section each listed place belongs in, before a listed type stands for its members, when `raises` raise
+    /// what the builds show with no directive; a place that belongs in none is left out.
+    func sections(raisedBy raises: Raises) -> [PathPosition: Finding.Kind] {
+        let raised = self.raised(by: raises)
+        var sections: [PathPosition: Finding.Kind] = [:]
+        for place in verdicts.keys {
+            sections[place] = section(of: place, raised)
+        }
+        return sections
+    }
+
+    /// Whether `raises` move a listed place out of the section `sections`, with no directive, put it in.
+    func changes(_ sections: [PathPosition: Finding.Kind], raisedBy raises: Raises) -> Bool {
+        let raised = self.raised(by: raises)
+        return Set(raised.shipping.keys).union(raised.anywhere.keys).contains { place in
+            verdicts[place] != nil && section(of: place, raised) != sections[place]
+        }
+    }
+
+    /// The places `raises` and the rules raise, with what each is raised to, in each view.
+    private func raised(
+        by raises: Raises
+    ) -> (shipping: [PathPosition: Aliveness<PathPosition>], anywhere: [PathPosition: Aliveness<PathPosition>]) {
+        (
+            shipping.raised(over: unraised.shipping, by: raises.shipping.lazy.map { ($0.key, $0.value) }),
+            anywhere.raised(over: unraised.anywhere, by: raises.anywhere.lazy.map { ($0.key, $0.value) })
+        )
+    }
+
+    private func section(
+        of place: PathPosition,
+        _ raised: (shipping: [PathPosition: Aliveness<PathPosition>], anywhere: [PathPosition: Aliveness<PathPosition>])
+    ) -> Finding.Kind? {
+        verdicts[place]!.section(
+            shipping: raised.shipping[place] ?? unraised.shipping[place, default: .dead],
+            anywhere: raised.anywhere[place] ?? unraised.anywhere[place, default: .dead])
     }
 }
 
@@ -382,8 +535,8 @@ struct IgnoreSite: Hashable, Comparable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Whether an ignore directive changes what a build reports, but for the `public` and `open` keywords it covers, which
-/// `PublicKeywords.ignored` holds for the report to judge with every build's rules.
+/// Whether an ignore directive on an import, or a name an `ignore:parameters` directive lists, changes what a build
+/// reports.
 enum IgnoreVerdict: Joinable, Hashable, Sendable {
     /// Were it the only one, the build's report would be the same without it.
     case superfluous

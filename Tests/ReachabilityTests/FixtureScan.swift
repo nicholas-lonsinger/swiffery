@@ -196,6 +196,12 @@ struct FixtureScan: Sendable {
                 name: "Exported", directory: "Exported", role: .library, alsoCompiling: ["ExportedRight"],
                 builds: [.right]),
             Module(name: "ExportedClient", directory: "ExportedClient", role: .executable, builds: [.left, .right]),
+            Module(
+                name: "Crossing", directory: "Crossing", role: .library, alsoCompiling: ["CrossingLeft"],
+                builds: [.left]),
+            Module(
+                name: "Crossing", directory: "Crossing", role: .library, alsoCompiling: ["CrossingRight"],
+                builds: [.right]),
             Module(name: "LeftLibrary", directory: "LeftLibrary", role: .library, builds: [.left]),
             Module(name: "PortableTool", directory: "PortableTool", role: .executable, builds: [.left, .right]),
             Module(name: "LeftTool", directory: "LeftTool", role: .executable, builds: [.left]),

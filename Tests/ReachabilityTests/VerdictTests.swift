@@ -55,6 +55,14 @@ struct VerdictTests {
         }
     }
 
+    /// A scan's report is what its own traversal shows: the rules it carries for other builds raise nothing in it.
+    @Test(arguments: FixtureScan.Build.allCases)
+    func aScansRulesChangeNothingInItsOwnReport(build: FixtureScan.Build) {
+        var withoutRules = fixture.scans[build]!
+        withoutRules.declarationRules = DeclarationRules(shipping: KeepRules(), anywhere: KeepRules())
+        #expect(fixture.scans[build]!.findings == withoutRules.findings)
+    }
+
     @Test func twoScansOfAStoreWriteTheSameBytes() async throws {
         let again = try await Verdicts(
             scanning: fixture.contents[.left]!, tree: SourceTree(root: fixture.root))
@@ -108,6 +116,7 @@ struct VerdictTests {
         case keepUntilNoClause
         case keywordPlaceTwice
         case judgedKeywordKept
+        case raisedPlaceTwice
 
         /// How the refusal ends: what is wrong, and where for what decoding refuses.
         var reason: String {
@@ -117,18 +126,26 @@ struct VerdictTests {
             case .negativeLine: "of its format: at "
             case .noteOfADeclarationsKind: "no note is of the kind unused"
             case .undecidedByNoClause: "at parameters.undecided.0.by: it lists nothing"
-            case .keywordAtNoPlace: "no keyword's place has the index"
+            case .keywordAtNoPlace: "no place of the rules has the index"
             case .twoRulesFromOneSet: "two rules apply once"
-            case .ruleWaitingOnNothing: "at publicKeywords.rules.0.0: it lists nothing"
-            case .ruleKeepingNothing: "at publicKeywords.rules.0.1: it lists nothing"
-            case .indexTwiceInARule: "at publicKeywords.rules.0.0: it lists 0 twice"
-            case .keepUntilNoClause: "at publicKeywords.untilCompiled.0.by: it lists nothing"
-            case .keywordPlaceTwice: "at publicKeywords.places: it lists"
+            case .ruleWaitingOnNothing: "at publicKeywords.keeping.rules.0.0: it lists nothing"
+            case .ruleKeepingNothing: "at publicKeywords.keeping.rules.0.1: it lists nothing"
+            case .indexTwiceInARule: "at publicKeywords.keeping.rules.0.0: it lists 0 twice"
+            case .keepUntilNoClause: "at publicKeywords.keeping.untilCompiled.0.by: it lists nothing"
+            case .keywordPlaceTwice: "at publicKeywords.keeping.places: it lists"
             case .judgedKeywordKept: "is kept whatever else is, and judged or ruled on"
+            case .raisedPlaceTwice: "two verdicts on "
             }
         }
 
         func apply(to file: inout [String: Any]) {
+            func editKeeping(_ edit: (inout [String: Any]) -> Void) {
+                var keywords = file["publicKeywords"] as! [String: Any]
+                var keeping = keywords["keeping"] as! [String: Any]
+                edit(&keeping)
+                keywords["keeping"] = keeping
+                file["publicKeywords"] = keywords
+            }
             switch self {
             case .placeTwice:
                 var declarations = file["declarations"] as! [String: Any]
@@ -150,40 +167,36 @@ struct VerdictTests {
                 file["parameters"] = parameters
             case .keywordAtNoPlace:
                 var keywords = file["publicKeywords"] as! [String: Any]
-                let count = (keywords["places"] as! [Any]).count
+                let count = ((keywords["keeping"] as! [String: Any])["places"] as! [Any]).count
                 keywords["judged"] = [["at": count, "declarations": [Any](), "subject": "public struct 'S'"]]
                 file["publicKeywords"] = keywords
             case .twoRulesFromOneSet:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                keywords["rules"] = [[[0], [1]], [[0], [2]]]
-                file["publicKeywords"] = keywords
+                editKeeping { $0["rules"] = [[[0], [1]], [[0], [2]]] }
             case .ruleWaitingOnNothing:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                keywords["rules"] = [[[Any](), [0]]]
-                file["publicKeywords"] = keywords
+                editKeeping { $0["rules"] = [[[Any](), [0]]] }
             case .ruleKeepingNothing:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                keywords["rules"] = [[[0], [Any]()]]
-                file["publicKeywords"] = keywords
+                editKeeping { $0["rules"] = [[[0], [Any]()]] }
             case .indexTwiceInARule:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                keywords["rules"] = [[[0, 0], [1]]]
-                file["publicKeywords"] = keywords
+                editKeeping { $0["rules"] = [[[0, 0], [1]]] }
             case .keepUntilNoClause:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                keywords["untilCompiled"] = [["by": [Any](), "keep": [0]]]
-                file["publicKeywords"] = keywords
+                editKeeping { $0["untilCompiled"] = [["by": [Any](), "keep": [0]]] }
             case .keywordPlaceTwice:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                let places = keywords["places"] as! [Any]
-                keywords["places"] = places + [places[0]]
-                file["publicKeywords"] = keywords
+                editKeeping { keeping in
+                    let places = keeping["places"] as! [Any]
+                    keeping["places"] = places + [places[0]]
+                }
             case .judgedKeywordKept:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                let places = keywords["places"] as! [Any]
-                let judged = keywords["judged"] as! [[String: Any]]
-                keywords["kept"] = (keywords["kept"] as! [Any]) + [places[judged[0]["at"] as! Int]]
-                file["publicKeywords"] = keywords
+                let judged = (file["publicKeywords"] as! [String: Any])["judged"] as! [[String: Any]]
+                editKeeping { keeping in
+                    let places = keeping["places"] as! [Any]
+                    keeping["kept"] = (keeping["kept"] as! [Any]) + [places[judged[0]["at"] as! Int]]
+                }
+            case .raisedPlaceTwice:
+                var directives = file["directives"] as! [String: Any]
+                directives["shipping"] = [
+                    "alive": [[0, 1, 1]], "undecided": [["at": [0, 1, 1], "by": [[0, 2, 1]]]],
+                ]
+                file["directives"] = directives
             }
         }
     }
@@ -263,8 +276,13 @@ private struct GeneratedBuild {
 
     var compiledClauses: Set<PathPosition>
     var declarations: [PathPosition: Declaration]
+    /// For what ships and for everything compiled, rules over declarations' places and others', as `KeepRules` holds
+    /// them unsimplified.
+    var declarationRules: (shipping: KeepRules, anywhere: KeepRules)
     var parameters: [PathPosition: Need]
     var imports: [PathPosition: Need]
+    var directives: Raises
+    var ignored: [IgnoreSite: Raises]
     var keywords: [PathPosition: PublicKeyword]
     var keywordRules: [Set<PathPosition>: Set<PathPosition>]
     var keywordsUntilCompiled: [Set<PathPosition>: Set<PathPosition>]
@@ -287,7 +305,9 @@ private struct GeneratedBuild {
                     .listed(use, mayUse: mayUse, mayUseInTestsOrDebugCode: inTests, subject: subject, within: within)
                 }
             },
-            parameters: parameters, imports: imports,
+            declarationRules: DeclarationRules(
+                shipping: declarationRules.shipping.simplified(), anywhere: declarationRules.anywhere.simplified()),
+            parameters: parameters, imports: imports, directives: directives, ignored: ignored,
             publicKeywords: PublicKeywords(
                 judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled),
                 ignored: ignoredKeywords
@@ -296,54 +316,173 @@ private struct GeneratedBuild {
     }
 }
 
-/// What the combined report of `builds` lists, read off each build's verdicts as a combined finding is defined: listed
-/// only if some build lists it and no build uses it or cannot judge it, in the section the most any build shows puts
-/// it in, undecided while a clause no build compiled may raise it, and left out for a type it is within only where
-/// every build that lists it is within that type; a keyword some build judged that is outside the least set every
-/// build's rules hold of, given what is unused and compiled and what ignores cover; and an ignore every build that
-/// judged it calls superfluous, unless, were it the only ignore, it would keep a keyword some build judged.
+/// What the combined report of `builds` lists, read off each build's verdicts, directives and rules as a combined
+/// finding is defined: a declaration some build lists, in the section that what ships and what anything compiled keeps
+/// of it put it in — the most any build shows, raised by every build's directives and rules, undecided while a clause
+/// no build compiled may raise it — and left out for a type it is within only where every build that lists it is
+/// within that type; a parameter or an import every build's verdicts and directives together show unneeded; a keyword
+/// some build judged that is outside the least set every build's rules hold of, given what is unused and compiled and
+/// what ignores cover; an ignore on declarations some build judged that, were it the only directive, would change no
+/// section and keep no keyword some build judged; and any other ignore every build that judged it calls superfluous,
+/// unless, were it the only ignore, it would keep a keyword some build judged.
 private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     let compiled = builds.reduce(into: Set<PathPosition>()) { $0.formUnion($1.compiledClauses) }
-    var sections: [PathPosition: (kind: Finding.Kind, subject: String, within: Set<PathPosition>)] = [:]
-    for place in Set(builds.flatMap(\.declarations.keys)) {
-        var isUsed = false
-        var isKeptAlive = false
-        var isProduction = false
-        var mayUse = Set<PathPosition>()
-        var mayKeepAlive = Set<PathPosition>()
-        var subjects: [String] = []
-        var within: Set<PathPosition>?
-        for build in builds {
-            switch build.declarations[place] {
-            case nil:
-                continue
-            case .used:
-                isUsed = true
-            case .usedTestOrDebugCode:
-                isKeptAlive = true
-            case .listed(let use, let clauses, let otherClauses, let subject, let types):
-                let ships = use == .unused || use == .usedOnlyByTestsOrDebugCode
-                isKeptAlive = isKeptAlive || use == .usedOnlyByTestsOrDebugCode || use == .usedTestOrDebugCode
-                isProduction = isProduction || ships
-                // Only a build that may ship it can show it used; any build can show it kept alive.
-                mayUse.formUnion(ships ? clauses : [])
-                mayKeepAlive.formUnion(clauses.union(otherClauses))
-                subjects.append(subject)
-                within = within?.intersection(types) ?? types
-            }
+    // How alive each place is in what ships and in everything compiled: no clause any build compiled leaves anything
+    // undecided, and every rule of every build, iterated in turn, raises what it keeps to the least of what its set's
+    // places are, until no rule raises anything.
+    typealias Value = Aliveness<PathPosition>
+    func settled(_ value: Value) -> Value {
+        guard case .undecided(let clauses) = value else {
+            return value
         }
-        guard !isUsed, let subject = subjects.min(), let within, isProduction || !isKeptAlive else {
-            continue
-        }
-        let kind: Finding.Kind =
-            switch (isKeptAlive, (isKeptAlive ? mayUse : mayKeepAlive).isSubset(of: compiled)) {
-            case (_, false): .undecided
-            case (true, true): .usedOnlyByTestsOrDebugCode
-            case (false, true): .unused
-            }
-        sections[place] = (kind, subject, within)
+        let open = clauses.subtracting(compiled)
+        return open.isEmpty ? .dead : .undecided(by: open)
     }
+    func most(_ first: Value, _ second: Value) -> Value {
+        switch (first, second) {
+        case (.alive, _), (_, .alive): .alive
+        case (.dead, let other), (let other, .dead): other
+        case (.undecided(let one), .undecided(let other)): .undecided(by: one.union(other))
+        }
+    }
+    func least(_ first: Value, _ second: Value) -> Value {
+        switch (first, second) {
+        case (.dead, _), (_, .dead): .dead
+        case (.alive, let other), (let other, .alive): other
+        case (.undecided(let one), .undecided(let other)): .undecided(by: one.union(other))
+        }
+    }
+    func fixedPoint(_ initial: [PathPosition: Value], _ rules: [KeepRules]) -> [PathPosition: Value] {
+        var values = initial.mapValues(settled)
+        func raise(_ place: PathPosition, _ value: Value) -> Bool {
+            let raised = most(values[place, default: .dead], settled(value))
+            defer { values[place] = raised }
+            return raised != values[place, default: .dead]
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for rules in rules {
+                for (clauses, places) in rules.untilCompiled {
+                    for place in places where raise(place, .undecided(by: clauses)) {
+                        changed = true
+                    }
+                }
+                for (once, places) in rules.rules {
+                    let value = once.reduce(Value.alive) { least($0, values[$1, default: .dead]) }
+                    for place in places where value != .dead && raise(place, value) {
+                        changed = true
+                    }
+                }
+            }
+        }
+        return values
+    }
+    var isProduction: [PathPosition: Bool] = [:]
+    var shipping: [PathPosition: Value] = [:]
+    var anywhere: [PathPosition: Value] = [:]
+    var subjects: [PathPosition: [String]] = [:]
+    var within: [PathPosition: Set<PathPosition>] = [:]
+    for build in builds {
+        for (place, declaration) in build.declarations {
+            let (ships, inShipping, inAnywhere): (Bool, Value, Value)
+            switch declaration {
+            case .used:
+                (ships, inShipping, inAnywhere) = (true, .alive, .alive)
+            case .usedTestOrDebugCode:
+                (ships, inShipping, inAnywhere) = (false, .dead, .alive)
+            case .listed(let use, let clauses, let otherClauses, let subject, let types):
+                // Only a build that may ship it can show it used; any build can show it kept alive.
+                ships = use == .unused || use == .usedOnlyByTestsOrDebugCode
+                let isKeptAlive = use == .usedOnlyByTestsOrDebugCode || use == .usedTestOrDebugCode
+                let mayKeepAlive = clauses.union(otherClauses)
+                inShipping = ships && !clauses.isEmpty ? .undecided(by: clauses) : .dead
+                inAnywhere = isKeptAlive ? .alive : mayKeepAlive.isEmpty ? .dead : .undecided(by: mayKeepAlive)
+                subjects[place, default: []].append(subject)
+                within[place] = within[place]?.intersection(types) ?? types
+            }
+            isProduction[place, default: false] = isProduction[place, default: false] || ships
+            shipping[place] = most(shipping[place, default: .dead], inShipping)
+            anywhere[place] = most(anywhere[place, default: .dead], inAnywhere)
+        }
+    }
+    // The section of each place some build lists, when `raises` raise what the builds show with no directive.
+    typealias Section = (kind: Finding.Kind, subject: String, within: Set<PathPosition>)
+    func sections(raisedBy raises: [Raises]) -> [PathPosition: Section] {
+        var raisedShipping = shipping
+        var raisedAnywhere = anywhere
+        for raised in raises {
+            for (place, value) in raised.shipping {
+                raisedShipping[place] = most(raisedShipping[place, default: .dead], value)
+            }
+            for (place, value) in raised.anywhere {
+                raisedAnywhere[place] = most(raisedAnywhere[place, default: .dead], value)
+            }
+        }
+        raisedShipping = fixedPoint(raisedShipping, builds.map(\.declarationRules.shipping))
+        raisedAnywhere = fixedPoint(raisedAnywhere, builds.map(\.declarationRules.anywhere))
+        var sections: [PathPosition: Section] = [:]
+        for (place, subjects) in subjects {
+            let inShipping = raisedShipping[place, default: .dead]
+            let inAnywhere = raisedAnywhere[place, default: .dead]
+            let kind: Finding.Kind
+            if isProduction[place]! {
+                switch (inShipping, inAnywhere) {
+                case (.alive, _): continue
+                case (.dead, .alive): kind = .usedOnlyByTestsOrDebugCode
+                case (.dead, .dead): kind = .unused
+                default: kind = .undecided
+                }
+            } else {
+                switch inAnywhere {
+                case .alive: continue
+                case .dead: kind = .unused
+                case .undecided: kind = .undecided
+                }
+            }
+            sections[place] = (kind, subjects.min()!, within[place]!)
+        }
+        return sections
+    }
+    // What the report lists of a parameter or an import at `place`, from the needs every build shows of it.
+    func reported(_ needs: [Need]) -> String? {
+        var subjects: [String] = []
+        var mayNeed = Set<PathPosition>()
+        for case .unneeded(let subject) in needs {
+            subjects.append(subject)
+        }
+        for case .undecided(let subject, let clauses) in needs {
+            subjects += subject.map { [$0] } ?? []
+            mayNeed.formUnion(clauses)
+        }
+        let isVetoed = needs.contains { $0 == .needed || $0 == .notJudged }
+        return !isVetoed && mayNeed.isSubset(of: compiled) ? subjects.min() : nil
+    }
+    typealias Needs = [PathPosition: Need]
+    let needKinds: [(Finding.Kind, KeyPath<GeneratedBuild, Needs>, KeyPath<Raises, Needs>)] = [
+        (.unusedParameter, \.parameters, \.parameters), (.unusedImport, \.imports, \.imports),
+    ]
+    func needs(
+        at place: PathPosition, _ unraised: KeyPath<GeneratedBuild, Needs>, _ raised: KeyPath<Raises, Needs>,
+        raisedBy raises: [Raises]
+    ) -> [Need] {
+        builds.compactMap { $0[keyPath: unraised][place] } + raises.compactMap { $0[keyPath: raised][place] }
+    }
+
+    let reportedSections = sections(raisedBy: builds.map(\.directives))
     var findings = builds.reduce(into: Set<Note>()) { $0.formUnion($1.notes) }.map(\.finding)
+    for (place, section) in reportedSections
+    where !section.within.contains(where: { reportedSections[$0]?.kind == section.kind }) {
+        findings.append(Finding(section.kind, at: place, subject: section.subject))
+    }
+    for (kind, unraised, raised) in needKinds {
+        let places = Set(builds.flatMap { Array($0[keyPath: unraised].keys) + $0.directives[keyPath: raised].keys })
+        for place in places {
+            if let subject = reported(needs(at: place, unraised, raised, raisedBy: builds.map(\.directives))) {
+                findings.append(Finding(kind, at: place, subject: subject))
+            }
+        }
+    }
     func closure(_ start: Set<PathPosition>) -> Set<PathPosition> {
         var kept = start
         while true {
@@ -362,7 +501,7 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     var covered: [IgnoreSite: Set<PathPosition>] = [:]
     for build in builds {
         for (place, keyword) in build.keywords
-        where keyword.declarations.contains(where: { sections[$0]?.kind == .unused }) {
+        where keyword.declarations.contains(where: { reportedSections[$0]?.kind == .unused }) {
             seeds.insert(place)
         }
         for (clauses, places) in build.keywordsUntilCompiled where !clauses.isSubset(of: compiled) {
@@ -377,41 +516,31 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
         let subject = builds.compactMap { $0.keywords[place]?.subject }.min()!
         findings.append(Finding(.redundantPublic, at: place, subject: subject))
     }
-    for (place, section) in sections where !section.within.contains(where: { sections[$0]?.kind == section.kind }) {
-        findings.append(Finding(section.kind, at: place, subject: section.subject))
+    func keepsKeyword(_ site: IgnoreSite) -> Bool {
+        !closure(unignored.union(covered[site] ?? [])).subtracting(unignored).isDisjoint(with: judged)
     }
-    let needs = [(Finding.Kind.unusedParameter, builds.map(\.parameters)), (.unusedImport, builds.map(\.imports))]
-    for (kind, builds) in needs {
-        for place in Set(builds.flatMap(\.keys)) {
-            let verdicts = builds.compactMap { $0[place] }
-            var subjects: [String] = []
-            var mayNeed = Set<PathPosition>()
-            for case .unneeded(let subject) in verdicts {
-                subjects.append(subject)
+    let unignoredSections = sections(raisedBy: []).mapValues(\.kind)
+    for site in Set(builds.flatMap(\.ignored.keys)) where !keepsKeyword(site) {
+        let raises = builds.compactMap { $0.ignored[site] }
+        let changesNeeds = needKinds.contains { _, unraised, raised in
+            Set(raises.flatMap { $0[keyPath: raised].keys }).contains { place in
+                reported(needs(at: place, unraised, raised, raisedBy: []))
+                    != reported(needs(at: place, unraised, raised, raisedBy: raises))
             }
-            for case .undecided(let subject, let clauses) in verdicts {
-                subjects += subject.map { [$0] } ?? []
-                mayNeed.formUnion(clauses)
-            }
-            let isVetoed = verdicts.contains { $0 == .needed || $0 == .notJudged }
-            if !isVetoed, let subject = subjects.min(), mayNeed.isSubset(of: compiled) {
-                findings.append(Finding(kind, at: place, subject: subject))
-            }
+        }
+        if sections(raisedBy: raises).mapValues(\.kind) == unignoredSections, !changesNeeds {
+            findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
         }
     }
     for site in Set(builds.flatMap(\.ignores.keys))
-    where builds.allSatisfy({ ($0.ignores[site] ?? .superfluous) == .superfluous })
-        && closure(unignored.union(covered[site] ?? [])).subtracting(unignored).isDisjoint(with: judged)
-    {
+    where builds.allSatisfy({ ($0.ignores[site] ?? .superfluous) == .superfluous }) && !keepsKeyword(site) {
         findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
     }
     return findings.sorted()
 }
 
-/// SplitMix64, so that each run generates the same verdicts.
-private struct SeededGenerator: RandomNumberGenerator {
-    static let paths = ["A.swift", "B/C.swift", "B/D.plist"]
-
+/// SplitMix64, so that each run generates the same values.
+struct SeededGenerator: RandomNumberGenerator {
     private var state: UInt64
 
     init(seed: UInt64) {
@@ -425,10 +554,14 @@ private struct SeededGenerator: RandomNumberGenerator {
         mixed = (mixed ^ (mixed >> 27)) &* 0x94d0_49bb_1331_11eb
         return mixed ^ (mixed >> 31)
     }
+}
+
+extension SeededGenerator {
+    fileprivate static let paths = ["A.swift", "B/C.swift", "B/D.plist"]
 
     /// A build's verdicts on a few places of two files, so that two builds often judge the same thing and a member is
     /// often within a type another verdict lists, and on a few clauses of each.
-    mutating func build() -> GeneratedBuild {
+    fileprivate mutating func build() -> GeneratedBuild {
         let declared = (1...3).flatMap { line in
             Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: line, column: 1)) }
         }
@@ -461,8 +594,27 @@ private struct SeededGenerator: RandomNumberGenerator {
             }
         }
         let subjects = ["class property 'p'", "static property 'p'", "struct 'S'"]
+        // The places the report can list, one in each file it cannot, and two the compiler writes at one position.
+        let ruled =
+            declared + Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: 4, column: 1)) }
+            + [1, 2].map { PathPosition(path: Self.paths[0], Position(line: 5, column: 1), compilerWritten: $0) }
+        func declarationRules() -> KeepRules {
+            KeepRules(
+                rules: entries({ some(ruled, most: 2) }) { _ in some(ruled, most: 2).union([pick(ruled)]) },
+                untilCompiled: entries({ some(clauses, most: 2).union([pick(clauses)]) }) { _ in
+                    some(ruled, most: 2).union([pick(ruled)])
+                })
+        }
         let keywords = (1...3).flatMap { line in
             Self.paths.prefix(2).map { PathPosition(path: $0, Position(line: line, column: 5)) }
+        }
+        func value(_: PathPosition) -> Aliveness<PathPosition> {
+            pick([.alive, .undecided(by: some(clauses, most: 2).union([pick(clauses)]))])
+        }
+        func raises() -> Raises {
+            Raises(
+                shipping: entries({ pick(ruled) }, value), anywhere: entries({ pick(ruled) }, value),
+                parameters: entries({ pick(declared) }, need), imports: entries({ pick(declared) }, need))
         }
         return GeneratedBuild(
             compiledClauses: some(clauses, most: 3),
@@ -477,8 +629,11 @@ private struct SeededGenerator: RandomNumberGenerator {
                         within: some(declared.filter { $0 != place }, most: 2))
                 }
             },
+            declarationRules: (declarationRules(), declarationRules()),
             parameters: entries({ pick(declared) }, need),
             imports: entries({ pick(declared) }, need),
+            directives: raises(),
+            ignored: entries({ IgnoreSite(place: pick(declared), subject: "// swiffery:ignore") }) { _ in raises() },
             keywords: entries({ pick(keywords) }) { _ in
                 PublicKeyword(
                     subject: pick(["public struct 'S'", "open class 'C'"]), declarations: some(declared, most: 2))
@@ -493,7 +648,7 @@ private struct SeededGenerator: RandomNumberGenerator {
             ignores: entries({
                 IgnoreSite(
                     place: pick(declared),
-                    subject: pick(["// swiffery:ignore", "parameter 'a' in // swiffery:ignore:parameters a"]))
+                    subject: pick(["// swiffery:ignore - import", "parameter 'a' in // swiffery:ignore:parameters a"]))
             }) { _ in pick([IgnoreVerdict.superfluous, .needed]) },
             notes: Set(
                 entries({

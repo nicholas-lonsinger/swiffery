@@ -228,33 +228,13 @@ struct UnusedParameters {
         function.isReferenced && function.owners.contains(where: reached.isKeptAlive)
     }
 
-    /// Whether a scan that reaches what `reached` shows alive and honours `ignores`, and the `ignore:parameters`
-    /// directives when `honouringNames`, reports `parameter`.
-    private func isReported(
-        _ parameter: Unread, reached: AlivenessView, ignores: [Ignore], honouringNames: Bool
-    ) -> Bool {
-        let function = functions[parameter.function]
-        return !parameter.isKept && isUsed(function, reached: reached)
-            && !ignores.isCovering(parameter.parameter.position, in: function.file)
-            && !(honouringNames && parameter.isNamed)
-    }
-
-    /// The parameters reported by a scan that reaches what `reached` shows alive and honours `ignores`, and every
-    /// `ignore:parameters` directive when `honouringNames`, by index in `unread`.
-    func reported(reached: AlivenessView, ignores: [Ignore], honouringNames: Bool) -> Set<Int> {
-        Set(
-            unread.indices.filter {
-                isReported(unread[$0], reached: reached, ignores: ignores, honouringNames: honouringNames)
-            })
-    }
-
-    /// What a scan that reaches what `reached` shows alive and honours `ignores` and every `ignore:parameters`
-    /// directive shows of each judged parameter: one it reports is unneeded; one whose body uses it is needed; one the
-    /// compiled code alone shows cannot go, or that a directive keeps out of the report, is not judged; one only code
-    /// this store did not compile may keep is undecided, with what the report would call it were the function used
-    /// and that code not there. An unread parameter of a function that is not used is none of these, as nothing this
-    /// build compiles needs it or would report it.
-    func verdicts(reached: AlivenessView, ignores: [Ignore]) -> [PathPosition: Need] {
+    /// What a scan that reaches what `reached` shows alive and honours `ignores`, and every `ignore:parameters`
+    /// directive when `honouringNames`, shows of each judged parameter: one it reports is unneeded; one whose body uses
+    /// it is needed; one the compiled code alone shows cannot go, or that a directive keeps out of the report, is not
+    /// judged; one only code this store did not compile may keep is undecided, with what the report would call it were
+    /// the function used and that code not there. An unread parameter of a function that is not used is none of these,
+    /// as nothing this build compiles needs it or would report it.
+    func verdicts(reached: AlivenessView, ignores: [Ignore], honouringNames: Bool) -> [PathPosition: Need] {
         var verdicts: [PathPosition: Need] = [:]
         for (file, position) in read {
             verdicts[place(file, position)] = .needed
@@ -265,7 +245,7 @@ struct UnusedParameters {
             let declaration = codebase.files[function.file].declarations[function.declaration]
             let subject = "parameter '\(parameter.name)' of '\(declaration.signature)'"
             let isUsed = isUsed(function, reached: reached)
-            if parameter.cannotGo || parameter.isNamed
+            if parameter.cannotGo || honouringNames && parameter.isNamed
                 || ignores.isCovering(parameter.parameter.position, in: function.file)
             {
                 verdicts[place] = .notJudged
