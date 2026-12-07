@@ -24,6 +24,30 @@ public final class MadeSub: MakerBase, Maker { // expect left: unused class 'Mad
     }
 }
 
+// An override needs the member it overrides, which each build declares apart: only the left build's tool calls the
+// override.
+class SplitBase { // expect right: unused class 'SplitBase'
+    #if LEFT
+    func split() -> Int {
+        1
+    }
+    #else
+    func split() -> Int {
+        2
+    }
+    #endif
+}
+
+final class SplitSub: SplitBase { // expect right: unused class 'SplitSub'
+    override func split() -> Int {
+        3
+    }
+}
+
+public func splitting() -> Int { // expect right: unused function 'splitting()'
+    SplitSub().split()
+}
+
 // A subclass inherits its superclass's convenience initializers only while it overrides each designated one: the left
 // build calls the inherited one, and only the right build calls the superclass's other designated initializer.
 open class ConvenienceBase {

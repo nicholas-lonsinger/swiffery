@@ -45,6 +45,31 @@ public struct HalfHalved: Halved { // expect left: unused struct 'HalfHalved'
     }
 }
 
+// A witness the compiler infers an associated type from in the right build, whose conformance the left build names
+// the type for: only the left build's tool names the associated type, through the conforming type.
+protocol Yielding { // expect right: unused protocol 'Yielding'
+    associatedtype Yield // expect left: unused associated type 'Yield'
+    func yielded() -> Yield // expect left: unused instance method 'yielded()'
+}
+
+struct SplitYielder: Yielding { // expect right: unused struct 'SplitYielder'
+    #if LEFT
+    typealias Yield = Int
+
+    func yielded() -> Int { // expect left: unused instance method 'yielded()'
+        1
+    }
+    #else
+    func yielded() -> Int {
+        2
+    }
+    #endif
+}
+
+public func yieldType() -> Any.Type { // expect right: unused function 'yieldType()'
+    SplitYielder.Yield.self
+}
+
 // References: only the right build's tool calls it, and only the left build compiles the code that calls the helper.
 public func rightCaller() -> Int { // expect left: unused function 'rightCaller()'
     #if LEFT

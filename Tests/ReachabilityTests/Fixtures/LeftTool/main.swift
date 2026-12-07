@@ -37,6 +37,25 @@ _ = SplitHolder().leftOnly()
 _ = Holding()
 _ = compares()
 _ = InheritsPair()
+_ = splitting()
+_ = yieldType()
+
+func produced() -> Int {
+    let product: Producer.Product = 1
+    return product
+}
+
+final class Sticker: Labeled {}
+
+extension Ranker {
+    func best() -> Rank {
+        0
+    }
+}
+
+let label: Sticker.Label = Sticker().label
+_ = Mint.Coin.self
+_ = (produced(), label, Ranker().best(), Explicit.Kind.self)
 
 func unusedInLeftTool() {} // expect left: unused function 'unusedInLeftTool()' // expect combined: unused function 'unusedInLeftTool()'
 

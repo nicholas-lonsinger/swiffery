@@ -8,7 +8,9 @@ import SourceFacts
 /// The store records nothing where code names a tuple's element, nor where it names a member the compiler synthesizes
 /// for a type of another module, as `rawValue`; what tells the two apart is the type of the value it is named on.
 struct WrittenTypes {
-    private let codebase: Codebase
+    private let model: StoreModel
+    /// For each symbol, the declarations its definitions are written as, as `Codebase.declarations`.
+    private let declarations: [[Declaration]]
     /// For each file, the symbols the store records a reference to at each position.
     private let referenced: [[Position: [SymbolID]]]
     /// For each file, the types and extensions the store defines at each position.
@@ -16,10 +18,10 @@ struct WrittenTypes {
     /// For each type, the extensions of it that declare a conformance.
     private let conformingExtensions: [SymbolID: [SymbolID]]
 
-    init(_ codebase: Codebase) {
-        self.codebase = codebase
-        let model = codebase.model
-        var referenced = [[Position: [SymbolID]]](repeating: [:], count: codebase.files.count)
+    init(_ model: StoreModel, _ declarations: [[Declaration]]) {
+        self.model = model
+        self.declarations = declarations
+        var referenced = [[Position: [SymbolID]]](repeating: [:], count: model.files.count)
         let references =
             model.uses.lazy.map { ($0.target, $0.location) }
             + model.unattributedReferences.lazy.map { ($0.target, $0.location) }
@@ -29,7 +31,7 @@ struct WrittenTypes {
             }
         }
         self.referenced = referenced
-        var declaredTypes = [[Position: [SymbolID]]](repeating: [:], count: codebase.files.count)
+        var declaredTypes = [[Position: [SymbolID]]](repeating: [:], count: model.files.count)
         for (id, symbol) in model.symbols.enumerated()
         where [SymbolKind.struct, .class, .enum, .protocol, .extension].contains(symbol.info.kind) {
             for definition in symbol.definitions where !definition.isImplicit {
@@ -88,7 +90,7 @@ struct WrittenTypes {
 
     /// The struct, class, enum or actor the store defines, or defines an extension of, at `position` in `file`.
     private func declaredType(at position: Position, in file: FileID) -> SymbolID? {
-        let symbols = codebase.model.symbols
+        let symbols = model.symbols
         let types = Set(
             declaredTypes[file][position, default: []].map { symbols[$0].extendedType ?? $0 })
         guard types.count == 1, let only = types.first,
@@ -101,7 +103,7 @@ struct WrittenTypes {
 
     /// `nil` for a class whose superclasses the store may not show all of: one no record the scan reads defines.
     private func declarers(ofMembersOf type: SymbolID) -> Set<SymbolID>? {
-        let symbols = codebase.model.symbols
+        let symbols = model.symbols
         var declarers: Set<SymbolID> = [type]
         var pending = [type]
         while let type = pending.popLast() {
@@ -177,7 +179,7 @@ struct WrittenTypes {
     private func type(at position: Position, in file: FileID) -> Resolved? {
         let symbols = Set(referenced[file][position, default: []])
         if symbols.count == 1, let only = symbols.first,
-            [SymbolKind.struct, .class, .enum].contains(codebase.model.symbols[only].info.kind)
+            [SymbolKind.struct, .class, .enum].contains(model.symbols[only].info.kind)
         {
             return .nominal(only)
         }
@@ -212,7 +214,6 @@ struct WrittenTypes {
     /// shows: the store records one symbol there, or one in each of several compilations, and each has one written
     /// declaration, which all agree on the type.
     private func writtenType(at position: Position, in file: FileID, of kind: Declaration.Kind) -> Resolved? {
-        let model = codebase.model
         // The store records a property's accessor where it records the property.
         let symbols = Set(
             referenced[file][position, default: []].map { symbol in
@@ -221,7 +222,7 @@ struct WrittenTypes {
         var written: Set<WrittenDeclaration> = []
         for symbol in symbols {
             let declarations = Set(
-                zip(model.symbols[symbol].definitions.filter { !$0.isImplicit }, codebase.declarations[symbol]).map {
+                zip(model.symbols[symbol].definitions.filter { !$0.isImplicit }, declarations[symbol]).map {
                     WrittenDeclaration(file: $0.file, kind: $1.kind, type: $1.type)
                 })
             guard declarations.count == 1 else {

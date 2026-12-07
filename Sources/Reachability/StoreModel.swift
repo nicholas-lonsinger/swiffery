@@ -110,7 +110,7 @@ struct StoreModel {
     }
 
     /// A declaration that overrides another, or witnesses a requirement.
-    struct Witness {
+    struct Witness: Hashable {
         let witness: SymbolID
         let base: SymbolID
         /// The type, or the extension of it, whose conformance is declared apart from the witness's definition and
@@ -372,6 +372,29 @@ struct StoreModel {
             }
         }
         return nil
+    }
+
+    /// The conforming type, or the subclass, a witnessing or an overriding is for: the type of the conformer, else the
+    /// witness's own; `nil` for a protocol, as a protocol extension's member witnesses only through a conformance,
+    /// which records it apart.
+    func conformingType(of witness: Witness) -> SymbolID? {
+        let written = witness.conformer.map { symbols[$0].extendedType ?? $0 }
+        guard let type = written ?? enclosingType(of: witness.witness), symbols[type].info.kind != .protocol else {
+            return nil
+        }
+        return type
+    }
+
+    /// The associated types each first-party protocol declares.
+    func associatedTypes() -> [SymbolID: [SymbolID]] {
+        var associatedTypes: [SymbolID: [SymbolID]] = [:]
+        for (id, symbol) in symbols.enumerated()
+        where symbol.isDefined && symbol.info.subkind == .swiftAssociatedType {
+            if let owner = symbol.parent {
+                associatedTypes[owner, default: []].append(id)
+            }
+        }
+        return associatedTypes
     }
 }
 

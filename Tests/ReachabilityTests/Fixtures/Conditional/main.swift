@@ -14,6 +14,7 @@ bothBranches()
 debugCodeCaller()
 overloadCaller()
 writeToDestination()
+debugConformances()
 #if DEBUG
 print(debugTopLevelOnly())
 #endif

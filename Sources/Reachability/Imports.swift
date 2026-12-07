@@ -43,8 +43,9 @@ struct ImportUse {
         /// no use of.
         case entryPoint
         /// The file names a member where the store records no occurrence, as it records none of the members the
-        /// compiler synthesizes, on a value whose type the source does not write or of a class the store does not show
-        /// every superclass of: the store does not show which module the member comes from.
+        /// compiler synthesizes, on a value whose type the source does not write, on a type the store records nothing
+        /// of, or of a class the store does not show every superclass of: the store does not show which module the
+        /// member comes from.
         case unrecordedMember
         /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
         /// cross-import overlay is: the store does not show which of the file's imports brings it.
@@ -230,7 +231,7 @@ private struct Uses {
             }
         }
 
-        let types = WrittenTypes(codebase)
+        let types = codebase.writtenTypes
         var hasUnrecordedMember = [Bool](repeating: false, count: codebase.files.count)
         for file in codebase.files.indices {
             for member in codebase.files[file].memberNames where !types.isRecorded(member.position, in: file) {

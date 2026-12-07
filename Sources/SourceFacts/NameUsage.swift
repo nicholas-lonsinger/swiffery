@@ -14,8 +14,8 @@ final class NameUsage: SyntaxVisitor {
     /// For each `MemberAccessExprSyntax` and `KeyPathPropertyComponentSyntax` node, what the code shows of the type of
     /// the value it names its member on.
     private(set) var memberBases: [SyntaxIdentifier: TypeEvidence] = [:]
-    /// The `DeclReferenceExprSyntax` nodes of the unqualified identifiers that may name a member of a type they are
-    /// written in: no binding visible there hides one under every configuration.
+    /// The `DeclReferenceExprSyntax` and `IdentifierTypeSyntax` nodes of the unqualified names that may name a member of
+    /// a type they are written in: no binding visible there hides one under every configuration.
     private(set) var unboundNames: Set<SyntaxIdentifier> = []
     /// The `FunctionDeclSyntax` nodes of the local functions, those declared as statements of code.
     private var localFunctions: Set<SyntaxIdentifier> = []
@@ -273,6 +273,9 @@ final class NameUsage: SyntaxVisitor {
     private func walkVariable(_ variable: VariableDeclSyntax) {
         walk(variable.attributes)
         for binding in variable.bindings {
+            if let annotation = binding.typeAnnotation {
+                walk(annotation)
+            }
             let type =
                 binding.typeAnnotation.map { $0.type.evidence(locations) }
                 ?? binding.initializer.map { evidence(of: $0.value) } ?? .unknown
@@ -337,8 +340,14 @@ final class NameUsage: SyntaxVisitor {
             case .matchingPattern(let condition):
                 walk(condition.initializer)
                 walk(condition.pattern)
+                if let annotation = condition.typeAnnotation {
+                    walk(annotation)
+                }
                 bound = bindings(condition.pattern, .unknown)
             case .optionalBinding(let condition):
+                if let annotation = condition.typeAnnotation {
+                    walk(annotation)
+                }
                 var type = TypeEvidence.unknown
                 if let initializer = condition.initializer {
                     type = .unwrapped(evidence(of: initializer.value))
@@ -380,6 +389,9 @@ final class NameUsage: SyntaxVisitor {
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
         let element: TypeEvidence = node.awaitKeyword == nil ? .element(evidence(of: node.sequence)) : .unknown
         walk(node.sequence)
+        if let annotation = node.typeAnnotation {
+            walk(annotation)
+        }
         withScope {
             walk(node.pattern)
             bind(bindings(node.pattern, element))
@@ -448,6 +460,9 @@ final class NameUsage: SyntaxVisitor {
                 }
             case .parameterClause(let clause):
                 for parameter in clause.parameters {
+                    if let written = parameter.type {
+                        walk(written)
+                    }
                     let type = parameter.ellipsis == nil ? parameter.type?.evidence(locations) : nil
                     (parameter.secondName ?? parameter.firstName).boundName.map {
                         names[$0] = .value(type ?? .unknown)
@@ -455,6 +470,12 @@ final class NameUsage: SyntaxVisitor {
                 }
             case nil:
                 break
+            }
+            if let effects = signature.effectSpecifiers {
+                walk(effects)
+            }
+            if let result = signature.returnClause {
+                walk(result)
             }
         }
         withScope(names) { walkStatements(node.statements) }
@@ -465,7 +486,7 @@ final class NameUsage: SyntaxVisitor {
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         walk(node.attributes)
-        walk(node.signature)
+        walkSignature(node.genericParameterClause, node.signature, where: node.genericWhereClause)
         if let body = node.body {
             let isLocal = localFunctions.contains(node.id)
             if isLocal {
@@ -481,7 +502,7 @@ final class NameUsage: SyntaxVisitor {
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         walk(node.attributes)
-        walk(node.signature)
+        walkSignature(node.genericParameterClause, node.signature, where: node.genericWhereClause)
         if let body = node.body {
             withScope(names(of: node.signature.parameterClause, node.genericParameterClause)) { walk(body) }
         }
@@ -490,7 +511,8 @@ final class NameUsage: SyntaxVisitor {
 
     override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
         walk(node.attributes)
-        walk(node.parameterClause)
+        walkSignature(
+            node.genericParameterClause, node.parameterClause, node.returnClause, where: node.genericWhereClause)
         if let accessors = node.accessorBlock {
             withScope(names(of: node.parameterClause, node.genericParameterClause)) { walk(accessors) }
         }
@@ -515,6 +537,25 @@ final class NameUsage: SyntaxVisitor {
             withScope(names) { walk(body) }
         }
         return .skipChildren
+    }
+
+    /// Walks a declaration's generic parameters, the parts of its signature and its `where` clause, where its generic
+    /// parameters are visible.
+    private func walkSignature(
+        _ generics: GenericParameterClauseSyntax?, _ parts: any SyntaxProtocol...,
+        where whereClause: GenericWhereClauseSyntax?
+    ) {
+        withScope(genericParameters(generics)) {
+            if let generics {
+                walk(generics)
+            }
+            for part in parts {
+                walk(Syntax(part))
+            }
+            if let whereClause {
+                walk(whereClause)
+            }
+        }
     }
 
     private func names(
@@ -581,6 +622,16 @@ final class NameUsage: SyntaxVisitor {
             }
         }
         return .skipChildren
+    }
+
+    /// An attribute's name names no member.
+    override func visit(_ node: IdentifierTypeSyntax) -> SyntaxVisitorContinueKind {
+        if case .identifier = node.name.tokenKind, node.parent?.as(AttributeSyntax.self)?.attributeName.id != node.id,
+            binding(of: node.name.name)?.hidesMembers != true
+        {
+            unboundNames.insert(node.id)
+        }
+        return .visitChildren
     }
 
     /// Only the base of `base.member` is an unqualified name.

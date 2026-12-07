@@ -2,6 +2,18 @@ import Portable
 
 _ = takes(1, unread: 2)
 usedOnBothAndIgnored()
+overriddenMembers()
+inferredAssociatedTypes()
+
+// Top-level code calls it in a local declaration's initial value.
+func calledInALocalDeclaration() -> Int {
+    1
+}
+
+do {
+    let local = calledInALocalDeclaration()
+    print(local)
+}
 
 #if RIGHT
 calledOnTheRight()

@@ -383,14 +383,7 @@ extension PublicAccess {
 
     private static func obligations(_ model: StoreModel) -> [Obligation] {
         model.witnesses.compactMap { witness in
-            guard model.symbols[witness.witness].isDefined else {
-                return nil
-            }
-            let written = witness.conformer.map { model.symbols[$0].extendedType ?? $0 }
-            // A protocol extension's member witnesses only through a conformance, which records it apart.
-            guard let conformer = written ?? model.enclosingType(of: witness.witness),
-                model.symbols[conformer].info.kind != .protocol
-            else {
+            guard model.symbols[witness.witness].isDefined, let conformer = model.conformingType(of: witness) else {
                 return nil
             }
             return Obligation(witness: witness.witness, conformer: conformer, base: witness.base)
@@ -443,8 +436,9 @@ private struct References {
     /// The targets of the references in the interface of a `@usableFromInline` declaration, which code the compiler
     /// inlines into another module can call.
     private(set) var inABIInterfaces: [SymbolID] = []
-    /// The declarations a record names that a module other than theirs compiles, where the record compiled no
-    /// `@testable` import of their module, or that a file in another language or outside the first-party ones names.
+    /// The declarations a record names, or code in it refers to, that a module other than theirs compiles, where the
+    /// record compiled no `@testable` import of their module, or that a file in another language or outside the
+    /// first-party ones names.
     private(set) var fromOtherModules: [SymbolID] = []
 
     private static let inlinable: Set<String> = ["inlinable", "_alwaysEmitIntoClient", "_transparent", "frozen"]
@@ -552,14 +546,11 @@ private struct References {
         }
 
         let moduleIDs = Dictionary(uniqueKeysWithValues: model.modules.enumerated().map { ($1, $0) })
-        for (recordID, record) in model.records.enumerated() {
-            guard let names = record.names else {
-                continue
-            }
-            // Code in another language sees a Swift declaration through the generated header, which holds only the
-            // public declarations of a framework; what a generated file names can be in its interface, which the scan
-            // does not read.
-            let seesInternal: Set<ModuleID>? = record.file.flatMap { file in
+        // Code in another language sees a Swift declaration through the generated header, which holds only the public
+        // declarations of a framework; what a generated file names can be in its interface, which the scan does not
+        // read.
+        let seesInternal: [Set<ModuleID>?] = model.records.enumerated().map { recordID, record in
+            record.file.flatMap { file in
                 guard record.path.hasSuffix(".swift") else {
                     return nil
                 }
@@ -569,11 +560,27 @@ private struct References {
                 }
                 return Set(record.modules).union(testable)
             }
-            for symbol in names.related.union(names.unrelated.map(\.symbol)) where model.symbols[symbol].isDefined {
-                if seesInternal.map({ !$0.isSuperset(of: model.symbols[symbol].definingModules) }) ?? true {
-                    fromOtherModules.append(symbol)
-                }
+        }
+        func note(_ symbol: SymbolID, namedIn record: RecordID) {
+            if model.symbols[symbol].isDefined,
+                seesInternal[record].map({ !$0.isSuperset(of: model.symbols[symbol].definingModules) }) ?? true
+            {
+                fromOtherModules.append(symbol)
             }
+        }
+        for (recordID, record) in model.records.enumerated() {
+            guard let names = record.names else {
+                continue
+            }
+            for symbol in names.related.union(names.unrelated.map(\.symbol)) {
+                note(symbol, namedIn: recordID)
+            }
+        }
+        for use in codebase.uses {
+            note(use.target, namedIn: use.location.record)
+        }
+        for reference in codebase.unattributedReferences {
+            note(reference.target, namedIn: reference.location.record)
         }
     }
 }
