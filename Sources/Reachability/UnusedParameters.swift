@@ -248,27 +248,22 @@ struct UnusedParameters {
     /// the functions the directive is on do not use are not judged.
     ///
     /// A name is judged when the directive is on declarations none of whose parameters is ever judged, or on a
-    /// function used in a scan that reaches what `reached` shows alive whose parameter of that name `ignores` do not
-    /// cover; a name whose functions are unused or ignored is not, as their parameters are not.
-    func nameRaises(reached: AlivenessView, ignores: [Ignore]) -> [IgnoreSite: [PathPosition: Need]] {
+    /// function used in a scan that reaches what `reached` shows alive; a name whose functions are unused is not, as
+    /// their parameters are not.
+    func nameRaises(reached: AlivenessView) -> [IgnoreSite: [PathPosition: Need]] {
         var raises: [IgnoreSite: [PathPosition: Need]] = [:]
         for (file, facts) in codebase.files.enumerated() {
             for directive in facts.directives {
                 guard case .parameters(let names, let declarations) = directive.effect else {
                     continue
                 }
-                let isNeverJudged = !declarations.contains(where: facts.isJudgeable)
                 let onDirective = Set(declarations.compactMap { functionAt[file]?[$0] })
-                let used = onDirective.filter { isUsed(functions[$0], reached: reached) }
+                guard !declarations.contains(where: facts.isJudgeable)
+                    || onDirective.contains(where: { isUsed(functions[$0], reached: reached) })
+                else {
+                    continue
+                }
                 for name in names {
-                    let isJudged = used.contains { function in
-                        facts.declarations[functions[function].declaration].parameters.contains { parameter in
-                            parameter.name == name && !ignores.isCovering(parameter.position, in: file)
-                        }
-                    }
-                    guard isNeverJudged || isJudged else {
-                        continue
-                    }
                     let named = unread.filter { onDirective.contains($0.function) && $0.name == name }
                     let site = IgnoreSite(
                         place: place(file, directive.position), subject: "parameter '\(name)' in \(directive.text)")

@@ -81,7 +81,7 @@ extension Verdicts {
         directives.needs = Needs(
             parameters: parametersWithIgnores.raised(over: parametersWithoutDirectives),
             imports: importsWithIgnores.raised(over: importsWithoutDirectives))
-        var exempted = parameters.nameRaises(reached: judged.withDirectives.anywhere, ignores: ignores).mapValues {
+        var exempted = parameters.nameRaises(reached: judged.withDirectives.anywhere).mapValues {
             Needs(parameters: $0)
         }
         for (site, raised) in listing.importDirectiveRaises(imports.verdicts) {
