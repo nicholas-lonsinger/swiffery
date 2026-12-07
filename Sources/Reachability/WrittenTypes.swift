@@ -75,19 +75,38 @@ struct WrittenTypes {
         }
     }
 
-    /// What the type written for the one declaration of `kind` the store records a reference to at `position` in
-    /// `file` shows.
+    /// What the type written for the declaration of `kind` the store records a reference to at `position` in `file`
+    /// shows: the store records one symbol there, or one in each of several compilations, and each has one written
+    /// declaration, which all agree on the type.
     private func writtenType(
         at position: Position, in file: FileID, of kind: Declaration.Kind
     ) -> (type: TypeEvidence, file: FileID)? {
         let model = codebase.model
-        let written = Set(referenced[file][position, default: []]).flatMap { symbol in
-            zip(model.symbols[symbol].definitions.filter { !$0.isImplicit }, codebase.declarations[symbol])
-                .filter { $1.kind == kind }.map { (type: $1.type, file: $0.file) }
+        // The store records a property's accessor where it records the property.
+        let symbols = Set(
+            referenced[file][position, default: []].map { symbol in
+                model.symbols[symbol].isAccessor ? model.symbols[symbol].parent ?? symbol : symbol
+            })
+        var written: Set<WrittenDeclaration> = []
+        for symbol in symbols {
+            let declarations = Set(
+                zip(model.symbols[symbol].definitions.filter { !$0.isImplicit }, codebase.declarations[symbol]).map {
+                    WrittenDeclaration(file: $0.file, kind: $1.kind, type: $1.type)
+                })
+            guard declarations.count == 1 else {
+                return nil
+            }
+            written.formUnion(declarations)
         }
-        guard written.count == 1, let only = written.first else {
+        guard written.count == 1, let only = written.first, only.kind == kind else {
             return nil
         }
         return resolved(only.type, in: only.file)
+    }
+
+    private struct WrittenDeclaration: Hashable {
+        let file: FileID
+        let kind: Declaration.Kind
+        let type: TypeEvidence
     }
 }

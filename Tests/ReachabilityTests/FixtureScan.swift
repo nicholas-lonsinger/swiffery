@@ -170,6 +170,13 @@ struct FixtureScan: Sendable {
                 name: "Configured", directory: "Configured", role: .library, flags: ["CONFIGURED_A"],
                 configuration: "A"),
             Module(name: "Configured", directory: "Configured", role: .library, configuration: "B"),
+            Module(name: "Outside", directory: "SourcePackages/checkouts/Outside", role: .library),
+            Module(
+                name: "TupleConfigured", directory: "TupleConfigured", role: .library, flags: ["TUPLE_CONFIGURED_A"],
+                settings: [.memberImportVisibility], configuration: "A"),
+            Module(
+                name: "TupleConfigured", directory: "TupleConfigured", role: .library,
+                settings: [.memberImportVisibility], configuration: "B"),
             Module(name: "SharedA", directory: "Shared", role: .library, flags: ["SHARED_A"]),
             Module(name: "SharedB", directory: "SharedB", role: .library, alsoCompiling: ["Shared"]),
             Module(name: "Resilient", directory: "Resilient", role: .library, settings: [.libraryEvolution]),
