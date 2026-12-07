@@ -61,45 +61,75 @@ struct KeepRules: Joinable, Hashable, Sendable {
     func values(
         besides: some Sequence<(PathPosition, Aliveness<PathPosition>)>, given compiled: Set<PathPosition>
     ) -> [PathPosition: Aliveness<PathPosition>] {
-        let rules = Array(rules)
-        // For each place, the rules whose sets hold it.
-        var waiting: [PathPosition: [Int]] = [:]
-        for (index, rule) in rules.enumerated() {
-            for place in rule.key {
-                waiting[place, default: []].append(index)
-            }
-        }
-        var values: [PathPosition: Aliveness<PathPosition>] = [:]
-        var pending: [PathPosition] = []
-        func raise(_ place: PathPosition, to value: Aliveness<PathPosition>) {
-            let value = value.settled(given: compiled)
-            guard value != .dead else {
-                return
-            }
-            let previous = values[place, default: .dead]
-            let raised = previous.joined(with: value)
-            if raised != previous {
-                values[place] = raised
-                pending.append(place)
-            }
-        }
-        for (place, value) in besides {
-            raise(place, to: value)
-        }
-        for (clauses, places) in untilCompiled {
-            places.forEach { raise($0, to: .undecided(by: clauses)) }
-        }
-        for rule in rules where rule.key.isEmpty {
-            rule.value.forEach { raise($0, to: .alive) }
-        }
-        while let place = pending.popLast() {
-            for index in waiting[place, default: []] {
-                let value = rules[index].key.reduce(Aliveness.alive) { $0.together(with: values[$1, default: .dead]) }
-                if value != .dead {
-                    rules[index].value.forEach { raise($0, to: value) }
+        FixedPoint(self, given: compiled).values(besides: besides)
+    }
+
+    /// The rules indexed by the places they wait on, to raise values to their least fixed point from any start.
+    struct FixedPoint {
+        private let rules: [(once: Set<PathPosition>, keep: Set<PathPosition>)]
+        /// For each place, the rules in `rules` whose sets hold it, by index.
+        private let waiting: [PathPosition: [Int]]
+        /// What the rules keep whatever else is kept, and until clauses are compiled.
+        private let seeds: [(PathPosition, Aliveness<PathPosition>)]
+        private let compiled: Set<PathPosition>
+
+        init(_ keepRules: KeepRules, given compiled: Set<PathPosition>) {
+            rules = keepRules.rules.filter { !$0.key.isEmpty }.map { ($0.key, $0.value) }
+            var waiting: [PathPosition: [Int]] = [:]
+            for (index, rule) in rules.enumerated() {
+                for place in rule.once {
+                    waiting[place, default: []].append(index)
                 }
             }
+            self.waiting = waiting
+            seeds =
+                keepRules.always.map { ($0, .alive) }
+                + keepRules.untilCompiled.flatMap { clauses, places in places.map { ($0, .undecided(by: clauses)) } }
+            self.compiled = compiled
         }
-        return values
+
+        /// The least values that hold every rule and are at least `besides`; a place kept as nothing is left out.
+        func values(
+            besides: some Sequence<(PathPosition, Aliveness<PathPosition>)>
+        ) -> [PathPosition: Aliveness<PathPosition>] {
+            raised(over: [:], by: seeds + besides)
+        }
+
+        /// The places that raising `values`, the least that held every rule, to at least `seeds` and to the least
+        /// that holds every rule raises, with what each is raised to.
+        func raised(
+            over values: [PathPosition: Aliveness<PathPosition>],
+            by seeds: some Sequence<(PathPosition, Aliveness<PathPosition>)>
+        ) -> [PathPosition: Aliveness<PathPosition>] {
+            var raised: [PathPosition: Aliveness<PathPosition>] = [:]
+            var pending: [PathPosition] = []
+            func current(_ place: PathPosition) -> Aliveness<PathPosition> {
+                raised[place] ?? values[place, default: .dead]
+            }
+            func raise(_ place: PathPosition, to value: Aliveness<PathPosition>) {
+                let value = value.settled(given: compiled)
+                guard value != .dead else {
+                    return
+                }
+                let previous = current(place)
+                let joined = previous.joined(with: value)
+                if joined != previous {
+                    raised[place] = joined
+                    pending.append(place)
+                }
+            }
+            for (place, value) in seeds {
+                raise(place, to: value)
+            }
+            while let place = pending.popLast() {
+                for index in waiting[place, default: []] {
+                    let value = rules[index].once.reduce(Aliveness.alive) { $0.together(with: current($1)) }
+                    if value != .dead {
+                        rules[index].keep.forEach { raise($0, to: value) }
+                    }
+                }
+            }
+            return raised
+        }
     }
 }

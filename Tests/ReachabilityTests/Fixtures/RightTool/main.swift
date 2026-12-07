@@ -30,6 +30,11 @@ _ = chainStart()
 _ = FastRunner()
 _ = Settings().mode()
 _ = Tally()
+_ = MadeSub()
+_ = ConvenienceBase(count: 1)
+_ = callerOfIgnored()
+_ = Coded(rawValue: 0)
+_ = Iterated.allCases
 
 #if NEITHER
 _ = undecidedOnTheRight()

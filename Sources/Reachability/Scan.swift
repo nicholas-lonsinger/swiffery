@@ -29,7 +29,7 @@ extension Verdicts {
         var graph = RetentionGraph(ships: codebase.ships)
         Rules.references(codebase, into: &graph)
         Rules.membership(model, into: &graph)
-        Rules.overridesAndWitnesses(codebase, into: &graph)
+        Rules.overridesAndWitnesses(model, into: &graph)
         Rules.superclassInitializers(codebase, into: &graph)
         Rules.deinitializersAndAccessors(model, into: &graph)
         Rules.objcMembers(codebase, into: &graph)
@@ -50,34 +50,47 @@ extension Verdicts {
         let ignores = codebase.ignores
         let ignoredRoots = Rules.ignoredDeclarations(codebase, ignores)
 
-        let traversals = Traversals(graph: graph, codebase: codebase, testModules: testModules)
         let listing = Listing(codebase: codebase, testModules: testModules)
-        let parameters = UnusedParameters(codebase, namedInUncompiledCode: traversals.namedAnywhere)
+        let traversals = listing.traversals(graph)
+        let parameters = UnusedParameters(codebase, namedInUncompiledCode: listing.namedAnywhere)
         let publicAccess = PublicAccess(
-            codebase, namedInUncompiledCode: traversals.namedAnywhere, entryPoints: entryPointTypes, imports: imports)
-        let liveness = traversals.liveness(from: roots + ignoredRoots.joined())
-        var withoutIgnores = traversals.liveness(from: roots)
-        let sectionsWithoutIgnores = listing.sections(withoutIgnores)
-        let parametersWithoutDirectives = parameters.reported(
-            reached: withoutIgnores.anywhere, ignores: [], honouringNames: false)
-        let declarations = listing.verdicts(liveness)
+            codebase, namedInUncompiledCode: listing.namedAnywhere, entryPoints: entryPointTypes, imports: imports)
+        let judgedIgnores = zip(ignores, ignoredRoots).filter(\.0.coversCompiledCode)
+        var parametersWithIgnore: [[PathPosition: Need]] = []
+        let judged = Placing(listing.declarations, paths: model.files.map(\.path)).judge(
+            traversals, roots: roots.map(listing.root),
+            ignores: judgedIgnores.map { (listing.site(of: $0.directive, in: $0.file), $1.map(listing.root)) },
+            subject: codebase.subject(of:), enclosingType: model.enclosingType(of:), clausePlace: codebase.place(of:),
+            alongside: { index, liveness in
+                parametersWithIgnore.append(
+                    parameters.verdicts(
+                        reached: liveness.anywhere, ignores: [judgedIgnores[index].0], honouringNames: false))
+            })
+        let parametersWithoutDirectives = parameters.verdicts(
+            reached: judged.withoutDirectives.anywhere, ignores: [], honouringNames: false)
+        let importsWithoutDirectives = listing.importVerdicts(imports.verdicts, ignores: [], honouringDirectives: false)
+        var ignored = judged.ignored
+        for ((ignore, _), parameters) in zip(judgedIgnores, parametersWithIgnore) {
+            let site = listing.site(of: ignore.directive, in: ignore.file)
+            ignored[site]!.parameters = parameters.raised(over: parametersWithoutDirectives)
+            ignored[site]!.imports = listing.importVerdicts(
+                imports.verdicts, ignores: [ignore], honouringDirectives: false
+            ).raised(over: importsWithoutDirectives)
+        }
+        var directives = judged.directives
+        directives.parameters = parameters.verdicts(
+            reached: judged.withDirectives.anywhere, ignores: ignores, honouringNames: true
+        ).raised(over: parametersWithoutDirectives)
+        directives.imports = listing.importVerdicts(imports.verdicts, ignores: ignores, honouringDirectives: true)
+            .raised(over: importsWithoutDirectives)
         let publicKeywords = publicAccess.verdicts(
-            listed: Set(declarations.keys),
+            listed: Set(judged.verdicts.keys),
             ignores: Dictionary(
                 uniqueKeysWithValues: ignores.map { (listing.site(of: $0.directive, in: $0.file), $0) }))
         var ignoreVerdicts = listing.importIgnoreVerdicts(imports.verdicts)
-        for (ignore, roots) in zip(ignores, ignoredRoots) where ignore.coversCompiledCode {
-            let marks = traversals.keepAlive(from: roots, in: &withoutIgnores)
-            let changesReport =
-                listing.coversUnusedImport(ignore, imports.verdicts)
-                || listing.changesSections(from: sectionsWithoutIgnores, marked: marks, in: withoutIgnores)
-                || parameters.reported(reached: withoutIgnores.anywhere, ignores: [ignore], honouringNames: false)
-                    != parametersWithoutDirectives
-            withoutIgnores.unmark(marks)
-            ignoreVerdicts[listing.site(of: ignore.directive, in: ignore.file)] =
-                changesReport ? .needed : .superfluous
-        }
-        ignoreVerdicts.merge(parameters.nameVerdicts(reached: liveness.anywhere, ignores: ignores)) { $1 }
+        ignoreVerdicts.merge(
+            parameters.nameVerdicts(reached: judged.withDirectives.anywhere, ignores: ignores)
+        ) { $1 }
         var digests = Dictionary(uniqueKeysWithValues: zip(model.files.map(\.path), sources.map(\.digest)))
         for resource in resources {
             digests[resource.path] = resource.digest
@@ -85,44 +98,39 @@ extension Verdicts {
         self.init(
             digests: digests,
             compiledClauses: codebase.compiledClausePlaces,
-            declarations: declarations,
-            declarationRules: listing.rules(for: graph.rules(for: .compiling), liveness),
-            parameters: parameters.verdicts(reached: liveness.anywhere, ignores: ignores),
-            imports: listing.importVerdicts(imports.verdicts, ignores: ignores),
+            declarations: judged.verdicts,
+            declarationRules: judged.rules,
+            parameters: parametersWithoutDirectives,
+            imports: importsWithoutDirectives,
+            directives: directives,
+            ignored: ignored,
             publicKeywords: publicKeywords.simplified(),
             ignores: ignoreVerdicts,
             notes: Set(listing.malformedAndUnattachedDirectives() + resources.flatMap(\.notes)))
     }
 }
 
-/// What the scan's traversals keep alive, in each build a verdict is about.
-private struct Liveness {
-    /// In a build without `DEBUG`: what the compiled code that ships uses, from the roots that are not tests, and what
-    /// code this store did not compile may use that such a build may compile outside the test modules.
-    var shipping: AlivenessView
-    /// In this store's build: what compiled code keeps alive from every root, and what code this store did not compile
-    /// may keep alive.
-    var anywhere: AlivenessView
+extension Dictionary where Value == Need {
+    /// What these needs are where they are above `unraised`'s.
+    fileprivate func raised(over unraised: [Key: Need]) -> [Key: Need] {
+        filter { unraised[$0.key] != $0.value }
+    }
 }
 
-/// The retention graph, and the roots that every traversal of it starts from.
-private struct Traversals {
-    private let graph: RetentionGraph
+/// The store's declarations as the verdict pipeline takes them, and its directives and imports as the report names
+/// them.
+private struct Listing {
     private let codebase: Codebase
     private let testModules: Set<ModuleID>
-    /// The declarations outside the analyzed code, alive whatever uses them.
-    private let outside: [SymbolID]
     /// What the names in the clauses this store did not compile may refer to, each with the clauses that name it: those
     /// a build without `DEBUG` may compile outside the test modules, and all of them.
     private let namedWhereShipping: [SymbolID: Set<ClauseID>]
     let namedAnywhere: [SymbolID: Set<ClauseID>]
 
-    init(graph: RetentionGraph, codebase: Codebase, testModules: Set<ModuleID>) {
-        self.graph = graph
+    init(codebase: Codebase, testModules: Set<ModuleID>) {
         self.codebase = codebase
         self.testModules = testModules
         let model = codebase.model
-        outside = model.symbols.indices.filter { !model.symbols[$0].isDefined }
         let productionFiles = Set(
             model.records.filter { !$0.modules.allSatisfy(testModules.contains) }.compactMap(\.file))
         let files = codebase.files
@@ -134,273 +142,44 @@ private struct Traversals {
         namedAnywhere = Rules.namedDeclarations(model, codebase.namesInUncompiledClauses { _, _ in true })
     }
 
-    func liveness(from roots: [Rules.Root]) -> Liveness {
-        let count = codebase.model.symbols.count
-        var liveness = Liveness(shipping: AlivenessView(count: count), anywhere: AlivenessView(count: count))
-        let production = outside + roots.filter(isProduction).map(\.symbol)
-        let all = outside + roots.map(\.symbol)
-        graph.raise(production.lazy.map { ($0, .alive) }, in: &liveness.shipping, onlyWhatShips: true)
-        graph.raise(
-            namedWhereShipping.lazy.map { ($0, .undecided(by: $1)) }, in: &liveness.shipping, onlyWhatShips: true)
-        graph.raise(all.lazy.map { ($0, .alive) }, in: &liveness.anywhere, onlyWhatShips: false)
-        graph.raise(namedAnywhere.lazy.map { ($0, .undecided(by: $1)) }, in: &liveness.anywhere, onlyWhatShips: false)
-        return liveness
-    }
-
-    /// Raises in `liveness` what `roots` keep alive besides, and returns what it raised in each view.
-    func keepAlive(from roots: [Rules.Root], in liveness: inout Liveness) -> Liveness.Marks {
-        let production = roots.filter(isProduction).map { ($0.symbol, Aliveness<ClauseID>.alive) }
-        let all = roots.map { ($0.symbol, Aliveness<ClauseID>.alive) }
-        return Liveness.Marks(
-            shipping: graph.raise(production, in: &liveness.shipping, onlyWhatShips: true),
-            anywhere: graph.raise(all, in: &liveness.anywhere, onlyWhatShips: false))
-    }
-
-    /// Whether a root keeps what it roots alive in a build without `DEBUG`: it is outside the test modules, and such a
-    /// build may compile the code that makes it a root.
-    private func isProduction(_ root: Rules.Root) -> Bool {
-        !codebase.model.records[root.location.record].modules.allSatisfy(testModules.contains)
-            && codebase.ships(at: root.location)
-    }
-}
-
-extension Liveness {
-    /// What one traversal raised in each view, with what it was before.
-    struct Marks {
-        let shipping: [(symbol: SymbolID, previous: Aliveness<ClauseID>)]
-        let anywhere: [(symbol: SymbolID, previous: Aliveness<ClauseID>)]
-
-        var all: some Sequence<SymbolID> {
-            [shipping, anywhere].joined().lazy.map(\.symbol)
-        }
-    }
-
-    mutating func unmark(_ marks: Marks) {
-        marks.shipping.reversed().forEach { shipping.restore($0.symbol, to: $0.previous) }
-        marks.anywhere.reversed().forEach { anywhere.restore($0.symbol, to: $0.previous) }
-    }
-}
-
-/// The declarations a report can list, by the place they are written; a file compiled into two modules defines a
-/// declaration twice at one place.
-private struct Listing {
-    private let codebase: Codebase
-    private let testModules: Set<ModuleID>
-    /// Every declaration defined at each place, implicit ones included.
-    private var declared: [FilePosition: [SymbolID]] = [:]
-    /// The declarations at each place a finding can name.
-    private var listed: [FilePosition: [SymbolID]] = [:]
-    /// Whether what is written at each listed place is production code: a build without `DEBUG` may compile it, and a
-    /// declaration there is outside the test modules.
-    private var isProduction: [FilePosition: Bool] = [:]
-    private let compiledClauses: Set<PathPosition>
-
-    init(codebase: Codebase, testModules: Set<ModuleID>) {
-        self.codebase = codebase
-        self.testModules = testModules
-        compiledClauses = codebase.compiledClausePlaces
-        var ships: [FilePosition: Bool] = [:]
-        for (id, symbol) in codebase.model.symbols.enumerated() {
-            let isListed = symbol.info.reportedKind != nil && !symbol.isAccessor
-            for definition in symbol.definitions {
-                let place = FilePosition(definition)
-                declared[place, default: []].append(id)
-                if isListed, !definition.isImplicit {
-                    listed[place, default: []].append(id)
-                    ships[place] = codebase.ships(at: definition.location)
-                }
-            }
-        }
-        for (place, symbols) in listed {
-            isProduction[place] = ships[place]! && !symbols.allSatisfy(isInTestModules)
-        }
-    }
-
-    /// What `liveness` shows of the declarations at each listed place.
-    func verdicts(_ liveness: Liveness) -> [PathPosition: DeclarationVerdict] {
-        var verdicts: [PathPosition: DeclarationVerdict] = [:]
-        verdicts.reserveCapacity(listed.count)
-        for place in listed.keys {
-            verdicts[pathPosition(place)] = verdict(of: place, liveness)
-        }
-        return verdicts
-    }
-
-    /// Each of `rules` that `liveness` leaves to bind, over the places of its declarations, in each view: whatever
-    /// another build's verdicts keep alive, the code that makes the rule stays, and this build compiles it.
-    ///
-    /// In a view, a rule is left out where what it keeps is alive, and a keeper alive is left out of it. A rule is
-    /// carried in a view only where each keeper's place holds what the keeper itself does: the declarations defined at
-    /// one place — a file's in two modules, and those the compiler writes at a declaration's name — share its verdict,
-    /// and one of them more alive than another keeps nothing for the other. In what ships, a rule holds only where this
-    /// build ships its keepers' code: a keeper in a test module, or debug-only, leaves it out, as another build that
-    /// ships the same declaration gives the rules of the code it ships.
-    ///
-    /// A place the report cannot list — an accessor, an extension, a deinitializer, a parameter, what a macro writes —
-    /// is raised in each build by that build's own rules, from places it can list. One a view shows dead is carried
-    /// only through the rules it is in: each that keeps it, joined with each that waits on it. One undecided is carried
-    /// as itself, kept until the clauses it waits on are compiled.
-    func rules(for rules: [RetentionGraph.Rule], _ liveness: Liveness) -> DeclarationRules {
-        let places = codebase.model.symbols.map { symbol in
-            (symbol.definitions.first { !$0.isImplicit } ?? symbol.definitions.first).map(FilePosition.init)
-        }
-        // What each view shows of a place: the verdict, or for a place the report cannot list, the declarations defined
-        // there.
-        var held: [FilePosition: (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)] = [:]
-        func holds(_ place: FilePosition) -> (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>) {
-            if let values = held[place] {
-                return values
-            }
-            let values = (
-                isProduction[place] == false ? .dead : standing(of: place, in: liveness.shipping),
-                standing(of: place, in: liveness.anywhere)
-            )
-            held[place] = values
-            return values
-        }
-
-        var shipping = PlaceRules()
-        var anywhere = PlaceRules()
-        for rule in rules {
-            guard let kept = places[rule.kept] else {
-                continue
-            }
-            // The places of the keepers the view does not keep alive, if the rule is carried there.
-            func keepers(
-                in view: AlivenessView, _ value: (FilePosition) -> Aliveness<ClauseID>, onlyShipped: Bool
-            ) -> Set<FilePosition>? {
-                guard !view.isKeptAlive(rule.kept), value(kept) != .alive else {
-                    return nil
-                }
-                var keepers = Set<FilePosition>()
-                for keeper in rule.keepers where !view.isKeptAlive(keeper) {
-                    // Every declaration outside the analyzed code, the only kind with no place, is alive.
-                    let place = places[keeper]!
-                    guard value(place) == view[keeper],
-                        !onlyShipped || codebase.ships[keeper] && !isInTestModules(keeper)
-                    else {
-                        return nil
-                    }
-                    keepers.insert(place)
-                }
-                return keepers.contains(kept) ? nil : keepers
-            }
-            if let keepers = keepers(in: liveness.anywhere, { holds($0).anywhere }, onlyShipped: false) {
-                anywhere.add(keepers, keeping: kept)
-            }
-            if rule.ships, codebase.ships[rule.kept],
-                let keepers = keepers(in: liveness.shipping, { holds($0).shipping }, onlyShipped: true)
-            {
-                shipping.add(keepers, keeping: kept)
-            }
-        }
-
-        func keepRules(_ rules: PlaceRules, _ value: (FilePosition) -> Aliveness<ClauseID>) -> KeepRules {
-            var rules = rules
-            let unlisted = rules.places.filter { listed[$0] == nil }
-            for place in unlisted where value(place) == .dead {
-                rules.composeAway(place)
-            }
-            let carried = rules.reading(Set(listed.keys))
-            var untilCompiled: [Set<PathPosition>: Set<PathPosition>] = [:]
-            for place in Set(carried.keys.joined()) where listed[place] == nil {
-                if let clauses = value(place).clauses {
-                    untilCompiled[Set(clauses.map(codebase.place(of:))), default: []].insert(pathPosition(place))
-                }
-            }
-            return KeepRules(
-                rules: Dictionary(
-                    carried.map { (Set($0.key.map(pathPosition)), Set($0.value.map(pathPosition))) },
-                    uniquingKeysWith: { $0.union($1) }),
-                untilCompiled: untilCompiled)
-        }
-        return DeclarationRules(
-            shipping: keepRules(shipping) { holds($0).shipping }, anywhere: keepRules(anywhere) { holds($0).anywhere })
-    }
-
-    /// The section each listed place belongs in, before a listed type stands for its members; a place that belongs in
-    /// none is left out.
-    func sections(_ liveness: Liveness) -> [FilePosition: Finding.Kind] {
-        listed.keys.reduce(into: [:]) { sections, place in
-            sections[place] = section(of: place, liveness)
-        }
-    }
-
-    private func section(of place: FilePosition, _ liveness: Liveness) -> Finding.Kind? {
-        verdict(of: place, liveness).section(given: compiledClauses)
-    }
-
-    /// How alive `view` shows the declarations defined at a place to be together: the most any of them is.
-    private func standing(of place: FilePosition, in view: AlivenessView) -> Aliveness<ClauseID> {
-        let declarations = declared[place]!
-        if declarations.contains(where: view.isKeptAlive) {
-            return .alive
-        }
-        let clauses = declarations.compactMap { view[$0].clauses }
-        return clauses.isEmpty ? .dead : .undecided(by: clauses.reduce(into: []) { $0.formUnion($1) })
-    }
-
-    /// What `liveness` shows of the declarations at a listed place.
-    ///
-    /// Production code is used when what ships keeps a declaration there alive; else used only by tests or debug-only
-    /// code when something compiled keeps it alive, and unused otherwise, either undecided while code this store did
-    /// not compile may raise it. Tests and debug-only code are used when something compiled keeps a declaration there
-    /// alive, and else unused, undecided while code this store did not compile may keep it alive.
-    private func verdict(of place: FilePosition, _ liveness: Liveness) -> DeclarationVerdict {
-        let use: DeclarationVerdict.Use
-        let mayUse: Set<ClauseID>
-        let mayUseInTestsOrDebugCode: Set<ClauseID>
-        let anywhere = standing(of: place, in: liveness.anywhere)
-        if isProduction[place]! {
-            let shipping = standing(of: place, in: liveness.shipping)
-            if shipping == .alive {
-                return .used
-            }
-            use = anywhere == .alive ? .usedOnlyByTestsOrDebugCode : .unused
-            (mayUse, mayUseInTestsOrDebugCode) = (shipping.clauses ?? [], anywhere.clauses ?? [])
-        } else {
-            if anywhere == .alive {
-                return .usedTestOrDebugCode
-            }
-            (use, mayUse, mayUseInTestsOrDebugCode) = (.unusedTestOrDebugCode, [], anywhere.clauses ?? [])
-        }
-        return .listed(
-            use, mayUse: Set(mayUse.map(codebase.place(of:))),
-            mayUseInTestsOrDebugCode: Set(mayUseInTestsOrDebugCode.map(codebase.place(of:))),
-            subject: listed[place]!.map(codebase.subject(of:)).min()!, within: within(place))
-    }
-
-    /// The listed places of the types the declarations at a listed place are members of, directly or not.
-    private func within(_ place: FilePosition) -> Set<PathPosition> {
+    /// Every traversal of `graph`, from the declarations outside the analyzed code and what code this store did not
+    /// compile may name.
+    func traversals(_ graph: RetentionGraph) -> Traversals {
         let model = codebase.model
-        var types = Set<PathPosition>()
-        for symbol in listed[place]! {
-            for type in sequence(first: symbol, next: model.enclosingType(of:)).dropFirst() {
-                for definition in model.symbols[type].definitions where !definition.isImplicit {
-                    if listed[FilePosition(definition)] != nil {
-                        types.insert(pathPosition(FilePosition(definition)))
-                    }
-                }
-            }
-        }
-        return types
+        return Traversals(
+            graph: graph, outside: model.symbols.indices.filter { !model.symbols[$0].isDefined },
+            namedWhereShipping: namedWhereShipping, namedAnywhere: namedAnywhere)
     }
 
-    /// Whether raising `marks`, which turned the liveness `sections` was taken from into `liveness`, moves a listed
-    /// place out of the section `sections` put it in.
-    func changesSections(
-        from sections: [FilePosition: Finding.Kind], marked marks: Liveness.Marks, in liveness: Liveness
-    ) -> Bool {
-        marks.all.contains { symbol in
-            codebase.model.symbols[symbol].definitions.map(FilePosition.init).contains { place in
-                listed[place] != nil && section(of: place, liveness) != sections[place]
-            }
-        }
+    /// A root as the traversals take it: production code when it is outside the test modules, and a build without
+    /// `DEBUG` may compile the code that makes it a root.
+    func root(_ root: Rules.Root) -> Traversals.Root {
+        Traversals.Root(
+            symbol: root.symbol,
+            isProduction: !codebase.model.records[root.location.record].modules.allSatisfy(testModules.contains)
+                && codebase.ships(at: root.location))
     }
 
-    private func isInTestModules(_ symbol: SymbolID) -> Bool {
-        codebase.model.symbols[symbol].definitions.allSatisfy {
-            codebase.model.records[$0.location.record].modules.allSatisfy(testModules.contains)
+    /// Each symbol's declaration as `Placing` takes it: what the report lists is a kind a user can delete on its own,
+    /// and an accessor, a deinitializer, a parameter and a generic parameter are parts of their declarations.
+    var declarations: [Placing.Declaration] {
+        let model = codebase.model
+        return model.symbols.map { symbol in
+            let info = symbol.info
+            let isPart =
+                symbol.isAccessor || [.destructor, .parameter].contains(info.kind)
+                || info.subkind == .swiftGenericTypeParam
+            return Placing.Declaration(
+                definitions: symbol.definitions.map { definition in
+                    Placing.Declaration.Definition(
+                        place: FilePosition(definition), isImplicit: definition.isImplicit,
+                        ships: codebase.ships(at: definition.location))
+                },
+                isListable: info.reportedKind != nil && !symbol.isAccessor,
+                whole: isPart ? symbol.parent : nil,
+                isInTestModules: symbol.definitions.allSatisfy {
+                    model.records[$0.location.record].modules.allSatisfy(testModules.contains)
+                })
         }
     }
 
@@ -430,11 +209,13 @@ private struct Listing {
     }
 
     /// What the store shows of each import it compiled: one it judges unused is unneeded, and one it would but for
-    /// code no compilation compiled is undecided, unless an ignore directive covers it, which makes it needed; one it
-    /// judges used is needed; any other it does not judge.
-    func importVerdicts(_ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore]) -> [PathPosition: Need] {
+    /// code no compilation compiled is undecided, unless one of `ignores` covers it, or with `honouringDirectives` an
+    /// ignore directive on it, which makes it needed; one it judges used is needed; any other it does not judge.
+    func importVerdicts(
+        _ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore], honouringDirectives: Bool
+    ) -> [PathPosition: Need] {
         var ignoredImports = Set<ImportUse.Site>()
-        for (file, facts) in codebase.files.enumerated() {
+        for (file, facts) in codebase.files.enumerated() where honouringDirectives {
             for directive in facts.directives {
                 if case .import(let index) = directive.effect {
                     ignoredImports.insert(ImportUse.Site(file: file, index: index))
@@ -491,14 +272,6 @@ private struct Listing {
         return ignoreVerdicts
     }
 
-    /// Whether `ignore` covers an unused import, which a scan would report without it.
-    func coversUnusedImport(_ ignore: Ignore, _ verdicts: [ImportUse.Site: ImportUse.Verdict]) -> Bool {
-        codebase.files[ignore.file].imports.indices.contains { index in
-            verdicts[ImportUse.Site(file: ignore.file, index: index)] == .unused
-                && ignore.covers(codebase.files[ignore.file].imports[index].range.lowerBound)
-        }
-    }
-
     /// Where a directive of `file` is, with its text.
     func site(of directive: Directive, in file: FileID) -> IgnoreSite {
         IgnoreSite(
@@ -549,63 +322,5 @@ extension IndexSymbol {
         case .macro: return "macro"
         default: return nil
         }
-    }
-}
-
-/// Rules over places as a scan gathers them: once each place of a set is alive, a place is.
-private struct PlaceRules {
-    private var rules: [(keepers: Set<FilePosition>, kept: FilePosition)?] = []
-    /// For each place, the rules in `rules` that keep it, and those whose keepers it is among, by index.
-    private var keeping: [FilePosition: [Int]] = [:]
-    private var waiting: [FilePosition: [Int]] = [:]
-
-    /// Every place a rule names.
-    var places: Set<FilePosition> {
-        Set(keeping.keys).union(waiting.keys)
-    }
-
-    mutating func add(_ keepers: Set<FilePosition>, keeping kept: FilePosition) {
-        keeping[kept, default: []].append(rules.count)
-        for keeper in keepers {
-            waiting[keeper, default: []].append(rules.count)
-        }
-        rules.append((keepers, kept))
-    }
-
-    /// The same rules but those that name `place`, each that keeps it joined with each that waits on it instead: what
-    /// they keep once `place` is raised only by them.
-    mutating func composeAway(_ place: FilePosition) {
-        let indices = (keeping.removeValue(forKey: place) ?? [], waiting.removeValue(forKey: place) ?? [])
-        let keepingIt = indices.0.compactMap { rules[$0] }
-        let waitingOnIt = indices.1.compactMap { rules[$0] }
-        for index in indices.0 + indices.1 {
-            rules[index] = nil
-        }
-        for keeper in keepingIt {
-            for waiter in waitingOnIt {
-                let keepers = keeper.keepers.union(waiter.keepers).subtracting([place])
-                if !keepers.contains(waiter.kept) {
-                    add(keepers, keeping: waiter.kept)
-                }
-            }
-        }
-    }
-
-    /// The rules through which a place of `read` can be raised, grouped by their keepers.
-    func reading(_ read: Set<FilePosition>) -> [Set<FilePosition>: Set<FilePosition>] {
-        var reached = read
-        var pending = Array(read)
-        while let place = pending.popLast() {
-            for case let rule? in keeping[place, default: []].map({ rules[$0] }) {
-                for keeper in rule.keepers where reached.insert(keeper).inserted {
-                    pending.append(keeper)
-                }
-            }
-        }
-        var grouped: [Set<FilePosition>: Set<FilePosition>] = [:]
-        for case let rule? in rules where reached.contains(rule.kept) {
-            grouped[rule.keepers, default: []].insert(rule.kept)
-        }
-        return grouped
     }
 }

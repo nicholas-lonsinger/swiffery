@@ -125,24 +125,41 @@ struct ScanTests {
 
     /// What the left and the right builds' combined report lists as unused can be deleted, all at once, and every
     /// fixture module of both builds still compiles with no warning it did not give before: each declaration whole,
-    /// with what is written inside it, and each extension that it leaves holding no member and that names a deleted
-    /// declaration, by its name, as the type it extends or a protocol it declares.
+    /// with what is written inside it, and each extension that it leaves holding no member and whose type or a
+    /// protocol it declares, where a build's store defines them, is deleted.
     @Test func deletingWhatTheCombinedReportListsUnusedLeavesEveryBuildCompiling() async throws {
         let unused = try fixture.combined.findings.filter { $0.kind == .unused }
         let facts = try await Self.facts(of: Set(unused.map(\.path)).union(FixtureScan.sourcePaths(.left)).union(
             FixtureScan.sourcePaths(.right)))
         var deleted: [String: [Range<Position>]] = [:]
-        var names = Set<String>()
+        var deletedPlaces = Set<PathPosition>()
         for finding in unused {
             guard case .position(let line, let column) = finding.place else {
                 Issue.record("\(finding) is at no position")
                 continue
             }
+            let place = Position(line: line, column: column)
             let declaration = try #require(
-                facts[finding.path]!.declarations.first { $0.namePosition == Position(line: line, column: column) },
-                "\(finding) names no declaration")
+                facts[finding.path]!.declarations.first { $0.namePosition == place }, "\(finding) names no declaration")
             deleted[finding.path, default: []].append(declaration.range)
-            names.insert(declaration.name)
+            deletedPlaces.insert(PathPosition(path: finding.path, place))
+        }
+        // Where each extension a build compiled is, and where the declarations its header names are.
+        var namedByExtension: [PathPosition: Set<PathPosition>] = [:]
+        let tree = try SourceTree(root: fixture.root)
+        for build in [FixtureScan.Build.left, .right] {
+            let model = try StoreModel(store: fixture.contents[build]!, tree: tree)
+            func places(_ symbol: SymbolID) -> [PathPosition] {
+                model.symbols[symbol].definitions.filter { !$0.isImplicit }.map { definition in
+                    PathPosition(path: model.files[definition.file].path, definition.location.position)
+                }
+            }
+            for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .extension {
+                let named = ([symbol.extendedType].compactMap(\.self) + symbol.supertypes).flatMap(places)
+                for place in places(id) {
+                    namedByExtension[place, default: []].formUnion(named)
+                }
+            }
         }
         for (path, facts) in facts {
             for (index, declaration) in facts.declarations.enumerated() where declaration.kind == .extension {
@@ -150,8 +167,8 @@ struct ScanTests {
                     member.parent != index
                         || deleted[path, default: []].contains { $0.contains(member.range.lowerBound) }
                 }
-                let named = [declaration.name] + declaration.inheritance.map(\.name)
-                if isEmptied, named.contains(where: names.contains) {
+                let named = namedByExtension[PathPosition(path: path, declaration.namePosition), default: []]
+                if isEmptied, !named.isDisjoint(with: deletedPlaces) {
                     deleted[path, default: []].append(declaration.range)
                 }
             }

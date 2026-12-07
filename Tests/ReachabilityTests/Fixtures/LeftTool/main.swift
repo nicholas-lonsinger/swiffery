@@ -30,6 +30,12 @@ _ = (any Boxed).self
 _ = running(Runner())
 _ = Settings().mode()
 _ = Tally()
+makeAny(nil)
+_ = MakerBase().make()
+_ = InheritsConvenience(label: "left")
+_ = SplitHolder().leftOnly()
+_ = Holding()
+_ = compares()
 
 func unusedInLeftTool() {} // expect left: unused function 'unusedInLeftTool()' // expect combined: unused function 'unusedInLeftTool()'
 

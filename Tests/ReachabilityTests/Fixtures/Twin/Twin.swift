@@ -17,11 +17,3 @@ public func twinIgnored() {
 public func twinTakes(_ value: Int) -> Int { // expect: parameter 'value' of 'twinTakes(_:)'
     1
 }
-
-// The tool calls TwinA's copy, and only TwinB's copy calls what only TwinB has: TwinA's copy alive keeps nothing for
-// TwinB's code.
-public func twinCaller() {
-    #if TWIN_B
-    onlyTwinBCallee()
-    #endif
-}

@@ -6,7 +6,8 @@ struct RetentionGraph {
         /// Compiling the keepers' code, or the keepers themselves: a build that compiles that code needs the kept
         /// declaration whichever build keeps the keepers alive, as the code stays while one does.
         case compiling
-        /// Only running the keepers: a build needs the kept declaration only while its own code keeps them alive.
+        /// Only running the keepers: deleting the kept declaration leaves every build compiling, and a build needs it
+        /// only while its own code keeps the keepers alive.
         case running
     }
 
@@ -43,6 +44,11 @@ struct RetentionGraph {
         self.ships = ships
         keeps = Array(repeating: [], count: ships.count)
         pairsWith = Array(repeating: [], count: ships.count)
+    }
+
+    /// How many declarations it holds.
+    var count: Int {
+        ships.count
     }
 
     mutating func keep(_ kept: SymbolID, aliveWith keeper: SymbolID, ships: Bool = true, for purpose: Purpose) {
@@ -206,3 +212,7 @@ extension Aliveness<PathPosition> {
         return open.isEmpty ? .dead : .undecided(by: open)
     }
 }
+
+extension Aliveness: Joinable {}
+
+extension Aliveness: Sendable where Clause: Sendable {}

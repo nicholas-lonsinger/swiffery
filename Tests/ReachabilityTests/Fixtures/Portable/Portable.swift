@@ -38,7 +38,7 @@ public struct UsedOnTheLeftType { // expect right: unused struct 'UsedOnTheLeftT
 // The left build's tool also takes it as a value, which fixes its signature there.
 public func takes(_ value: Int, unread: Int) -> Int { value } // expect right: parameter 'unread' of 'takes(_:unread:)'
 
-public func ignoredAndUsedOnTheLeft() {} // swiffery:ignore - the left build's tool calls it // expect left: superfluous-ignore
+public func ignoredAndUsedOnTheLeft() {} // swiffery:ignore - the left build's tool calls it // expect left: superfluous-ignore // expect combined: superfluous-ignore
 
 public func usedOnBothAndIgnored() {} // swiffery:ignore - both builds' tool calls it // expect: superfluous-ignore
 

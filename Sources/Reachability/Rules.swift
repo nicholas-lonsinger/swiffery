@@ -46,16 +46,18 @@ enum Rules {
     /// that a used requirement keeps alive only the witnesses of used conformers. A base outside the analyzed code is
     /// always alive, so a member overriding or witnessing one lives with its type.
     ///
-    /// A conformance does not compile without its witnesses, nor a class without its `required` initializers; a
-    /// member written `override` and not `required` can go, leaving its base's to run.
-    static func overridesAndWitnesses(_ codebase: Codebase, into graph: inout RetentionGraph) {
-        let model = codebase.model
+    /// Each base gives a rule of its own. A member that overrides a class's method, property or subscript can go,
+    /// leaving the base's to be inherited, and every use the compiler resolves to the override — a call, `super`, a
+    /// covariant result — is a reference the store records. Any other base is needed to compile: a conformance does not
+    /// compile without its witness, and a subclass that overrides an initializer inherits its superclass's convenience
+    /// initializers only while it overrides each designated one.
+    static func overridesAndWitnesses(_ model: StoreModel, into graph: inout RetentionGraph) {
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             let type = model.enclosingType(of: id)
-            let modifiers = Set(codebase.declarations[id].flatMap(\.modifiers).map(\.name))
-            let purpose: RetentionGraph.Purpose =
-                modifiers.contains("override") && !modifiers.contains("required") ? .running : .compiling
+            let isInitializer = symbol.info.kind == .constructor
             for base in symbol.bases {
+                let purpose: RetentionGraph.Purpose =
+                    !isInitializer && isClassMember(base, model) ? .running : .compiling
                 if let type {
                     graph.keep(id, aliveWithBoth: type, and: base, for: purpose)
                 } else {
@@ -63,6 +65,16 @@ enum Rules {
                 }
             }
         }
+    }
+
+    /// Whether `base` is a member of a class rather than a requirement of a protocol: a first-party one by the type it
+    /// is written in, one of another module by an Objective-C class's USR. A Swift declaration of another module is
+    /// not told apart, and counts as a requirement.
+    private static func isClassMember(_ base: SymbolID, _ model: StoreModel) -> Bool {
+        guard model.symbols[base].isDefined else {
+            return model.symbols[base].info.usr.hasPrefix("c:objc(cs)")
+        }
+        return model.enclosingType(of: base).map { model.symbols[$0].info.kind == .class } ?? false
     }
 
     /// A class's initializer runs one of its superclass's. One the compiler synthesizes to inherit an initializer runs
@@ -116,7 +128,7 @@ enum Rules {
     }
 
     /// An enumeration that conforms to `CaseIterable` keeps its cases alive: the `allCases` the compiler synthesizes
-    /// names each one.
+    /// names each one, of the cases there are, so deleting one leaves the enumeration compiling.
     static func caseIterableCases(_ model: StoreModel, into graph: inout RetentionGraph) {
         let conformances = Conformances(model)
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .enumConstant {
@@ -127,7 +139,8 @@ enum Rules {
     }
 
     /// An enumeration with a raw type keeps its cases alive: the `init(rawValue:)` the compiler synthesizes makes each
-    /// one.
+    /// one. Its cases are needed to compile it, too: an enumeration with a raw type and no case does not compile, nor
+    /// does one where deleting a case gives the next an implicit raw value another case has (`swiftc` 6.4.2).
     ///
     /// The store records a raw type as a `baseOf` of the enumeration, as it records each protocol the enumeration
     /// declares; an enumeration has no superclass, so a supertype that is not a protocol is its raw type.
@@ -136,7 +149,7 @@ enum Rules {
             if let type = symbol.parent,
                 model.symbols[type].supertypes.contains(where: { model.symbols[$0].info.kind != .protocol })
             {
-                graph.keep(id, aliveWith: type, for: .running)
+                graph.keep(id, aliveWith: type, for: .compiling)
             }
         }
     }
@@ -224,7 +237,8 @@ enum Rules {
 
     /// A member visible to Objective-C lives with its type: a selector, key-value coding or Interface Builder can name
     /// it by string. The store gives a `c:` USR to each member the compiler exposes in a non-generic class that
-    /// inherits from `NSObject`; in any other class, an attribute that exposes it marks it.
+    /// inherits from `NSObject`; in any other class, an attribute that exposes it marks it. The names the compiler
+    /// checks, `#selector` and `#keyPath`, are references the store records.
     static func objcMembers(_ codebase: Codebase, into graph: inout RetentionGraph) {
         let model = codebase.model
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {

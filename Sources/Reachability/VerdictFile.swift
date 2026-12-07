@@ -39,6 +39,15 @@ extension Verdicts {
                 rules: [[]: [ruled[0]], [ruled[0], declarationPlaces[0]]: [ruled[1]]],
                 untilCompiled: [[place()]: [ruled[1]]])
         }
+        func raises() -> Raises {
+            func values() -> [PathPosition: Aliveness<PathPosition>] {
+                [place(): .alive, place(): .undecided(by: [place()])]
+            }
+            return Raises(
+                shipping: values(), anywhere: values(),
+                parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
+                imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }))
+        }
         return Verdicts(
             digests: ["a/b.swift": ContentDigest(value: 1)],
             compiledClauses: [place()],
@@ -46,6 +55,8 @@ extension Verdicts {
             declarationRules: DeclarationRules(shipping: rules(), anywhere: rules()),
             parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
             imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
+            directives: raises(),
+            ignored: [IgnoreSite(place: place(), subject: "s"): raises()],
             publicKeywords: publicKeywords,
             ignores: Dictionary(uniqueKeysWithValues: ignores.map { (IgnoreSite(place: place(), subject: "s"), $0) }),
             notes: Set(
@@ -177,6 +188,8 @@ private struct VerdictFile: Codable {
     var declarations: Declarations
     var parameters: Needs
     var imports: Needs
+    var directives: Raised
+    var ignored: [IgnoreRaises]
     var publicKeywords: Keywords
     var ignores: Ignores
     var notes: [WrittenNote]
@@ -258,6 +271,32 @@ private struct VerdictFile: Codable {
         var at: At
         var by: NonEmpty<At>
         var subject: String?
+    }
+
+    /// What `Raises` holds.
+    struct Raised: Codable {
+        var shipping: Values
+        var anywhere: Values
+        var parameters: Needs
+        var imports: Needs
+    }
+
+    /// How alive places are, but those dead.
+    struct Values: Codable {
+        var alive: [At] = []
+        var undecided: [UndecidedPlace] = []
+    }
+
+    struct UndecidedPlace: Codable {
+        var at: At
+        var by: NonEmpty<At>
+    }
+
+    /// What an ignore directive raises.
+    struct IgnoreRaises: Codable {
+        var at: At
+        var subject: String
+        var raises: Raised
     }
 
     /// Keywords and the rules over them; each keyword is named by its index in `keeping.places`.
@@ -351,7 +390,15 @@ private struct VerdictFile: Codable {
                 }
             }
         }
-        for needs in [verdicts.parameters, verdicts.imports] {
+        for raises in [verdicts.directives] + verdicts.ignored.values {
+            for (place, value) in raises.shipping.merging(raises.anywhere, uniquingKeysWith: { $1 }) {
+                named.insert(place.path)
+                named.formUnion((value.clauses ?? []).map(\.path))
+            }
+        }
+        named.formUnion(verdicts.ignored.keys.map(\.place.path))
+        let directiveNeeds = ([verdicts.directives] + verdicts.ignored.values).flatMap { [$0.parameters, $0.imports] }
+        for needs in [verdicts.parameters, verdicts.imports] + directiveNeeds {
             for (place, need) in needs {
                 named.insert(place.path)
                 if case .undecided(_, let clauses) = need {
@@ -401,6 +448,24 @@ private struct VerdictFile: Codable {
             return result
         }
 
+        func values(_ values: [PathPosition: Aliveness<PathPosition>]) -> Values {
+            var result = Values()
+            for (place, value) in values.sorted(by: { $0.key < $1.key }) {
+                switch value {
+                case .dead: break
+                case .alive: result.alive.append(at(place))
+                case .undecided(let clauses):
+                    result.undecided.append(UndecidedPlace(at: at(place), by: NonEmpty(sorted(clauses))!))
+                }
+            }
+            return result
+        }
+        func raised(_ raises: Raises) -> Raised {
+            Raised(
+                shipping: values(raises.shipping), anywhere: values(raises.anywhere),
+                parameters: needs(raises.parameters), imports: needs(raises.imports))
+        }
+
         self.format = format
         files = paths.map { File(path: $0, digest: verdicts.digests[$0]?.hex) }
         compiledClauses = sorted(verdicts.compiledClauses)
@@ -424,6 +489,10 @@ private struct VerdictFile: Codable {
         }
         parameters = needs(verdicts.parameters)
         imports = needs(verdicts.imports)
+        directives = raised(verdicts.directives)
+        ignored = verdicts.ignored.sorted { $0.key < $1.key }.map { site, raises in
+            IgnoreRaises(at: at(site.place), subject: site.subject, raises: raised(raises))
+        }
         let keywords = Keeping.written(
             verdicts.publicKeywords.rules,
             naming: Set(verdicts.publicKeywords.judged.keys).union(verdicts.publicKeywords.ignored.values.joined()),
@@ -504,6 +573,22 @@ private struct VerdictFile: Codable {
             }
             return needs
         }
+        func raises(_ written: Raised) throws -> Raises {
+            func values(_ written: Values) throws -> [PathPosition: Aliveness<PathPosition>] {
+                var values: [PathPosition: Aliveness<PathPosition>] = [:]
+                for at in written.alive {
+                    try insert(.alive, at: try place(at), into: &values)
+                }
+                for undecided in written.undecided {
+                    try insert(
+                        .undecided(by: try places(undecided.by.distinct)), at: try place(undecided.at), into: &values)
+                }
+                return values
+            }
+            return Raises(
+                shipping: try values(written.shipping), anywhere: try values(written.anywhere),
+                parameters: try needs(written.parameters), imports: try needs(written.imports))
+        }
 
         var digests: [String: ContentDigest] = [:]
         var paths = Set<String>()
@@ -543,11 +628,17 @@ private struct VerdictFile: Codable {
                 PublicKeyword(subject: written.subject, declarations: try places(written.declarations)),
                 at: try keywords.place(at: written.at), into: &judged)
         }
-        var ignored: [IgnoreSite: Set<PathPosition>] = [:]
+        var ignoredKeywords: [IgnoreSite: Set<PathPosition>] = [:]
         for written in publicKeywords.ignored {
             try insert(
                 try keywords.places(at: written.keep),
-                at: IgnoreSite(place: try place(written.at), subject: written.subject), into: &ignored)
+                at: IgnoreSite(place: try place(written.at), subject: written.subject), into: &ignoredKeywords)
+        }
+        var ignored: [IgnoreSite: Raises] = [:]
+        for written in self.ignored {
+            try insert(
+                try raises(written.raises), at: IgnoreSite(place: try place(written.at), subject: written.subject),
+                into: &ignored)
         }
         var ignores: [IgnoreSite: IgnoreVerdict] = [:]
         let ignoreSites = [(IgnoreVerdict.needed, self.ignores.needed), (.superfluous, self.ignores.superfluous)]
@@ -574,8 +665,9 @@ private struct VerdictFile: Codable {
             declarationRules: DeclarationRules(
                 shipping: try self.declarations.keeping.shipping.read(place: place).rules,
                 anywhere: try self.declarations.keeping.anywhere.read(place: place).rules),
-            parameters: try needs(parameters), imports: try needs(imports),
-            publicKeywords: PublicKeywords(judged: judged, rules: keywords.rules, ignored: ignored),
+            parameters: try needs(parameters), imports: try needs(imports), directives: try raises(directives),
+            ignored: ignored,
+            publicKeywords: PublicKeywords(judged: judged, rules: keywords.rules, ignored: ignoredKeywords),
             ignores: ignores, notes: Set(notes))
     }
 }
