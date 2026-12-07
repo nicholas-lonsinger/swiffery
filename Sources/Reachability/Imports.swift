@@ -43,7 +43,8 @@ struct ImportUse {
         /// no use of.
         case entryPoint
         /// The file names a member where the store records no occurrence, as it records none of some members the
-        /// compiler synthesizes: the store does not show which module the member comes from.
+        /// compiler synthesizes, other than an element of a tuple whose type the source writes: the store does not show
+        /// which module the member comes from.
         case unrecordedMember
         /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
         /// cross-import overlay is: the store does not show which of the file's imports brings it.
@@ -186,7 +187,8 @@ private struct Uses {
     let definers: [[ModuleID]]
     /// For each file, the symbols its records' occurrences name, and relate them to, outside its imports.
     let named: [Set<SymbolID>]
-    /// For each first-party file, whether it names a member where none of its records holds an occurrence.
+    /// For each first-party file, whether it names a member where none of its records holds an occurrence, other than
+    /// an element of a tuple whose type the source writes.
     let hasUnrecordedMember: [Bool]
 
     init(_ codebase: Codebase, _ sources: Sources) {
@@ -204,14 +206,12 @@ private struct Uses {
         }
         self.named = named
 
-        var unrecordedMembers = codebase.files.map { Set($0.memberNames) }
-        let locations = model.uses.lazy.map(\.location) + model.unattributedReferences.lazy.map(\.location)
-        for location in locations {
-            if let file = model.records[location.record].file {
-                unrecordedMembers[file].remove(location.position)
+        let types = WrittenTypes(codebase)
+        hasUnrecordedMember = codebase.files.indices.map { file in
+            codebase.files[file].memberNames.contains { member in
+                !types.isRecorded(member.position, in: file) && !types.isTupleElement(member, in: file)
             }
         }
-        hasUnrecordedMember = unrecordedMembers.map { !$0.isEmpty }
 
         let moduleIDs = Dictionary(uniqueKeysWithValues: model.modules.enumerated().map { ($1, $0) })
         definers = model.symbols.map { symbol in

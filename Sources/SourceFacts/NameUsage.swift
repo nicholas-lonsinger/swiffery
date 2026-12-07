@@ -1,21 +1,42 @@
 internal import SwiftSyntax
 
 /// Resolves each unqualified name a tree's code refers to against the names visible where it is written, and keeps
-/// the parameters and local functions some name resolves to.
+/// the parameters and local functions some name resolves to, and what the code shows of the type of each value a
+/// member is named on.
 ///
-/// A binding written inside an `#if` clause is visible only to the rest of that clause, so a name counts as a use
-/// of a parameter or a local function when it refers to it under any configuration.
+/// A binding an `#if` clause among statements makes is visible after the block too, where under some configurations
+/// the name keeps the binding it had before the block: a name counts as a use of a parameter or a local function when
+/// it refers to it under any configuration, and its type is shown only where every configuration agrees.
 final class NameUsage: SyntaxVisitor {
+    private let locations: Locations
     /// The `FunctionParameterSyntax` and `AccessorParametersSyntax` nodes some name refers to.
     private(set) var usedParameters: Set<SyntaxIdentifier> = []
+    /// For each `MemberAccessExprSyntax` and `KeyPathPropertyComponentSyntax` node, what the code shows of the type of
+    /// the value it names its member on.
+    private(set) var memberBases: [SyntaxIdentifier: TypeEvidence] = [:]
     /// The `FunctionDeclSyntax` nodes of the local functions, those declared as statements of code.
     private var localFunctions: Set<SyntaxIdentifier> = []
 
     private enum Binding {
-        case parameter(SyntaxIdentifier)
+        case parameter(SyntaxIdentifier, TypeEvidence)
         /// The local functions of one name a scope declares.
         case localFunctions([SyntaxIdentifier])
-        case other
+        /// A type, or a function declared outside code: what the index records at a reference to it tells what it is.
+        case declaration
+        /// Any other binding: a variable, a pattern's name.
+        case value(TypeEvidence)
+        /// After an `#if` block among statements, a name some clause binds: each clause's binding, and the one before
+        /// the block.
+        case configured([Binding])
+
+        /// Whether it binds a value, whose type the code around it shows, rather than a declaration the index records.
+        var isValue: Bool {
+            switch self {
+            case .parameter, .value: true
+            case .localFunctions, .declaration: false
+            case .configured(let bindings): bindings.contains(where: \.isValue)
+            }
+        }
     }
 
     /// The local functions each local function's code refers to, under `nil` those that code outside every local
@@ -31,7 +52,8 @@ final class NameUsage: SyntaxVisitor {
     private var firstVisibleScope = 0
     private var enclosingFirstVisibleScopes: [Int] = []
 
-    init(_ tree: SourceFileSyntax) {
+    init(_ tree: SourceFileSyntax, _ locations: Locations) {
+        self.locations = locations
         super.init(viewMode: .sourceAccurate)
         walk(tree)
     }
@@ -56,34 +78,120 @@ final class NameUsage: SyntaxVisitor {
 
     // MARK: Scopes
 
-    private func withScope(_ names: [String: Binding] = [:], _ body: () -> Void) {
+    /// Returns the names the scope bound.
+    @discardableResult
+    private func withScope(_ names: [String: Binding] = [:], _ body: () -> Void) -> [String: Binding] {
         scopes.append(names)
         body()
-        scopes.removeLast()
+        return scopes.removeLast()
     }
 
-    private func bind(_ names: [String]) {
-        for name in names {
-            scopes[scopes.count - 1][name] = .other
+    private func bind(_ names: [(String, Binding)]) {
+        for (name, binding) in names {
+            scopes[scopes.count - 1][name] = binding
         }
+    }
+
+    /// The bindings `pattern` makes: of a lone name, to a value of `type`; of each name in any other pattern, to a
+    /// value of a type the code does not show.
+    private func bindings(_ pattern: PatternSyntax, _ type: TypeEvidence) -> [(String, Binding)] {
+        if let identifier = pattern.as(IdentifierPatternSyntax.self) {
+            return [(identifier.identifier.name, .value(type))]
+        }
+        return pattern.boundNames.map { ($0, .value(.unknown)) }
+    }
+
+    /// The binding `name` resolves to where the walk is.
+    private func binding(of name: String) -> Binding? {
+        scopes[firstVisibleScope...].reversed().lazy.compactMap { $0[name] }.first
     }
 
     /// Resolves `name`, written as the function a call calls when `isCalled`.
     private func resolve(_ name: String, isCalled: Bool = false) {
-        for scope in scopes[firstVisibleScope...].reversed() {
-            if let binding = scope[name] {
-                switch binding {
-                case .parameter(let parameter):
-                    usedParameters.insert(parameter)
-                case .localFunctions(let functions) where isCalled:
-                    calls[enclosingLocalFunctions.last, default: []].formUnion(functions)
-                case .localFunctions(let functions):
-                    values[enclosingLocalFunctions.last, default: []].formUnion(functions)
-                case .other:
-                    break
-                }
-                return
+        if let binding = binding(of: name) {
+            resolve(binding, isCalled: isCalled)
+        }
+    }
+
+    private func resolve(_ binding: Binding, isCalled: Bool) {
+        switch binding {
+        case .parameter(let parameter, _):
+            usedParameters.insert(parameter)
+        case .localFunctions(let functions) where isCalled:
+            calls[enclosingLocalFunctions.last, default: []].formUnion(functions)
+        case .localFunctions(let functions):
+            values[enclosingLocalFunctions.last, default: []].formUnion(functions)
+        case .configured(let bindings):
+            for binding in bindings {
+                resolve(binding, isCalled: isCalled)
             }
+        case .declaration, .value:
+            break
+        }
+    }
+
+    // MARK: Types
+
+    /// What the code shows of the type of `expression`, where the walk is.
+    private func evidence(of expression: ExprSyntax) -> TypeEvidence {
+        if let tuple = expression.as(TupleExprSyntax.self) {
+            if tuple.elements.count == 1, let only = tuple.elements.first, only.label == nil {
+                return evidence(of: only.expression)
+            }
+            return .tuple(
+                tuple.elements.map { .init(label: $0.label?.name, type: evidence(of: $0.expression)) })
+        }
+        if let reference = expression.as(DeclReferenceExprSyntax.self), reference.argumentNames == nil,
+            case .identifier = reference.baseName.tokenKind, !reference.isProjection
+        {
+            return evidence(ofName: reference.baseName.name, at: locations.position(of: reference.baseName))
+        }
+        if let access = expression.as(MemberAccessExprSyntax.self), let base = access.base,
+            access.declName.argumentNames == nil, !access.declName.isProjection
+        {
+            return .member(
+                of: evidence(of: base), named: access.declName.baseName.name,
+                at: locations.memberPosition(access.declName))
+        }
+        if let call = expression.as(FunctionCallExprSyntax.self) {
+            if let reference = call.calledExpression.as(DeclReferenceExprSyntax.self),
+                case .identifier = reference.baseName.tokenKind, binding(of: reference.baseName.name)?.isValue != true
+            {
+                return .result(at: locations.position(of: reference.baseName))
+            }
+            if let access = call.calledExpression.as(MemberAccessExprSyntax.self), access.base != nil,
+                !access.declName.isProjection
+            {
+                return .result(at: locations.memberPosition(access.declName))
+            }
+            return .unknown
+        }
+        if let chained = expression.as(OptionalChainingExprSyntax.self) {
+            return .unwrapped(evidence(of: chained.expression))
+        }
+        if let forced = expression.as(ForceUnwrapExprSyntax.self) {
+            return .unwrapped(evidence(of: forced.expression))
+        }
+        if let tried = expression.as(TryExprSyntax.self) {
+            // `try?` flattens an optional result into its own optional.
+            return tried.questionOrExclamationMark?.tokenKind == .postfixQuestionMark
+                ? .unknown : evidence(of: tried.expression)
+        }
+        if let awaited = expression.as(AwaitExprSyntax.self) {
+            return evidence(of: awaited.expression)
+        }
+        return .unknown
+    }
+
+    /// What the code shows of the type of the value `name`, written at `position`, refers to.
+    private func evidence(ofName name: String, at position: Position) -> TypeEvidence {
+        switch binding(of: name) {
+        case .parameter(_, let type)?, .value(let type)?:
+            type
+        case .localFunctions?, .configured?:
+            .unknown
+        case .declaration?, nil:
+            .variable(at: position)
         }
     }
 
@@ -108,8 +216,9 @@ final class NameUsage: SyntaxVisitor {
     }
 
     /// Walks statements in order: a local function or type is visible to all of them, a variable to those after it,
-    /// and a `guard`'s bindings to those after the `guard`.
-    private func walkStatements(_ statements: CodeBlockItemListSyntax) {
+    /// and a `guard`'s bindings to those after the `guard`. Returns the names they bind.
+    @discardableResult
+    private func walkStatements(_ statements: CodeBlockItemListSyntax) -> [String: Binding] {
         var declared: [String: Binding] = [:]
         for statement in statements {
             guard case .decl(let declaration) = statement.item, let name = declaration.visibleThroughoutItsScope else {
@@ -123,15 +232,17 @@ final class NameUsage: SyntaxVisitor {
                     declared[name] = .localFunctions([declaration.id])
                 }
             } else {
-                declared[name] = .other
+                declared[name] = .declaration
             }
         }
-        withScope(declared) {
+        return withScope(declared) {
             for statement in statements {
                 switch statement.item {
                 case .decl(let declaration):
                     if let variable = declaration.as(VariableDeclSyntax.self) {
                         walkVariable(variable)
+                    } else if let block = declaration.as(IfConfigDeclSyntax.self) {
+                        walkClauses(block)
                     } else {
                         walk(declaration)
                     }
@@ -151,14 +262,37 @@ final class NameUsage: SyntaxVisitor {
     private func walkVariable(_ variable: VariableDeclSyntax) {
         walk(variable.attributes)
         for binding in variable.bindings {
+            let type =
+                binding.typeAnnotation.map { $0.type.evidence(locations) }
+                ?? binding.initializer.map { evidence(of: $0.value) } ?? .unknown
             if let initializer = binding.initializer {
                 walk(initializer)
             }
             if let accessors = binding.accessorBlock {
                 walk(accessors)
             }
-            bind(binding.pattern.boundNames)
+            bind(bindings(binding.pattern, type))
         }
+    }
+
+    /// Walks each clause of an `#if` block among statements, and binds each name a clause binds to what it is after
+    /// the block: that clause's binding under the configurations that compile it, and under the others the binding
+    /// before the block.
+    private func walkClauses(_ block: IfConfigDeclSyntax) {
+        var bindings: [String: [Binding]] = [:]
+        for clause in block.clauses {
+            guard case .statements(let statements) = clause.elements else {
+                walk(clause)
+                continue
+            }
+            for (name, binding) in walkStatements(statements) {
+                bindings[name, default: []].append(binding)
+            }
+        }
+        bind(
+            bindings.map { name, bindings in
+                (name, .configured(bindings + (binding(of: name).map { [$0] } ?? [])))
+            })
     }
 
     /// A clause's condition names compilation flags and platforms, never a value, so only its elements are walked.
@@ -172,17 +306,17 @@ final class NameUsage: SyntaxVisitor {
     }
 
     private func walkGuard(_ guardStatement: GuardStmtSyntax) {
-        var names: [String] = []
+        var names: [(String, Binding)] = []
         withScope { names = walkConditions(guardStatement.conditions) }
         walk(guardStatement.body)
         bind(names)
     }
 
-    /// Walks conditions in order, each seeing the names those before it bind, and returns the names they bind.
-    private func walkConditions(_ conditions: ConditionElementListSyntax) -> [String] {
-        var names: [String] = []
+    /// Walks conditions in order, each seeing the names those before it bind, and returns what they bind.
+    private func walkConditions(_ conditions: ConditionElementListSyntax) -> [(String, Binding)] {
+        var names: [(String, Binding)] = []
         for element in conditions {
-            let bound: [String]
+            let bound: [(String, Binding)]
             switch element.condition {
             case .expression(let expression):
                 walk(expression)
@@ -192,15 +326,18 @@ final class NameUsage: SyntaxVisitor {
             case .matchingPattern(let condition):
                 walk(condition.initializer)
                 walk(condition.pattern)
-                bound = condition.pattern.boundNames
+                bound = bindings(condition.pattern, .unknown)
             case .optionalBinding(let condition):
-                bound = condition.pattern.boundNames
+                var type = TypeEvidence.unknown
                 if let initializer = condition.initializer {
+                    type = .unwrapped(evidence(of: initializer.value))
                     walk(initializer)
-                } else {
+                } else if let name = condition.pattern.as(IdentifierPatternSyntax.self)?.identifier {
                     // `if let x` unwraps the `x` already visible.
-                    bound.forEach { resolve($0) }
+                    type = .unwrapped(evidence(ofName: name.name, at: locations.position(of: name)))
+                    resolve(name.name)
                 }
+                bound = bindings(condition.pattern, type)
             }
             bind(bound)
             names += bound
@@ -230,10 +367,11 @@ final class NameUsage: SyntaxVisitor {
     }
 
     override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
+        let element: TypeEvidence = node.awaitKeyword == nil ? .element(evidence(of: node.sequence)) : .unknown
         walk(node.sequence)
         withScope {
             walk(node.pattern)
-            bind(node.pattern.boundNames)
+            bind(bindings(node.pattern, element))
             if let whereClause = node.whereClause {
                 walk(whereClause)
             }
@@ -247,7 +385,7 @@ final class NameUsage: SyntaxVisitor {
             if case .case(let label) = node.label {
                 for item in label.caseItems {
                     walk(item.pattern)
-                    bind(item.pattern.boundNames)
+                    bind(bindings(item.pattern, .unknown))
                     if let whereClause = item.whereClause {
                         walk(whereClause)
                     }
@@ -261,12 +399,12 @@ final class NameUsage: SyntaxVisitor {
     override func visit(_ node: CatchClauseSyntax) -> SyntaxVisitorContinueKind {
         withScope {
             if node.catchItems.isEmpty {
-                bind(["error"])
+                bind([("error", .value(.unknown))])
             }
             for item in node.catchItems {
                 if let pattern = item.pattern {
                     walk(pattern)
-                    bind(pattern.boundNames)
+                    bind(bindings(pattern, .unknown))
                 }
                 if let whereClause = item.whereClause {
                     walk(whereClause)
@@ -290,16 +428,19 @@ final class NameUsage: SyntaxVisitor {
                     // `[x]` captures the `x` already visible.
                     resolve(name)
                 }
-                names[name] = .other
+                names[name] = .value(.unknown)
             }
             switch signature.parameterClause {
             case .simpleInput(let parameters):
                 for parameter in parameters {
-                    parameter.name.boundName.map { names[$0] = .other }
+                    parameter.name.boundName.map { names[$0] = .value(.unknown) }
                 }
             case .parameterClause(let clause):
                 for parameter in clause.parameters {
-                    (parameter.secondName ?? parameter.firstName).boundName.map { names[$0] = .other }
+                    let type = parameter.ellipsis == nil ? parameter.type?.evidence(locations) : nil
+                    (parameter.secondName ?? parameter.firstName).boundName.map {
+                        names[$0] = .value(type ?? .unknown)
+                    }
                 }
             case nil:
                 break
@@ -319,7 +460,7 @@ final class NameUsage: SyntaxVisitor {
             if isLocal {
                 enclosingLocalFunctions.append(node.id)
             }
-            withScope(Self.names(of: node.signature.parameterClause)) { walk(body) }
+            withScope(names(of: node.signature.parameterClause)) { walk(body) }
             if isLocal {
                 enclosingLocalFunctions.removeLast()
             }
@@ -331,7 +472,7 @@ final class NameUsage: SyntaxVisitor {
         walk(node.attributes)
         walk(node.signature)
         if let body = node.body {
-            withScope(Self.names(of: node.signature.parameterClause)) { walk(body) }
+            withScope(names(of: node.signature.parameterClause)) { walk(body) }
         }
         return .skipChildren
     }
@@ -340,7 +481,7 @@ final class NameUsage: SyntaxVisitor {
         walk(node.attributes)
         walk(node.parameterClause)
         if let accessors = node.accessorBlock {
-            withScope(Self.names(of: node.parameterClause)) { walk(accessors) }
+            withScope(names(of: node.parameterClause)) { walk(accessors) }
         }
         return .skipChildren
     }
@@ -348,13 +489,13 @@ final class NameUsage: SyntaxVisitor {
     override func visit(_ node: AccessorDeclSyntax) -> SyntaxVisitorContinueKind {
         var names: [String: Binding] = [:]
         if let parameter = node.parameters {
-            parameter.name.boundName.map { names[$0] = .parameter(parameter.id) }
+            parameter.name.boundName.map { names[$0] = .parameter(parameter.id, .unknown) }
         } else {
             switch node.accessorSpecifier.tokenKind {
             case .keyword(.set), .keyword(.willSet), .keyword(.`init`):
-                names["newValue"] = .other
+                names["newValue"] = .value(.unknown)
             case .keyword(.didSet):
-                names["oldValue"] = .other
+                names["oldValue"] = .value(.unknown)
             default:
                 break
             }
@@ -365,17 +506,18 @@ final class NameUsage: SyntaxVisitor {
         return .skipChildren
     }
 
-    private static func names(of clause: FunctionParameterClauseSyntax) -> [String: Binding] {
+    private func names(of clause: FunctionParameterClauseSyntax) -> [String: Binding] {
         var names: [String: Binding] = [:]
         for parameter in clause.parameters {
             guard let name = (parameter.secondName ?? parameter.firstName).boundName else {
                 continue
             }
-            names[name] = .parameter(parameter.id)
+            names[name] = .parameter(
+                parameter.id, parameter.ellipsis == nil ? parameter.type.evidence(locations) : .unknown)
             if !parameter.attributes.isEmpty {
                 // A property wrapper's projection and storage.
-                names["$" + name] = .parameter(parameter.id)
-                names["_" + name] = .parameter(parameter.id)
+                names["$" + name] = .parameter(parameter.id, .unknown)
+                names["_" + name] = .parameter(parameter.id, .unknown)
             }
         }
         return names
@@ -417,10 +559,31 @@ final class NameUsage: SyntaxVisitor {
 
     /// Only the base of `base.member` is an unqualified name.
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+        memberBases[node.id] = node.base.map { evidence(of: $0) } ?? .unknown
         if let base = node.base {
             walk(base)
         }
         return .skipChildren
+    }
+
+    /// A component's base is the key path's root, written or not, or the component before it.
+    override func visit(_ node: KeyPathExprSyntax) -> SyntaxVisitorContinueKind {
+        var base = node.root.map { $0.evidence(locations) } ?? .unknown
+        for component in node.components {
+            switch component.component {
+            case .property(let property):
+                memberBases[property.id] = base
+                base =
+                    property.declName.isProjection
+                    ? .unknown
+                    : .member(
+                        of: base, named: property.declName.baseName.name,
+                        at: locations.memberPosition(property.declName))
+            default:
+                base = .unknown
+            }
+        }
+        return .visitChildren
     }
 
     override func visit(_ node: KeyPathPropertyComponentSyntax) -> SyntaxVisitorContinueKind {
@@ -431,6 +594,13 @@ final class NameUsage: SyntaxVisitor {
 extension PatternSyntax {
     fileprivate var boundNames: [String] {
         nameTokens.map(\.name)
+    }
+}
+
+extension DeclReferenceExprSyntax {
+    /// Whether it names a property wrapper's projection, `$name`, where the index records the wrapped property.
+    fileprivate var isProjection: Bool {
+        baseName.text.hasPrefix("$")
     }
 }
 

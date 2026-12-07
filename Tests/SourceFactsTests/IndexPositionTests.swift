@@ -97,7 +97,7 @@ struct IndexPositionTests {
             record.occurrences.filter { $0.roles.contains(.reference) }.map {
                 Position(line: $0.line, column: $0.column)
             })
-        let members = FileFacts(parsing: source).memberNames
+        let members = FileFacts(parsing: source).memberNames.map(\.position)
         #expect(members.count == 11)
         #expect(members.filter { !referenced.contains($0) } == [Position(line: 15, column: 14)])
     }

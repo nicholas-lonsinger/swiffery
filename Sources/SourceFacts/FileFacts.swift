@@ -19,10 +19,9 @@ public struct FileFacts: Sendable, Equatable, Codable {
     public let selectors: [Range<Position>]
     /// Each call of an initializer through a type written in sugar, in source order.
     public let sugaredTypeCalls: [SugaredTypeCall]
-    /// Where the code names a member, after a `.` or in a key path's property component, in source order, at the column
-    /// the index places a reference to it, after the `$` of a projection's `$name`: every such name but `self` and a
-    /// tuple element's index, which name no declaration.
-    public let memberNames: [Position]
+    /// Each member the code names, after a `.` or in a key path's property component, in source order: every such
+    /// name but `self` and a tuple element's index, which name no declaration.
+    public let memberNames: [MemberName]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
@@ -160,6 +159,9 @@ public struct Declaration: Sendable, Equatable, Codable {
     /// For a function or subscript, the names its result type writes unqualified, as `Element` in `[Element]` or in
     /// `Element.Index`.
     public let resultTypeNames: [String]
+    /// The type written for a variable bound by a lone name, a function's or subscript's result type, or the type a
+    /// typealias names.
+    public let type: TypeEvidence
     public let body: Body
     /// Whether the declaration is an initializer whose body calls `super.init` or `self.init`, other than in a
     /// declaration written inside it.

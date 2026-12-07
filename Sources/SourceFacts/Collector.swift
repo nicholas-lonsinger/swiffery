@@ -6,6 +6,7 @@ final class Collector: SyntaxVisitor {
     private let clauses: ClauseTable
     private let usedParameters: Set<SyntaxIdentifier>
     private let localFunctionUses: [SyntaxIdentifier: Declaration.LocalFunctionUse]
+    private let memberBases: [SyntaxIdentifier: TypeEvidence]
 
     /// In the order they were met; `finished()` sorts them.
     private var declarations: [Declaration] = []
@@ -13,7 +14,7 @@ final class Collector: SyntaxVisitor {
     private(set) var hasTopLevelCode = false
     private(set) var selectors: [Range<Position>] = []
     private(set) var sugaredTypeCalls: [SugaredTypeCall] = []
-    private(set) var memberNames: [Position] = []
+    private(set) var memberNames: [MemberName] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
     private var enclosing: [Int] = []
@@ -25,6 +26,7 @@ final class Collector: SyntaxVisitor {
         self.clauses = clauses
         usedParameters = usage.usedParameters
         localFunctionUses = usage.localFunctionUses
+        memberBases = usage.memberBases
         super.init(viewMode: .sourceAccurate)
         walk(tree)
     }
@@ -52,8 +54,8 @@ final class Collector: SyntaxVisitor {
         _ kind: Declaration.Kind, _ name: String, at namePosition: AbsolutePosition, range: Range<Position>,
         writtenIn node: some SyntaxProtocol, attributes: AttributeListSyntax?, modifiers: [Modifier] = [],
         inheritance: InheritanceClauseSyntax? = nil, implementation: [Range<Position>]? = nil,
-        untypedInitialValue: Range<Position>? = nil, body: Body = .none, delegates: Bool = false,
-        parameters: [Parameter] = []
+        untypedInitialValue: Range<Position>? = nil, writtenType: TypeSyntax? = nil, body: Body = .none,
+        delegates: Bool = false, parameters: [Parameter] = []
     ) -> Int {
         let scope: Declaration.Scope =
             if let use = localFunctionUses[node.id] {
@@ -63,6 +65,7 @@ final class Collector: SyntaxVisitor {
             }
         let resultType = node.as(FunctionDeclSyntax.self)?.signature.returnClause?.type
             ?? node.as(SubscriptDeclSyntax.self)?.returnClause.type
+        let type = writtenType ?? resultType ?? node.as(TypeAliasDeclSyntax.self)?.initializer.value
         declarations.append(
             Declaration(
                 kind: kind,
@@ -84,6 +87,7 @@ final class Collector: SyntaxVisitor {
                 genericParameters: node.asProtocol(WithGenericParametersSyntax.self)?.genericParameterClause?
                     .parameters.map(\.name.name) ?? [],
                 resultTypeNames: resultType?.names ?? [],
+                type: type?.evidence(locations) ?? .unknown,
                 body: body,
                 delegates: delegates,
                 parameters: parameters))
@@ -338,7 +342,9 @@ final class Collector: SyntaxVisitor {
                     range: first == nil ? whole : locations.range(of: name), writtenIn: node,
                     attributes: node.attributes, modifiers: modifiers,
                     implementation: first == nil ? implementation : [],
-                    untypedInitialValue: first == nil && binding.typeAnnotation == nil ? value : nil, body: body)
+                    untypedInitialValue: first == nil && binding.typeAnnotation == nil ? value : nil,
+                    writtenType: binding.pattern.is(IdentifierPatternSyntax.self) ? binding.typeAnnotation?.type : nil,
+                    body: body)
                 first = first ?? index
                 indices.append(index)
             }
@@ -511,23 +517,24 @@ final class Collector: SyntaxVisitor {
     // MARK: Members
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        noteMember(node.declName)
+        noteMember(node.declName, of: node)
         return .visitChildren
     }
 
     override func visit(_ node: KeyPathPropertyComponentSyntax) -> SyntaxVisitorContinueKind {
-        noteMember(node.declName)
+        noteMember(node.declName, of: node)
         return .visitChildren
     }
 
-    private func noteMember(_ name: DeclReferenceExprSyntax) {
+    private func noteMember(_ name: DeclReferenceExprSyntax, of node: some SyntaxProtocol) {
         switch name.baseName.tokenKind {
         case .keyword(.self), .integerLiteral:
             break
         default:
-            let position = locations.position(of: name.baseName)
-            let offset = name.baseName.text.hasPrefix("$") ? 1 : 0
-            memberNames.append(Position(line: position.line, column: position.column + offset))
+            memberNames.append(
+                MemberName(
+                    position: locations.memberPosition(name), name: name.baseName.name,
+                    base: memberBases[node.id] ?? .unknown))
         }
     }
 
