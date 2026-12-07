@@ -6,4 +6,5 @@ import TestingAid
     testedOnTheLeft()
     testedOnTheLeftNamedInDebugCode()
     helper()
+    sharedAid()
 }

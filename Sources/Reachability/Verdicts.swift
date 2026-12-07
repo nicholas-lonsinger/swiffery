@@ -13,6 +13,8 @@ public struct Verdicts: Sendable, Equatable {
     var compiledClauses: Set<PathPosition>
     /// Each declaration the report can list, at its name.
     var declarations: [PathPosition: DeclarationVerdict]
+    /// What keeps declarations alive besides what each build's verdicts show.
+    var declarationRules: DeclarationRules
     /// Each named parameter of a function whose parameters a build judged, at its name.
     var parameters: [PathPosition: Need]
     /// Each import of a first-party file a build compiled, at its first token.
@@ -37,6 +39,7 @@ public struct Verdicts: Sendable, Equatable {
             digests: digests,
             compiledClauses: compiledClauses.union(other.compiledClauses),
             declarations: declarations.joined(with: other.declarations),
+            declarationRules: declarationRules.joined(with: other.declarationRules),
             parameters: parameters.joined(with: other.parameters),
             imports: imports.joined(with: other.imports),
             publicKeywords: publicKeywords.joined(with: other.publicKeywords),
@@ -44,10 +47,16 @@ public struct Verdicts: Sendable, Equatable {
             notes: notes.union(other.notes))
     }
 
-    /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section its verdict
-    /// puts it in, unless a type it is a member of is in the same section, as that stands for it.
+    /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section what the
+    /// builds' verdicts and rules show of it puts it in, unless a type it is a member of is in the same section, as
+    /// that stands for it.
     public var findings: [Finding] {
-        let sections = declarations.compactMapValues { $0.section(given: compiledClauses) }
+        let (shipping, anywhere) = declarationRules.values(besides: declarations, given: compiledClauses)
+        var sections: [PathPosition: Finding.Kind] = [:]
+        for (place, verdict) in declarations {
+            sections[place] = verdict.section(
+                shipping: shipping[place, default: .dead], anywhere: anywhere[place, default: .dead])
+        }
         var findings = notes.map(\.finding)
         for (place, kind) in sections {
             guard case .listed(let listed) = declarations[place]!,
@@ -197,11 +206,11 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
         case usedTestOrDebugCode
 
         /// Whether a build may ship it: production code in one build is production code combined.
-        private var isProduction: Bool {
+        var isProduction: Bool {
             self == .unused || self == .usedOnlyByTestsOrDebugCode
         }
 
-        private var isKeptAlive: Bool {
+        var isKeptAlive: Bool {
             self == .usedOnlyByTestsOrDebugCode || self == .usedTestOrDebugCode
         }
 
@@ -246,21 +255,77 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
         }
     }
 
-    /// The report's section for it when the builds compiled the clauses `compiled` holds: none for what compiled code
-    /// keeps alive, unless it is production code only tests or debug-only code keep alive; undecided while a clause
-    /// whose code may raise it is not among them.
+    /// How alive what a build without `DEBUG` ships keeps it: never, for tests and debug-only code.
+    var shipping: Aliveness<PathPosition> {
+        switch self {
+        case .used: .alive
+        case .usedTestOrDebugCode: .dead
+        case .listed(let listed): listed.mayUse.isEmpty ? .dead : .undecided(by: listed.mayUse)
+        }
+    }
+
+    /// How alive what anything compiled keeps it.
+    var anywhere: Aliveness<PathPosition> {
+        switch self {
+        case .used, .usedTestOrDebugCode:
+            return .alive
+        case .listed(let listed):
+            let clauses = listed.mayUse.union(listed.mayUseInTestsOrDebugCode)
+            return listed.use.isKeptAlive ? .alive : clauses.isEmpty ? .dead : .undecided(by: clauses)
+        }
+    }
+
+    /// The report's section for it when the builds compiled the clauses `compiled` holds.
     func section(given compiled: Set<PathPosition>) -> Finding.Kind? {
+        section(shipping: shipping.settled(given: compiled), anywhere: anywhere.settled(given: compiled))
+    }
+
+    /// The report's section for it when it is as alive as `shipping` and `anywhere` say, each at least what it says
+    /// itself: none for what compiled code keeps alive, unless it is production code only tests or debug-only code
+    /// keep alive; undecided while code no build compiled may raise it.
+    func section(shipping: Aliveness<PathPosition>, anywhere: Aliveness<PathPosition>) -> Finding.Kind? {
         guard case .listed(let listed) = self else {
             return nil
         }
-        switch listed.use {
-        case .usedTestOrDebugCode:
-            return nil
-        case .usedOnlyByTestsOrDebugCode:
-            return listed.mayUse.areCompiled(in: compiled) ? .usedOnlyByTestsOrDebugCode : .undecided
-        case .unused, .unusedTestOrDebugCode:
-            return listed.mayUse.union(listed.mayUseInTestsOrDebugCode).areCompiled(in: compiled) ? .unused : .undecided
+        guard listed.use.isProduction else {
+            return anywhere == .alive ? nil : anywhere == .dead ? .unused : .undecided
         }
+        switch (shipping, anywhere) {
+        case (.alive, _): return nil
+        case (.dead, .alive): return .usedOnlyByTestsOrDebugCode
+        case (.dead, .dead): return .unused
+        default: return .undecided
+        }
+    }
+}
+
+/// The rules by which a build keeps a declaration alive while it keeps others alive, over the places they are written,
+/// that another build's verdicts can make bind: in each view, each whose keepers the build does not keep alive itself,
+/// for what compiling the keepers' code needs, as that code stays while any build keeps them and the build still
+/// compiles it.
+///
+/// A place a declaration the report can list is written at takes what the verdicts show of it; any other place a rule
+/// waits on, what the build shows of the declarations written there.
+struct DeclarationRules: Joinable, Hashable, Sendable {
+    /// The rules of what a build without `DEBUG` ships.
+    var shipping: KeepRules
+    /// The rules of everything compiled.
+    var anywhere: KeepRules
+
+    func joined(with other: DeclarationRules) -> DeclarationRules {
+        DeclarationRules(
+            shipping: shipping.joined(with: other.shipping), anywhere: anywhere.joined(with: other.anywhere))
+    }
+
+    /// How alive each place is, in what ships and in everything compiled, when every rule holds, each place of
+    /// `declarations` is at least as its verdict says, and the builds compiled the clauses `compiled` holds.
+    func values(
+        besides declarations: [PathPosition: DeclarationVerdict], given compiled: Set<PathPosition>
+    ) -> (shipping: [PathPosition: Aliveness<PathPosition>], anywhere: [PathPosition: Aliveness<PathPosition>]) {
+        (
+            shipping.values(besides: declarations.lazy.map { ($0.key, $0.value.shipping) }, given: compiled),
+            anywhere.values(besides: declarations.lazy.map { ($0.key, $0.value.anywhere) }, given: compiled)
+        )
     }
 }
 

@@ -76,13 +76,14 @@ extension Swiffery {
                 not, from the verdict files swiffery scan --verdicts wrote.
                 """,
             discussion: """
-                A declaration, parameter or import is reported only when a scan that compiled it reports it and none \
-                that compiled it shows it used or could not judge it; one a scan leaves undecided, or does not judge \
-                for code it did not compile, waits until a scan has compiled that code. A public or open is reported \
-                when a scan judged it and no scan's rules keep it, with the rules of every scan applied together. A \
-                directive is superfluous \
-                only when it is in every scan that judged it. Files of scans that read one path with different \
-                contents are refused.
+                A declaration is reported only when a scan that compiled it reports it, no scan shows it used, and no \
+                scan's rules keep it for code that scan compiled, with the rules of every scan applied together; a \
+                parameter or import only when a scan that compiled it reports it and none that compiled it shows it \
+                used or could not judge it. One a scan leaves undecided, or does not judge for code it did not \
+                compile, waits until a scan has compiled that code. A public or open is reported when a scan judged \
+                it and no scan's rules keep it, with the rules of every scan applied together. A directive is \
+                superfluous only when it is in every scan that judged it. Files of scans that read one path with \
+                different contents are refused.
                 """)
 
         @Option(

@@ -54,7 +54,8 @@ struct ScanTests {
     func combinedFindingsAreTheMarkedOnes(path: String) throws {
         let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
         let expected = try markedFindings(path: path, contents: contents, label: "combined")
-        #expect(try fixture.combined.findings.filter { $0.path == path } == expected)
+        let findings = try fixture.combined.findings.filter { $0.path == path }
+        #expect(findings == expected)
     }
 
     @Test func combinedFindingsAreInFixtureSourcesOnly() throws {
@@ -110,7 +111,7 @@ struct ScanTests {
         if build == .debug {
             #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
         }
-        try await expectCompiling(builds: [build], doing: edited)
+        try await expectCompiling(builds: [build], with: try await importsAndKeywordsEdited(by: edited))
     }
 
     /// What the left and the right builds' combined report lists can be done, all at once, and every fixture module of
@@ -118,12 +119,95 @@ struct ScanTests {
     @Test func doingWhatTheCombinedReportListsLeavesEveryBuildCompiling() async throws {
         let edited = try fixture.combined.findings.filter { [.unusedImport, .redundantPublic].contains($0.kind) }
         #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
-        try await expectCompiling(builds: FixtureScan.Build.allCases, doing: edited)
+        try await expectCompiling(
+            builds: FixtureScan.Build.allCases, with: try await importsAndKeywordsEdited(by: edited))
     }
 
-    /// Deletes each unused import `findings` holds and lowers each keyword, in a copy of the fixtures, and expects
-    /// each of `builds` to compile it with no warning the build did not give the fixtures.
-    private func expectCompiling(builds: [FixtureScan.Build], doing findings: [Finding]) async throws {
+    /// What the left and the right builds' combined report lists as unused can be deleted, all at once, and every
+    /// fixture module of both builds still compiles with no warning it did not give before: each declaration whole,
+    /// with what is written inside it, and each extension that it leaves holding no member and that names a deleted
+    /// declaration, by its name, as the type it extends or a protocol it declares.
+    @Test func deletingWhatTheCombinedReportListsUnusedLeavesEveryBuildCompiling() async throws {
+        let unused = try fixture.combined.findings.filter { $0.kind == .unused }
+        let facts = try await Self.facts(of: Set(unused.map(\.path)).union(FixtureScan.sourcePaths(.left)).union(
+            FixtureScan.sourcePaths(.right)))
+        var deleted: [String: [Range<Position>]] = [:]
+        var names = Set<String>()
+        for finding in unused {
+            guard case .position(let line, let column) = finding.place else {
+                Issue.record("\(finding) is at no position")
+                continue
+            }
+            let declaration = try #require(
+                facts[finding.path]!.declarations.first { $0.namePosition == Position(line: line, column: column) },
+                "\(finding) names no declaration")
+            deleted[finding.path, default: []].append(declaration.range)
+            names.insert(declaration.name)
+        }
+        for (path, facts) in facts {
+            for (index, declaration) in facts.declarations.enumerated() where declaration.kind == .extension {
+                let isEmptied = facts.declarations.allSatisfy { member in
+                    member.parent != index
+                        || deleted[path, default: []].contains { $0.contains(member.range.lowerBound) }
+                }
+                let named = [declaration.name] + declaration.inheritance.map(\.name)
+                if isEmptied, named.contains(where: names.contains) {
+                    deleted[path, default: []].append(declaration.range)
+                }
+            }
+        }
+        let edits = deleted.mapValues { ranges in
+            ranges.filter { range in !ranges.contains { $0 != range && $0.contains(range.lowerBound) } }.map {
+                (range: $0, replacement: "")
+            }
+        }
+        try await expectCompiling(builds: [.left, .right], with: edits)
+    }
+
+    /// The facts of each fixture file at `paths`, relative to the fixtures.
+    private static func facts(of paths: some Collection<String>) async throws -> [String: FileFacts] {
+        let paths = Array(paths)
+        let files = paths.map { path in
+            StoreModel.File(path: path, storedPath: FixtureScan.fixtures.appendingPathComponent(path).fileSystemPath)
+        }
+        // A fixture's chain is deeper than the stack of a test's thread holds.
+        return Dictionary(uniqueKeysWithValues: zip(paths, try await SourceParsing.parse(files).map(\.facts)))
+    }
+
+    /// The edits that delete each unused import `findings` holds and lower each keyword.
+    private func importsAndKeywordsEdited(by findings: [Finding]) async throws -> [String: [Edit]] {
+        let facts = try await Self.facts(of: Set(findings.map(\.path)))
+        var edits: [String: [Edit]] = [:]
+        for finding in findings {
+            guard case .position(let line, let column) = finding.place else {
+                Issue.record("\(finding) is at no position")
+                continue
+            }
+            let position = Position(line: line, column: column)
+            let facts = facts[finding.path]!
+            if finding.kind == .unusedImport {
+                let imported = try #require(
+                    facts.imports.first { $0.range.lowerBound == position }, "\(finding) is at no import")
+                edits[finding.path, default: []].append((imported.range, ""))
+                continue
+            }
+            let written = try #require(
+                facts.declarations.first { declaration in
+                    declaration.modifiers.contains { $0.position == position && $0.detail == nil }
+                }, "\(finding) is at no keyword")
+            let keyword = written.modifiers.first { $0.position == position }!.name
+            let end = Position(line: line, column: column + keyword.utf8.count)
+            edits[finding.path, default: []].append(
+                written.kind == .extension
+                    ? (position..<Position(line: line, column: end.column + 1), "")
+                    : (position..<end, "internal"))
+        }
+        return edits
+    }
+
+    /// Makes `edits`, apart, in a copy of the fixtures, by path, and expects each of `builds` to compile it with no
+    /// warning the build did not give the fixtures.
+    private func expectCompiling(builds: [FixtureScan.Build], with edits: [String: [Edit]]) async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiffery-edits-\(UUID().uuidString)", isDirectory: true)
         defer {
@@ -136,40 +220,10 @@ struct ScanTests {
         let root = directory.appendingPathComponent("sources")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: FixtureScan.fixtures, to: root)
-        let editedFiles = Dictionary(grouping: findings, by: \.path).sorted { $0.key < $1.key }
-        let files = editedFiles.map { path, _ in
-            StoreModel.File(path: path, storedPath: root.appendingPathComponent(path).fileSystemPath)
-        }
-        // A fixture's chain is deeper than the stack of a test's thread holds.
-        let allFacts = try await SourceParsing.parse(files).map(\.facts)
-        var editsByFile: [String: [(range: Range<Position>, replacement: String)]] = [:]
-        for ((path, findings), facts) in zip(editedFiles, allFacts) {
+        var editsByFile: [String: [Edit]] = [:]
+        for (path, edits) in edits {
             let file = root.appendingPathComponent(path)
             var source = try String(contentsOf: file, encoding: .utf8)
-            var edits: [(range: Range<Position>, replacement: String)] = []
-            for finding in findings {
-                guard case .position(let line, let column) = finding.place else {
-                    Issue.record("\(finding) is at no position")
-                    continue
-                }
-                let position = Position(line: line, column: column)
-                if finding.kind == .unusedImport {
-                    let imported = try #require(
-                        facts.imports.first { $0.range.lowerBound == position }, "\(finding) is at no import")
-                    edits.append((imported.range, ""))
-                    continue
-                }
-                let written = try #require(
-                    facts.declarations.first { declaration in
-                        declaration.modifiers.contains { $0.position == position && $0.detail == nil }
-                    }, "\(finding) is at no keyword")
-                let keyword = written.modifiers.first { $0.position == position }!.name
-                let end = Position(line: line, column: column + keyword.utf8.count)
-                edits.append(
-                    written.kind == .extension
-                        ? (position..<Position(line: line, column: end.column + 1), "")
-                        : (position..<end, "internal"))
-            }
             for edit in edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
                 source.replaceSubrange(
                     source.index(at: edit.range.lowerBound)..<source.index(at: edit.range.upperBound),
@@ -301,9 +355,11 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
     return findings.sorted()
 }
 
-/// Where the text at `position` of a file was before `edits`, sorted and apart, each replacing its range with text
-/// on one line.
-private func unedited(_ position: Position, _ edits: [(range: Range<Position>, replacement: String)]) -> Position {
+/// An edit of a fixture file: the text in `range` replaced with `replacement`, which is on one line.
+private typealias Edit = (range: Range<Position>, replacement: String)
+
+/// Where the text at `position` of a file was before `edits`, sorted and apart.
+private func unedited(_ position: Position, _ edits: [Edit]) -> Position {
     // An original position after the last edit seen is the edited one moved by these lines, and on the edited line
     // the last edit ends on, by this many columns.
     var lines = 0

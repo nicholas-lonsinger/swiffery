@@ -20,7 +20,7 @@ enum Rules {
     /// protocols it declares, and an extension its type.
     static func references(_ codebase: Codebase, into graph: inout RetentionGraph) {
         for use in codebase.uses {
-            graph.keep(use.target, aliveWith: use.user, ships: codebase.ships(at: use.location))
+            graph.keep(use.target, aliveWith: use.user, ships: codebase.ships(at: use.location), for: .compiling)
         }
     }
 
@@ -32,11 +32,11 @@ enum Rules {
     static func membership(_ model: StoreModel, into graph: inout RetentionGraph) {
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             if let parent = symbol.parent {
-                graph.keep(parent, aliveWith: id)
+                graph.keep(parent, aliveWith: id, for: .compiling)
             }
             if let type = symbol.extendedType {
                 for conformance in symbol.supertypes {
-                    graph.keep(id, aliveWithBoth: type, and: conformance)
+                    graph.keep(id, aliveWithBoth: type, and: conformance, for: .compiling)
                 }
             }
         }
@@ -45,14 +45,21 @@ enum Rules {
     /// An override or a witness is alive while both its type and the declaration it overrides or witnesses are, so
     /// that a used requirement keeps alive only the witnesses of used conformers. A base outside the analyzed code is
     /// always alive, so a member overriding or witnessing one lives with its type.
-    static func overridesAndWitnesses(_ model: StoreModel, into graph: inout RetentionGraph) {
+    ///
+    /// A conformance does not compile without its witnesses, nor a class without its `required` initializers; a
+    /// member written `override` and not `required` can go, leaving its base's to run.
+    static func overridesAndWitnesses(_ codebase: Codebase, into graph: inout RetentionGraph) {
+        let model = codebase.model
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             let type = model.enclosingType(of: id)
+            let modifiers = Set(codebase.declarations[id].flatMap(\.modifiers).map(\.name))
+            let purpose: RetentionGraph.Purpose =
+                modifiers.contains("override") && !modifiers.contains("required") ? .running : .compiling
             for base in symbol.bases {
                 if let type {
-                    graph.keep(id, aliveWithBoth: type, and: base)
+                    graph.keep(id, aliveWithBoth: type, and: base, for: purpose)
                 } else {
-                    graph.keep(id, aliveWith: base)
+                    graph.keep(id, aliveWith: base, for: purpose)
                 }
             }
         }
@@ -84,11 +91,11 @@ enum Rules {
             }
             if symbol.isImplicit {
                 for base in symbol.bases where model.symbols[base].parent == superclass {
-                    graph.keep(base, aliveWith: id)
+                    graph.keep(base, aliveWith: id, for: .compiling)
                 }
             } else if codebase.declarations[id].contains(where: { !$0.delegates }) {
                 for initializer in argumentlessInitializers[superclass, default: []] {
-                    graph.keep(initializer, aliveWith: id)
+                    graph.keep(initializer, aliveWith: id, for: .compiling)
                 }
             }
         }
@@ -103,7 +110,7 @@ enum Rules {
                 : designated.contains { !$0.delegates }
                     ? argumentlessInitializers[subclass.superclass, default: []] : []
             for initializer in run {
-                graph.keep(initializer, aliveWith: subclass.user)
+                graph.keep(initializer, aliveWith: subclass.user, for: .compiling)
             }
         }
     }
@@ -114,7 +121,7 @@ enum Rules {
         let conformances = Conformances(model)
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .enumConstant {
             if let type = symbol.parent, conformances.contains(type, "s:s12CaseIterableP") {
-                graph.keep(id, aliveWith: type)
+                graph.keep(id, aliveWith: type, for: .running)
             }
         }
     }
@@ -129,7 +136,7 @@ enum Rules {
             if let type = symbol.parent,
                 model.symbols[type].supertypes.contains(where: { model.symbols[$0].info.kind != .protocol })
             {
-                graph.keep(id, aliveWith: type)
+                graph.keep(id, aliveWith: type, for: .running)
             }
         }
     }
@@ -190,11 +197,11 @@ enum Rules {
                 default: isCodingKeys(symbol)
                 }
             if isNamedBySynthesis, synthesizesCoding(owner) {
-                graph.keep(id, aliveWith: owner)
+                graph.keep(id, aliveWith: owner, for: .compiling)
             } else if symbol.info.kind == .enumConstant, let codingKeys = keys[owner],
                 let type = model.symbols[codingKeys].parent, synthesizesCoding(type)
             {
-                graph.keep(id, aliveWith: codingKeys)
+                graph.keep(id, aliveWith: codingKeys, for: .compiling)
             }
         }
     }
@@ -203,9 +210,9 @@ enum Rules {
     static func deinitializersAndAccessors(_ model: StoreModel, into graph: inout RetentionGraph) {
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             if symbol.isAccessor, let owner = symbol.parent {
-                graph.keep(id, aliveWith: owner)
+                graph.keep(id, aliveWith: owner, for: .compiling)
             } else if symbol.info.kind == .destructor, let type = model.enclosingType(of: id) {
-                graph.keep(id, aliveWith: type)
+                graph.keep(id, aliveWith: type, for: .compiling)
             }
         }
     }
@@ -225,7 +232,7 @@ enum Rules {
                 symbol.info.usr.hasPrefix("c:")
                 || codebase.declarations[id].contains { $0.attributes.contains { objcAttributes.contains($0.name) } }
             if isExposed, let type = model.enclosingType(of: id) {
-                graph.keep(id, aliveWith: type)
+                graph.keep(id, aliveWith: type, for: .running)
             }
         }
     }
@@ -269,7 +276,7 @@ enum Rules {
     static func attributeCalledMembers(_ codebase: Codebase, into graph: inout RetentionGraph) {
         for (id, symbol) in codebase.model.symbols.enumerated() where symbol.isDefined {
             if let type = unrecordedAttributeCaller(of: id, codebase) {
-                graph.keep(id, aliveWith: type)
+                graph.keep(id, aliveWith: type, for: .compiling)
             }
         }
     }
@@ -291,7 +298,7 @@ enum Rules {
             else {
                 continue
             }
-            graph.keep(use.user, aliveWith: type)
+            graph.keep(use.user, aliveWith: type, for: .running)
         }
     }
 

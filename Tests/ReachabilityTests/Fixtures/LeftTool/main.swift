@@ -1,3 +1,4 @@
+import Crossing
 import Exported
 import Portable
 
@@ -9,6 +10,26 @@ _ = taken(3, 4)
 _ = Head.self
 _ = RightConformer.self
 _ = IgnoredConformer.self
+
+struct LeftToolProbe: Probe {
+    func probe() -> Int {
+        0
+    }
+}
+
+struct LeftToolHalved: Halved {
+    func halve() -> Int {
+        0
+    }
+}
+
+_ = probing(LeftToolProbe())
+_ = RightProbed()
+_ = halving(LeftToolHalved())
+_ = (any Boxed).self
+_ = running(Runner())
+_ = Settings().mode()
+_ = Tally()
 
 func unusedInLeftTool() {} // expect left: unused function 'unusedInLeftTool()' // expect combined: unused function 'unusedInLeftTool()'
 

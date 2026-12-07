@@ -3,8 +3,10 @@
 /// depends on verdicts on others carries every rule its build gives, fired or not, so that combined, the rules of each
 /// build fire on what any build keeps.
 ///
-/// Combining unions the rules, and what is kept is their least fixed point: the smallest set of places that holds every
-/// rule of every build, so it holds each build's own.
+/// What a place is kept as is an `Aliveness`: kept, kept until each of some clauses is compiled, or not kept. A rule
+/// keeps its places as the least of what its set's places are kept as, waiting on every clause any of them waits on.
+/// Combining unions the rules, and what is kept is their least fixed point: the least that holds every rule of every
+/// build, so it holds each build's own.
 struct KeepRules: Joinable, Hashable, Sendable {
     /// For each set of places, the places kept once every one of them is; those of the empty set are kept whatever else
     /// is.
@@ -49,39 +51,55 @@ struct KeepRules: Joinable, Hashable, Sendable {
     }
 
     /// The least set of places that holds every rule and contains `besides`, when the builds compiled the clauses
-    /// `compiled` holds.
+    /// `compiled` holds: each place kept, or kept until a clause no build compiled is.
     func kept(besides: some Sequence<PathPosition>, given compiled: Set<PathPosition>) -> Set<PathPosition> {
+        Set(values(besides: besides.lazy.map { ($0, .alive) }, given: compiled).keys)
+    }
+
+    /// What each place is kept as, by the least values that hold every rule and are at least `besides`, when the
+    /// builds compiled the clauses `compiled` holds; a place kept as nothing is left out.
+    func values(
+        besides: some Sequence<(PathPosition, Aliveness<PathPosition>)>, given compiled: Set<PathPosition>
+    ) -> [PathPosition: Aliveness<PathPosition>] {
         let rules = Array(rules)
-        // For each rule, how many places of its set are not yet kept; for each place, the rules whose sets hold it.
-        var missing = rules.map(\.key.count)
+        // For each place, the rules whose sets hold it.
         var waiting: [PathPosition: [Int]] = [:]
         for (index, rule) in rules.enumerated() {
             for place in rule.key {
                 waiting[place, default: []].append(index)
             }
         }
-        var kept = Set<PathPosition>()
+        var values: [PathPosition: Aliveness<PathPosition>] = [:]
         var pending: [PathPosition] = []
-        func keep(_ place: PathPosition) {
-            if kept.insert(place).inserted {
+        func raise(_ place: PathPosition, to value: Aliveness<PathPosition>) {
+            let value = value.settled(given: compiled)
+            guard value != .dead else {
+                return
+            }
+            let previous = values[place, default: .dead]
+            let raised = previous.joined(with: value)
+            if raised != previous {
+                values[place] = raised
                 pending.append(place)
             }
         }
+        for (place, value) in besides {
+            raise(place, to: value)
+        }
+        for (clauses, places) in untilCompiled {
+            places.forEach { raise($0, to: .undecided(by: clauses)) }
+        }
         for rule in rules where rule.key.isEmpty {
-            rule.value.forEach(keep)
+            rule.value.forEach { raise($0, to: .alive) }
         }
-        for (clauses, places) in untilCompiled where !clauses.areCompiled(in: compiled) {
-            places.forEach(keep)
-        }
-        besides.forEach(keep)
         while let place = pending.popLast() {
             for index in waiting[place, default: []] {
-                missing[index] -= 1
-                if missing[index] == 0 {
-                    rules[index].value.forEach(keep)
+                let value = rules[index].key.reduce(Aliveness.alive) { $0.together(with: values[$1, default: .dead]) }
+                if value != .dead {
+                    rules[index].value.forEach { raise($0, to: value) }
                 }
             }
         }
-        return kept
+        return values
     }
 }
