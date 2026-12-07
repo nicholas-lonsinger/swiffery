@@ -37,6 +37,8 @@ _ = SplitHolder().leftOnly()
 _ = Holding()
 _ = compares()
 _ = InheritsPair()
+_ = splitting()
+_ = yieldType()
 
 func unusedInLeftTool() {} // expect left: unused function 'unusedInLeftTool()' // expect combined: unused function 'unusedInLeftTool()'
 

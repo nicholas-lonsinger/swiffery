@@ -383,14 +383,7 @@ extension PublicAccess {
 
     private static func obligations(_ model: StoreModel) -> [Obligation] {
         model.witnesses.compactMap { witness in
-            guard model.symbols[witness.witness].isDefined else {
-                return nil
-            }
-            let written = witness.conformer.map { model.symbols[$0].extendedType ?? $0 }
-            // A protocol extension's member witnesses only through a conformance, which records it apart.
-            guard let conformer = written ?? model.enclosingType(of: witness.witness),
-                model.symbols[conformer].info.kind != .protocol
-            else {
+            guard model.symbols[witness.witness].isDefined, let conformer = model.conformingType(of: witness) else {
                 return nil
             }
             return Obligation(witness: witness.witness, conformer: conformer, base: witness.base)

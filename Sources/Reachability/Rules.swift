@@ -51,10 +51,21 @@ enum Rules {
     /// covariant result — is a reference the store records. Any other base is needed to compile: a conformance does not
     /// compile without its witness, and a subclass that overrides an initializer inherits its superclass's convenience
     /// initializers only while it overrides each designated one.
-    static func overridesAndWitnesses(_ model: StoreModel, into graph: inout RetentionGraph) {
+    ///
+    /// A member written `override` does not compile without the member it overrides, and keeps alive each base in a
+    /// type of its own type's kind: a class's member for a class's, a protocol's for a protocol's, and not a
+    /// requirement it witnesses. An initializer written `required` alone compiles without the one it overrides.
+    static func overridesAndWitnesses(_ codebase: Codebase, into graph: inout RetentionGraph) {
+        let model = codebase.model
+        func typeKind(_ symbol: SymbolID) -> SymbolKind? {
+            model.enclosingType(of: symbol).map { model.symbols[$0].info.kind }
+        }
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             let type = model.enclosingType(of: id)
             let isInitializer = symbol.info.kind == .constructor
+            let isWrittenOverride = codebase.declarations[id].contains { declaration in
+                declaration.modifiers.contains { $0.name == "override" }
+            }
             for base in symbol.bases {
                 let purpose: RetentionGraph.Purpose =
                     !isInitializer && isClassMember(base, model) ? .running : .compiling
@@ -63,8 +74,75 @@ enum Rules {
                 } else {
                     graph.keep(id, aliveWith: base, for: purpose)
                 }
+                if isWrittenOverride, let kind = typeKind(id), typeKind(base) == kind {
+                    graph.keep(base, aliveWith: id, for: .compiling)
+                }
             }
         }
+    }
+
+    /// A conformance that names no witness of an associated type of its protocol may have the compiler infer one from
+    /// the witness of any requirement that names an associated type of the protocol, directly or through a typealias:
+    /// the one inferred, or another whose constraint fixes it. While the associated type and the conforming type are
+    /// alive, each such witness and its requirement are needed to compile the conformance.
+    ///
+    /// The store records the witness of an associated type a conformance names — a typealias or a nested type of the
+    /// type, of an extension of it, of a superclass, or of a protocol extension — and none of one the compiler infers.
+    /// The code that records a witnessing makes both rules, so each is written in its kept declaration's clause or in a
+    /// keeper's: the witness's own definition, or the conformer's apart from it.
+    static func inferringWitnesses(_ codebase: Codebase, into graph: inout RetentionGraph) {
+        let model = codebase.model
+        let associatedTypes = model.associatedTypes()
+        var typeNames: [SymbolID: [SymbolID]] = [:]
+        for use in codebase.uses where model.symbols[use.target].info.kind == .typealias {
+            typeNames[use.user, default: []].append(use.target)
+        }
+        func namesAssociatedType(_ requirement: SymbolID, of owner: SymbolID) -> Bool {
+            var pending = [requirement]
+            var visited: Set<SymbolID> = [requirement]
+            while let user = pending.popLast() {
+                for name in typeNames[user, default: []] where visited.insert(name).inserted {
+                    if model.symbols[name].info.subkind != .swiftAssociatedType {
+                        pending.append(name)
+                    } else if model.symbols[name].parent == owner {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        var explicit: Set<TypeWitness> = []
+        for witness in model.witnesses where model.symbols[witness.base].info.subkind == .swiftAssociatedType {
+            if let type = model.conformingType(of: witness) {
+                explicit.insert(TypeWitness(type: type, associatedType: witness.base))
+            }
+        }
+        var seen: Set<StoreModel.Witness> = []
+        for witness in model.witnesses where seen.insert(witness).inserted {
+            let requirement = witness.base
+            guard let owner = model.symbols[requirement].parent, let inferable = associatedTypes[owner],
+                let type = model.conformingType(of: witness), namesAssociatedType(requirement, of: owner)
+            else {
+                continue
+            }
+            for associatedType in inferable
+            where !explicit.contains(TypeWitness(type: type, associatedType: associatedType)) {
+                if model.symbols[witness.witness].isDefined {
+                    graph.keep(
+                        witness.witness, aliveWithBoth: associatedType, and: witness.conformer ?? type, for: .compiling)
+                }
+                graph.keep(
+                    requirement, aliveWithBoth: associatedType, and: witness.conformer ?? witness.witness,
+                    for: .compiling)
+            }
+        }
+    }
+
+    /// The witness a conforming type names for an associated type.
+    private struct TypeWitness: Hashable {
+        let type: SymbolID
+        let associatedType: SymbolID
     }
 
     /// Whether `base` is a member of a class rather than a requirement of a protocol: a first-party one by the type it
@@ -591,7 +669,7 @@ extension IndexSymbol {
 }
 
 /// What each type conforms to: the protocols it and its extensions declare, and those the protocols declare in turn.
-private struct Conformances {
+struct Conformances {
     private let model: StoreModel
     private var extensions: [SymbolID: [SymbolID]] = [:]
 

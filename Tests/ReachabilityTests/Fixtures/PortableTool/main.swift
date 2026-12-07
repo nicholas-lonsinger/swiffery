@@ -2,6 +2,8 @@ import Portable
 
 _ = takes(1, unread: 2)
 usedOnBothAndIgnored()
+overriddenMembers()
+inferredAssociatedTypes()
 
 #if RIGHT
 calledOnTheRight()

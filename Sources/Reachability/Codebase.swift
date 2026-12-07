@@ -24,10 +24,12 @@ struct Codebase {
     /// for a parameter, or for one outside the analyzed code.
     let declarations: [[Declaration]]
     /// Every use the store attributes to a declaration, and each reference it attributes to none whose innermost
-    /// declaration holds a symbol in the same record, as that declaration's use.
+    /// declaration holds a symbol in the same record, as that declaration's use. A use of a type witness the compiler
+    /// infers is also a use of each associated type it may be of, which the code naming it needs to compile.
     let uses: [StoreModel.Use]
     /// The references no relation attributes that are written outside every declaration — top-level code, or a
-    /// freestanding macro's arguments at file scope — or in a file outside the first-party ones.
+    /// freestanding macro's arguments at file scope — or in a file outside the first-party ones; one to a type witness
+    /// the compiler infers also as one to each associated type it may be of, as in `uses`.
     let unattributedReferences: [StoreModel.Reference]
     /// For each symbol, whether a build without `debugFlag` may compile it: it is outside the analyzed code, or one of
     /// its definitions is written where such a build may compile code.
@@ -96,6 +98,19 @@ struct Codebase {
                 unattributedReferences.append(reference)
             }
         }
+        let inferred = model.inferredTypeWitnesses()
+        uses.append(
+            contentsOf: uses.flatMap { use in
+                inferred[use.target, default: []].map {
+                    StoreModel.Use(user: use.user, target: $0, location: use.location)
+                }
+            })
+        unattributedReferences.append(
+            contentsOf: unattributedReferences.flatMap { reference in
+                inferred[reference.target, default: []].map {
+                    StoreModel.Reference(target: $0, location: reference.location)
+                }
+            })
         self.uses = uses
         self.unattributedReferences = unattributedReferences
 

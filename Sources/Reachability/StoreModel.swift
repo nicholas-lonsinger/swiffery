@@ -110,7 +110,7 @@ struct StoreModel {
     }
 
     /// A declaration that overrides another, or witnesses a requirement.
-    struct Witness {
+    struct Witness: Hashable {
         let witness: SymbolID
         let base: SymbolID
         /// The type, or the extension of it, whose conformance is declared apart from the witness's definition and
@@ -372,6 +372,57 @@ struct StoreModel {
             }
         }
         return nil
+    }
+
+    /// The conforming type, or the subclass, a witnessing or an overriding is for: the type of the conformer, else the
+    /// witness's own; `nil` for a protocol, as a protocol extension's member witnesses only through a conformance,
+    /// which records it apart.
+    func conformingType(of witness: Witness) -> SymbolID? {
+        let written = witness.conformer.map { symbols[$0].extendedType ?? $0 }
+        guard let type = written ?? enclosingType(of: witness.witness), symbols[type].info.kind != .protocol else {
+            return nil
+        }
+        return type
+    }
+
+    /// The associated types each first-party protocol declares.
+    func associatedTypes() -> [SymbolID: [SymbolID]] {
+        var associatedTypes: [SymbolID: [SymbolID]] = [:]
+        for (id, symbol) in symbols.enumerated()
+        where symbol.isDefined && symbol.info.subkind == .swiftAssociatedType {
+            if let owner = symbol.parent {
+                associatedTypes[owner, default: []].append(id)
+            }
+        }
+        return associatedTypes
+    }
+
+    /// The associated types a reference to a type witness the compiler infers may be of, by the symbol the store
+    /// records the reference to. Code that names an inferred witness, as `Type.Name` or as `Name` in the type's own
+    /// code, refers to a typealias no record defines, whose USR is the USR of the type declaring the conformance, which
+    /// for a subclass is its superclass's, followed by the mangled name: it may be of each associated type of that
+    /// name of a protocol the longest type its USR starts with conforms to.
+    func inferredTypeWitnesses() -> [SymbolID: [SymbolID]] {
+        let associatedTypes = associatedTypes()
+        let conformances = Conformances(self)
+        var named: [SymbolID: [SymbolID]] = [:]
+        for (id, symbol) in symbols.enumerated()
+        where !symbol.isDefined && symbol.info.kind == .typealias && symbol.info.subkind == .none {
+            let usr = symbol.info.usr
+            let type = usr.indices.reversed().lazy.compactMap { self.symbolIDs[String(usr[..<$0])] }.first {
+                [.struct, .class, .enum].contains(self.symbols[$0].info.kind)
+            }
+            guard let type else {
+                continue
+            }
+            for protocolID in conformances.protocols(of: type) {
+                for associatedType in associatedTypes[protocolID, default: []]
+                where symbols[associatedType].info.name == symbol.info.name {
+                    named[id, default: []].append(associatedType)
+                }
+            }
+        }
+        return named
     }
 }
 
