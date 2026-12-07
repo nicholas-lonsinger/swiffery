@@ -122,12 +122,12 @@ struct UnusedParameters {
         self.read = read
     }
 
-    /// For each symbol, whether something the store compiled other than its own declaration fixes its signature: it
-    /// overrides or witnesses a declaration, or implements a requirement by default; a written declaration, or a member
-    /// of a class declared in a body, overrides it; the compiler calls it, as the implicit references the store records
-    /// and the calls an attribute of its type makes show; its operator's fixity fixes how many operands it takes; or
-    /// code passes it as a value, whose type the receiver decides. A `#selector` names a method without fixing its
-    /// parameters: the selector changes with them. The store records a call through a type written in sugar, as
+    /// For each symbol, whether something other than its own declaration fixes its signature: it overrides or
+    /// witnesses a declaration, or implements a requirement by default; a written declaration, or a member of a class
+    /// declared in a body, overrides it; the compiler calls it, as the implicit references the store records and the
+    /// calls an attribute of its type makes show; it is exposed to Objective-C, whose callers by selector the store
+    /// does not record; its operator's fixity fixes how many operands it takes; or code passes it as a value, whose
+    /// type the receiver decides. The store records a call through a type written in sugar, as
     /// `[Int](repeating: 0, count: 2)` or `[Int].init(repeating: 0, count: 2)`, as a reference to the initializer at
     /// the type, without the call role.
     private static func signaturesFixedElsewhere(_ codebase: Codebase) -> [Bool] {
@@ -154,7 +154,7 @@ struct UnusedParameters {
                 model.enclosingType(of: id).flatMap { overriddenBelow[$0] }?.contains(symbol.info.name) == true
             if !symbol.bases.isEmpty || isOverriddenInABody || symbol.isReferencedImplicitly
                 || operators.contains(symbol.info.subkind)
-                || Rules.unrecordedAttributeCaller(of: id, codebase) != nil
+                || Rules.unrecordedAttributeCaller(of: id, codebase) != nil || Rules.isExposedToObjectiveC(id, codebase)
             {
                 fixed[id] = true
             }
@@ -163,9 +163,7 @@ struct UnusedParameters {
             let file = model.records[reference.location.record].file
             let position = reference.location.position
             let isTakenAsValue = file.map { file in
-                let facts = codebase.files[file]
-                return !facts.selectors.contains { $0.contains(position) }
-                    && !facts.sugaredTypeCalls.contains { $0.position == position }
+                !codebase.files[file].sugaredTypeCalls.contains { $0.position == position }
             }
             if isTakenAsValue != false {
                 fixed[reference.target] = true

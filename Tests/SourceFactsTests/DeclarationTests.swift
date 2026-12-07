@@ -178,27 +178,25 @@ struct DeclarationTests {
             ])
     }
 
-    @Test func selectorsAndCallsThroughSugaredTypesAreWhereTheyAreWritten() {
+    @Test func callsThroughSugaredTypesAreWhereTheyAreWritten() {
         let facts = FileFacts(
             parsing: """
-                let s = #selector(T.act(_:))
                 let a = [Int](repeating: 0, count: f(1)) + { [1] }() + g.h(2)
                 let b = (Swift.Int?)(x: 1, 2) {} y: {}
                 let c = [K: [V]].init() + (A, B)?(z: 1) + Any?(w: 0) + h?(1)
                 """)
-        #expect(facts.selectors == [Position(line: 1, column: 9)..<Position(line: 1, column: 29)])
         #expect(
             facts.sugaredTypeCalls.map { call in
                 "\(call.position.line):\(call.position.column) \(call.sugar) "
                     + "\(call.wrappedType.map { "\($0.line):\($0.column)" } ?? "-") "
                     + "\(call.arguments.map { $0.map { "\($0)" }.joined(separator: ",") } ?? "init")"
             } == [
-                #"2:9 array 2:10 labeled(Optional("repeating")),labeled(Optional("count"))"#,
-                #"3:10 optional 3:16 labeled(Optional("x")),labeled(nil),trailingClosure,labeled(Optional("y"))"#,
-                "4:9 dictionary 4:10 init",
-                #"4:27 optional 4:28 labeled(Optional("z"))"#,
-                #"4:43 optional - labeled(Optional("w"))"#,
-                "4:56 optional 4:56 labeled(nil)",
+                #"1:9 array 1:10 labeled(Optional("repeating")),labeled(Optional("count"))"#,
+                #"2:10 optional 2:16 labeled(Optional("x")),labeled(nil),trailingClosure,labeled(Optional("y"))"#,
+                "3:9 dictionary 3:10 init",
+                #"3:27 optional 3:28 labeled(Optional("z"))"#,
+                #"3:43 optional - labeled(Optional("w"))"#,
+                "3:56 optional 3:56 labeled(nil)",
             ])
     }
 

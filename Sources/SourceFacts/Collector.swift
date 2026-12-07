@@ -13,7 +13,6 @@ final class Collector: SyntaxVisitor {
     private var declarations: [Declaration] = []
     private(set) var imports: [Import] = []
     private(set) var hasTopLevelCode = false
-    private(set) var selectors: [Range<Position>] = []
     private(set) var sugaredTypeCalls: [SugaredTypeCall] = []
     private(set) var memberNames: [MemberName] = []
     private var written: [SyntaxIdentifier: Written] = [:]
@@ -477,13 +476,6 @@ final class Collector: SyntaxVisitor {
         // At file scope a freestanding macro, as `#Preview` or `#warning` is, parses as an expression.
         if !node.item.is(DeclSyntax.self), !node.item.is(MacroExpansionExprSyntax.self), !node.isInCode {
             hasTopLevelCode = true
-        }
-        return .visitChildren
-    }
-
-    override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
-        if node.macroName.text == "selector" {
-            selectors.append(locations.range(of: node))
         }
         return .visitChildren
     }

@@ -15,8 +15,6 @@ public struct FileFacts: Sendable, Equatable, Codable {
     /// Whether a statement that is neither a declaration nor a freestanding macro is written at file scope, in any
     /// `#if` clause.
     public let hasTopLevelCode: Bool
-    /// Where each `#selector` expression is written, in source order.
-    public let selectors: [Range<Position>]
     /// Each call of an initializer through a type written in sugar, in source order.
     public let sugaredTypeCalls: [SugaredTypeCall]
     /// Each member the code names after a `.`, in a type or an expression, or in a key path's property component, but
