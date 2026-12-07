@@ -65,6 +65,17 @@ extension Optional {
         self = generic > 0 ? nil : nil
     }
 
+    init<each Value>(packing values: repeat each Value) {
+        for value in repeat each values {
+            print(value)
+        }
+        self = nil
+    }
+
+    init(wrapping value: Wrapped) {
+        self = value
+    }
+
     // A call of an optional closure is no initializer's.
     init(_ text: String) { // expect: unused initializer 'init(_:)'
         self = text.isEmpty ? nil : nil
@@ -89,6 +100,28 @@ extension Array {
 extension Dictionary {
     init(parenthesized: Int) {
         self = parenthesized > 0 ? [:] : [:]
+    }
+}
+
+// The standard library conforms `Optional`, `Array` and `Dictionary` to these protocols.
+extension ExpressibleByNilLiteral {
+    init(nothingBut seed: Int) {
+        self = nil
+        print(seed)
+    }
+}
+
+extension RangeReplaceableCollection {
+    init(reserving capacity: Int) {
+        self.init()
+        reserveCapacity(capacity)
+    }
+}
+
+extension ExpressibleByDictionaryLiteral {
+    init(emptyAfter seed: Int) {
+        self = [:]
+        print(seed)
     }
 }
 

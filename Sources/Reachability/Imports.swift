@@ -68,14 +68,12 @@ struct ImportUse {
     /// the store records at the import's name, which a module alias makes another than the name written.
     let compiledImports: [[Int: String]]
 
-    /// - Throws: `ScanError` when a source file of a module with first-party files cannot be read.
-    init(codebase: Codebase) async throws {
+    init(codebase: Codebase, loading: Loading) {
         let model = codebase.model
-        let sources = try await Sources(model, codebase.files)
+        let sources = loading.sources
         let uses = Uses(codebase, sources)
-        compiledImports = uses.compiledImports
-        let modules = Modules(model, sources, uses)
-        let loading = Loading(modules, sources, uses)
+        compiledImports = loading.compiledImports
+        let modules = Modules(model, sources, uses, loading)
 
         var verdicts: [Site: Verdict] = [:]
         for file in model.files.indices {
@@ -87,7 +85,7 @@ struct ImportUse {
                 }.map { ClauseID(file: file, index: $0) })
             for (index, imported) in sources.facts[file].imports.enumerated() {
                 let verdict = modules.verdict(
-                    on: imported, loading: uses.importedModules[file][index], in: file, fileReason: reason, sources,
+                    on: imported, loading: loading.importedModules[file][index], in: file, fileReason: reason, sources,
                     uses)
                 verdicts[Site(file: file, index: index)] =
                     verdict == .unused && !uncompiledCode.isEmpty ? .undecided(by: uncompiledCode) : verdict
@@ -96,7 +94,7 @@ struct ImportUse {
         // The imports a scan reports go all at once, and those it would report but for uncompiled code go with them;
         // marking against both sets at once would hold back a reported import for one that is not reported.
         var unused = Set(verdicts.filter { $0.value == .unused }.keys)
-        for site in loading.loaders(toKeep: unused, sources, uses) {
+        for site in loading.loaders(toKeep: unused) {
             verdicts[site] = .notJudged(.keepsModuleLoaded)
             unused.remove(site)
         }
@@ -104,7 +102,7 @@ struct ImportUse {
             verdicts.filter {
                 if case .undecided = $0.value { true } else { false }
             }.keys)
-        for site in loading.loaders(toKeep: unused.union(undecided), sources, uses) where undecided.contains(site) {
+        for site in loading.loaders(toKeep: unused.union(undecided)) where undecided.contains(site) {
             verdicts[site] = .notJudged(.keepsModuleLoaded)
         }
         self.verdicts = verdicts
@@ -127,7 +125,7 @@ struct ImportUse {
         // visible only where an import provides it.
         let loadable = loading.loadable(by: file)
         let provided = Set(sources.modules[file].map { modules.model.modules[$0] })
-            .union(uses.importedModules[file].joined().flatMap(modules.provided(byName:)))
+            .union(loading.importedModules[file].joined().flatMap(modules.provided(byName:)))
         if uses.named[file].contains(where: { symbol in
             let definers = uses.definers[symbol]
             let seen = codebase.model.isMember(symbol) ? loadable : provided
@@ -142,13 +140,14 @@ struct ImportUse {
 
 /// Every source file of the modules with a first-party file: the first-party files, by `FileID`, then the others,
 /// such as generated ones.
-private struct Sources {
+struct Sources {
     let facts: [FileFacts]
     /// The modules each file is compiled into.
     let modules: [[ModuleID]]
     /// The file each record indexes; `nil` for a file of a module with no first-party file.
     let fileOfRecord: [FileID?]
 
+    /// - Throws: `ScanError` when a source file of a module with first-party files cannot be read.
     init(_ model: StoreModel, _ firstPartyFacts: [FileFacts]) async throws {
         var otherFiles: [String: FileID] = [:]
         var modules = [Set<ModuleID>](repeating: [], count: model.files.count)
@@ -189,39 +188,21 @@ private struct Uses {
     let named: [Set<SymbolID>]
     /// For each first-party file, whether it names a member where none of its records holds an occurrence.
     let hasUnrecordedMember: [Bool]
-    /// For each record, the module each import of its file that it compiled loads, by the import's index: the module
-    /// the store records at the import's name, which a module alias makes another than the name written.
-    let compiledImports: [[Int: String]]
-    /// For each file, the modules each of its imports loads in the records that compiled it, by the import's index;
-    /// none for an import no record compiled.
-    let importedModules: [[Set<String>]]
 
     init(_ codebase: Codebase, _ sources: Sources) {
         let model = codebase.model
         var named = [Set<SymbolID>](repeating: [], count: sources.facts.count)
-        var compiledImports = [[Int: String]](repeating: [:], count: model.records.count)
-        var importedModules = sources.facts.map { [Set<String>](repeating: [], count: $0.imports.count) }
         for (recordID, record) in model.records.enumerated() {
             guard let file = sources.fileOfRecord[recordID], let names = record.names else {
                 continue
             }
             let imports = sources.facts[file].imports
             named[file].formUnion(names.related)
-            for (symbol, position) in names.unrelated {
-                guard imports.contains(where: { $0.range.contains(position) }) else {
-                    named[file].insert(symbol)
-                    continue
-                }
-                let info = model.symbols[symbol].info
-                if info.kind == .module, let index = imports.firstIndex(where: { $0.position == position }) {
-                    compiledImports[recordID][index] = info.name
-                    importedModules[file][index].insert(info.name)
-                }
+            for (symbol, position) in names.unrelated where !imports.contains(where: { $0.range.contains(position) }) {
+                named[file].insert(symbol)
             }
         }
         self.named = named
-        self.compiledImports = compiledImports
-        self.importedModules = importedModules
 
         var unrecordedMembers = codebase.files.map { Set($0.memberNames) }
         let locations = model.uses.lazy.map(\.location) + model.unattributedReferences.lazy.map(\.location)
@@ -261,9 +242,12 @@ private struct Modules {
     let declaringOperators: Set<ModuleID>
     /// The modules that define a type whose USR names another module first.
     let nestingTypes: Set<ModuleID>
+    /// For each file, the modules each of its imports loads, as `Loading.importedModules`.
+    let importedModules: [[Set<String>]]
 
-    init(_ model: StoreModel, _ sources: Sources, _ uses: Uses) {
+    init(_ model: StoreModel, _ sources: Sources, _ uses: Uses, _ loading: Loading) {
         self.model = model
+        importedModules = loading.importedModules
         let ids = Dictionary(uniqueKeysWithValues: model.modules.enumerated().map { ($1, $0) })
         self.ids = ids
         var files = [[FileID]](repeating: [], count: model.modules.count)
@@ -285,7 +269,7 @@ private struct Modules {
                     declaringOperators.insert(module)
                 }
                 exported[module] += facts.imports.indices.filter { facts.imports[$0].isExported }
-                    .flatMap { uses.importedModules[file][$0] }
+                    .flatMap { loading.importedModules[file][$0] }
             }
         }
         self.declaringOperators = declaringOperators
@@ -370,7 +354,7 @@ private struct Modules {
         }
         let covered = modules.allSatisfy { module in
             reexports[module].opaque.allSatisfy { name in
-                covering.contains { uses.importedModules[file][$0].contains(name) }
+                covering.contains { importedModules[file][$0].contains(name) }
             }
         }
         return covered ? .unused : .notJudged(.opaqueReexport)
@@ -383,8 +367,16 @@ private struct Modules {
 /// Which compilation of a module another compilation loads is not recorded, so what a compilation may load is read
 /// from every compilation of each module it loads, and what it surely loads from what every compilation of it does. A
 /// module the scan reads no files of loads nothing it knows.
-private struct Loading {
-    let modules: Modules
+struct Loading {
+    /// The files of the modules with a first-party file.
+    let sources: Sources
+    /// For each record, the module each import of its file that it compiled loads, by the import's index: the module
+    /// the store records at the import's name, which a module alias makes another than the name written.
+    let compiledImports: [[Int: String]]
+    /// For each file, the modules each of its imports loads in the records that compiled it, by the import's index;
+    /// none for an import no record compiled.
+    let importedModules: [[Set<String>]]
+    private let moduleNames: [String]
     /// For each compilation, the files it compiled and the import each of its records compiled, with the module that
     /// import loads.
     let compilations: [(module: String, files: Set<FileID>, imports: [(site: ImportUse.Site, module: String)])]
@@ -394,10 +386,28 @@ private struct Loading {
     let mayLoad: [Set<String>]
     /// For each file, the compilations that compiled it.
     let compilationsOfFile: [FileID: [Int]]
+    /// For each record, the compilations that compiled it.
+    let compilationsOfRecord: [RecordID: [Int]]
 
-    init(_ modules: Modules, _ sources: Sources, _ uses: Uses) {
-        self.modules = modules
-        let model = modules.model
+    init(_ model: StoreModel, _ sources: Sources) {
+        self.sources = sources
+        moduleNames = model.modules
+        var compiledImports = [[Int: String]](repeating: [:], count: model.records.count)
+        var importedModules = sources.facts.map { [Set<String>](repeating: [], count: $0.imports.count) }
+        for (recordID, record) in model.records.enumerated() {
+            guard let file = sources.fileOfRecord[recordID], let names = record.names else {
+                continue
+            }
+            let imports = sources.facts[file].imports
+            for (symbol, position) in names.unrelated where model.symbols[symbol].info.kind == .module {
+                if let index = imports.firstIndex(where: { $0.position == position }) {
+                    compiledImports[recordID][index] = model.symbols[symbol].info.name
+                    importedModules[file][index].insert(model.symbols[symbol].info.name)
+                }
+            }
+        }
+        self.compiledImports = compiledImports
+        self.importedModules = importedModules
         compilations = model.compilations.map { compilation in
             var files = Set<FileID>()
             var imports: [(site: ImportUse.Site, module: String)] = []
@@ -406,7 +416,7 @@ private struct Loading {
                     continue
                 }
                 files.insert(file)
-                imports += uses.compiledImports[record].sorted { $0.key < $1.key }.map { index, module in
+                imports += compiledImports[record].sorted { $0.key < $1.key }.map { index, module in
                     (ImportUse.Site(file: file, index: index), module)
                 }
             }
@@ -438,11 +448,27 @@ private struct Loading {
             }
         }
         self.compilationsOfFile = compilationsOfFile
+        var compilationsOfRecord: [RecordID: [Int]] = [:]
+        for (index, compilation) in model.compilations.enumerated() {
+            for record in compilation.records {
+                compilationsOfRecord[record, default: []].append(index)
+            }
+        }
+        self.compilationsOfRecord = compilationsOfRecord
     }
 
     /// The modules a compilation of `file` may load, its own module included.
     func loadable(by file: FileID) -> Set<String> {
-        compilationsOfFile[file, default: []].reduce(into: Set<String>()) { loadable, index in
+        loadable(in: compilationsOfFile[file, default: []])
+    }
+
+    /// The modules a compilation that compiled `record` may load, its own module included.
+    func loadable(compiling record: RecordID) -> Set<String> {
+        loadable(in: compilationsOfRecord[record, default: []])
+    }
+
+    private func loadable(in indices: [Int]) -> Set<String> {
+        indices.reduce(into: Set<String>()) { loadable, index in
             loadable.formUnion(mayLoad[index])
             loadable.insert(compilations[index].module)
         }
@@ -450,11 +476,11 @@ private struct Loading {
 
     /// The imports of `unused` to keep so that deleting the others unloads no module from any compilation: for each
     /// module a compilation may load that it would no longer surely load, each unused import that may load it there.
-    func loaders(toKeep unused: Set<ImportUse.Site>, _ sources: Sources, _ uses: Uses) -> Set<ImportUse.Site> {
+    func loaders(toKeep unused: Set<ImportUse.Site>) -> Set<ImportUse.Site> {
         let kept = compilations.map { compilation in
             compilation.imports.filter { !unused.contains($0.site) }
         }
-        let surelyExposed = surelyExposed(by: kept, sources)
+        let surelyExposed = surelyExposed(by: kept)
         var loaders = Set<ImportUse.Site>()
         for (index, compilation) in compilations.enumerated() {
             let surelyLoaded = kept[index].reduce(into: Set<String>()) { loaded, imported in
@@ -468,7 +494,7 @@ private struct Loading {
             let loading = mayLoad[index].union([compilation.module])
             for site in unused {
                 let imported = sources.facts[site.file].imports[site.index]
-                let brought = uses.importedModules[site.file][site.index].reduce(into: Set<String>()) {
+                let brought = importedModules[site.file][site.index].reduce(into: Set<String>()) {
                     $0.insert($1)
                     $0.formUnion(mayExpose[$1, default: []])
                 }
@@ -477,7 +503,7 @@ private struct Loading {
                 }
                 let loadsThere =
                     imported.mayLoadForClients
-                    && sources.modules[site.file].contains { loading.contains(modules.model.modules[$0]) }
+                    && sources.modules[site.file].contains { loading.contains(moduleNames[$0]) }
                 if compilation.files.contains(site.file) || loadsThere {
                     loaders.insert(site)
                 }
@@ -488,9 +514,7 @@ private struct Loading {
 
     /// For each module, the modules every compilation that loads it surely loads with it, when each compilation keeps
     /// only the imports in `kept`.
-    private func surelyExposed(
-        by kept: [[(site: ImportUse.Site, module: String)]], _ sources: Sources
-    ) -> [String: Set<String>] {
+    private func surelyExposed(by kept: [[(site: ImportUse.Site, module: String)]]) -> [String: Set<String>] {
         let clientImports = kept.map { imports in
             imports.filter { sources.facts[$0.site.file].imports[$0.site.index].loadsForClients }.map(\.module)
         }

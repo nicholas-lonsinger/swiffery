@@ -436,7 +436,8 @@ final class Collector: SyntaxVisitor {
                 typeNames: parameter.type.names,
                 specifiers: parameter.type.specifiers,
                 isWrapped: !parameter.attributes.isEmpty,
-                arity: parameter.ellipsis != nil ? .any : parameter.defaultValue != nil ? .oneOrNone : .one)
+                arity: parameter.ellipsis != nil || parameter.type.withoutSpecifiers.is(PackExpansionTypeSyntax.self)
+                    ? .any : parameter.defaultValue != nil ? .oneOrNone : .one)
         }
     }
 

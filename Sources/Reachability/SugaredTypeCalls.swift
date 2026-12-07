@@ -3,13 +3,13 @@ import SourceFacts
 
 extension StoreModel {
     /// Adds each call of a first-party initializer through a type written in sugar that the store records no reference
-    /// to, as a reference to every first-party initializer of the type the sugar makes whose parameters take the call's
-    /// arguments, written where the store records the reference to the type the sugar wraps, in the declaration it is
-    /// attributed to.
+    /// to, as a reference to every first-party initializer the type the sugar makes may have whose parameters take the
+    /// call's arguments and whose module the calling compilation may load, written where the store records the
+    /// reference to the type the sugar wraps, in the declaration it is attributed to.
     ///
     /// The store records nothing of the initializer for `T?(…)`, nor for `[T]` or `[K: V]` in parentheses
     /// (`swiftc` 6.4.2); `T?.init(…)`, `Optional<T>(…)` and a typealias's name it records as calls.
-    mutating func addSugaredTypeCalls(_ files: [FileFacts], _ declarations: [[Declaration]]) {
+    mutating func addSugaredTypeCalls(_ files: [FileFacts], _ declarations: [[Declaration]], _ loading: Loading) {
         var places: Set<FilePosition> = []
         for (file, facts) in files.enumerated() {
             for call in facts.sugaredTypeCalls where call.arguments != nil {
@@ -50,6 +50,7 @@ extension StoreModel {
                     declarations[id].contains { $0.parameters.take(arguments) }
                 }
                 for record in recordsOfFile[file, default: []] {
+                    let loadable = loading.loadable(compiling: record)
                     let atType = Location(record: record, line: call.position.line, column: call.position.column)
                     let atWrapped = Location(record: record, line: wrapped.line, column: wrapped.column)
                     let isRecorded = recorded[atType, default: []].contains { reference in
@@ -62,8 +63,11 @@ extension StoreModel {
                         recorded[atWrapped, default: []].filter { reference in
                             Self.typeKinds.contains(symbols[reference.target].info.kind)
                         }.map(\.user))
+                    let loaded = called.filter { initializer in
+                        symbols[initializer].definingModules.contains { loadable.contains(modules[$0]) }
+                    }
                     for user in users {
-                        for initializer in called {
+                        for initializer in loaded {
                             addReference(to: initializer, at: atWrapped, by: user)
                         }
                     }
@@ -74,23 +78,24 @@ extension StoreModel {
 
     private static let typeKinds: Set<SymbolKind> = [.struct, .class, .enum, .protocol, .typealias]
 
-    /// The first-party initializers of the type each sugar makes: those its extensions declare, and those the
-    /// extensions of the protocols it conforms to declare.
+    /// The first-party initializers each sugar's type may have: those its extensions declare, and those any protocol
+    /// extension declares. Which protocols the standard library conforms `Optional`, `Array` and `Dictionary` to is
+    /// not in the store, so an initializer of an extension of a protocol the type does not conform to is kept too.
     private func sugaredTypeInitializers() -> [SugaredTypeCall.Sugar: [SymbolID]] {
-        let conformances = Conformances(self)
+        let sugars: [String: SugaredTypeCall.Sugar] = ["s:Sq": .optional, "s:Sa": .array, "s:SD": .dictionary]
         var initializers: [SugaredTypeCall.Sugar: [SymbolID]] = [:]
-        for (sugar, usr) in [(SugaredTypeCall.Sugar.optional, "s:Sq"), (.array, "s:Sa"), (.dictionary, "s:SD")] {
-            guard let type = symbol(withUSR: usr) else {
+        for (id, symbol) in symbols.enumerated() {
+            guard symbol.isDefined, symbol.info.kind == .constructor, let parent = symbol.parent,
+                symbols[parent].info.kind == .extension, let extended = symbols[parent].extendedType
+            else {
                 continue
             }
-            let protocols = Set(conformances.protocols(of: type))
-            initializers[sugar] = symbols.indices.filter { id in
-                guard symbols[id].isDefined, symbols[id].info.kind == .constructor, let parent = symbols[id].parent,
-                    symbols[parent].info.kind == .extension, let extended = symbols[parent].extendedType
-                else {
-                    return false
+            if symbols[extended].info.kind == .protocol {
+                for sugar in SugaredTypeCall.Sugar.allCases {
+                    initializers[sugar, default: []].append(id)
                 }
-                return extended == type || protocols.contains(extended)
+            } else if let sugar = sugars[symbols[extended].info.usr] {
+                initializers[sugar, default: []].append(id)
             }
         }
         return initializers

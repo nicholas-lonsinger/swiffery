@@ -20,10 +20,11 @@ extension Verdicts {
                 "the index store has no module named \(unknown.sorted().joined(separator: ", "))")
         }
         let sources = try await SourceParsing.parse(store.files)
-        let codebase = try Codebase(model: store, files: sources.map(\.facts))
+        let loading = Loading(store, try await Sources(store, sources.map(\.facts)))
+        let codebase = try Codebase(model: store, files: sources.map(\.facts), loading: loading)
         let model = codebase.model
         let resources = ResourceFile.read(in: tree, compiled: model.files.map(\.path))
-        let imports = try await ImportUse(codebase: codebase)
+        let imports = ImportUse(codebase: codebase, loading: loading)
 
         var graph = RetentionGraph(ships: codebase.ships)
         Rules.references(codebase, into: &graph)

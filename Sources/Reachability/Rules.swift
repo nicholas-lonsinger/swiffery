@@ -570,7 +570,7 @@ extension IndexSymbol {
 }
 
 /// What each type conforms to: the protocols it and its extensions declare, and those the protocols declare in turn.
-struct Conformances {
+private struct Conformances {
     private let model: StoreModel
     private var extensions: [SymbolID: [SymbolID]] = [:]
 

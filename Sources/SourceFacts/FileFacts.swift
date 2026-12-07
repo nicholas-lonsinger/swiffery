@@ -258,7 +258,7 @@ public struct Parameter: Sendable, Equatable, Codable {
         case one
         /// One, or none where it has a default value.
         case oneOrNone
-        /// Any number, as for a variadic parameter.
+        /// Any number, as for a variadic parameter or a parameter pack.
         case any
     }
 }
@@ -281,7 +281,7 @@ public struct SugaredTypeCall: Sendable, Equatable, Codable {
     /// The arguments in the order written, trailing closures last; `nil` for a call written with `.init`.
     public let arguments: [Argument]?
 
-    public enum Sugar: Sendable, Hashable, Codable {
+    public enum Sugar: Sendable, Hashable, Codable, CaseIterable {
         case optional
         case array
         case dictionary

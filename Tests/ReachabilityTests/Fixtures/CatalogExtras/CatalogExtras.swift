@@ -51,3 +51,9 @@ extension Optional where Wrapped == Book {
         self = isbn.isEmpty ? nil : Book()
     }
 }
+
+extension Optional {
+    public init(wrapping value: Wrapped) { // expect: unused initializer 'init(wrapping:)'
+        self = value
+    }
+}
