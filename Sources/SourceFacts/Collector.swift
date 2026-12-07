@@ -12,7 +12,7 @@ final class Collector: SyntaxVisitor {
     private(set) var imports: [Import] = []
     private(set) var hasTopLevelCode = false
     private(set) var selectors: [Range<Position>] = []
-    private(set) var unnamedCallees: [Position] = []
+    private(set) var sugaredTypeCalls: [SugaredTypeCall] = []
     private(set) var memberNames: [Position] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
@@ -292,7 +292,8 @@ final class Collector: SyntaxVisitor {
                     type: nil,
                     typeNames: [],
                     specifiers: [],
-                    isWrapped: false)
+                    isWrapped: false,
+                    arity: .one)
             ]
         }
         return open(
@@ -434,7 +435,9 @@ final class Collector: SyntaxVisitor {
                 type: parameter.type.withoutSpecifiers.trimmedDescription,
                 typeNames: parameter.type.names,
                 specifiers: parameter.type.specifiers,
-                isWrapped: !parameter.attributes.isEmpty)
+                isWrapped: !parameter.attributes.isEmpty,
+                arity: parameter.ellipsis != nil || parameter.type.withoutSpecifiers.is(PackExpansionTypeSyntax.self)
+                    ? .any : parameter.defaultValue != nil ? .oneOrNone : .one)
         }
     }
 
@@ -451,7 +454,8 @@ final class Collector: SyntaxVisitor {
                 type: parameter.type.withoutSpecifiers.trimmedDescription,
                 typeNames: parameter.type.names,
                 specifiers: parameter.type.specifiers,
-                isWrapped: false)
+                isWrapped: false,
+                arity: parameter.defaultValue != nil ? .oneOrNone : .one)
         }
     }
 
@@ -478,10 +482,30 @@ final class Collector: SyntaxVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let callee = node.calledExpression
-        if !callee.is(DeclReferenceExprSyntax.self), !callee.is(MemberAccessExprSyntax.self) {
-            unnamedCallees.append(locations.position(callee.positionAfterSkippingLeadingTrivia))
+        if let access = callee.as(MemberAccessExprSyntax.self),
+            access.declName.baseName.tokenKind == .keyword(.`init`)
+        {
+            if let type = access.base?.unparenthesized, let (sugar, wrapped) = type.sugar {
+                addSugaredTypeCall(type, sugar, wrapped, arguments: nil)
+            }
+        } else if let (sugar, wrapped) = callee.unparenthesized.sugar {
+            let arguments =
+                node.arguments.map { SugaredTypeCall.Argument.labeled($0.label?.name) }
+                + (node.trailingClosure == nil ? [] : [.trailingClosure])
+                + node.additionalTrailingClosures.map { .labeled($0.label.boundName) }
+            addSugaredTypeCall(callee.unparenthesized, sugar, wrapped, arguments: arguments)
         }
         return .visitChildren
+    }
+
+    private func addSugaredTypeCall(
+        _ type: ExprSyntax, _ sugar: SugaredTypeCall.Sugar, _ wrapped: ExprSyntax,
+        arguments: [SugaredTypeCall.Argument]?
+    ) {
+        sugaredTypeCalls.append(
+            SugaredTypeCall(
+                position: locations.position(type.positionAfterSkippingLeadingTrivia), sugar: sugar,
+                wrappedType: wrapped.typeNamePosition.map { locations.position($0) }, arguments: arguments))
     }
 
     // MARK: Members
@@ -701,5 +725,60 @@ extension TypeSyntax {
     /// The type less the specifiers and attributes written before it.
     fileprivate var withoutSpecifiers: TypeSyntax {
         self.as(AttributedTypeSyntax.self)?.baseType ?? self
+    }
+}
+
+extension ExprSyntax {
+    /// The expression inside any parentheses around it.
+    fileprivate var unparenthesized: ExprSyntax {
+        guard let tuple = self.as(TupleExprSyntax.self), tuple.elements.count == 1, let only = tuple.elements.first,
+            only.label == nil
+        else {
+            return self
+        }
+        return only.expression.unparenthesized
+    }
+
+    /// For a type written in sugar, as `T?`, `[T]` or `[K: V]`: the sugar, and the type it wraps first.
+    fileprivate var sugar: (SugaredTypeCall.Sugar, wrapped: ExprSyntax)? {
+        if let optional = self.as(OptionalChainingExprSyntax.self) {
+            return (.optional, optional.expression)
+        }
+        if let array = self.as(ArrayExprSyntax.self), array.elements.count == 1, let element = array.elements.first {
+            return (.array, element.expression)
+        }
+        if let dictionary = self.as(DictionaryExprSyntax.self), case .elements(let elements) = dictionary.content,
+            elements.count == 1, let element = elements.first
+        {
+            return (.dictionary, element.key)
+        }
+        return nil
+    }
+
+    /// Where the index records a reference to the declaration the type this expression writes names, or to the first
+    /// type it wraps: the last name of a name, of a qualified name or of a generic type's name, and inside sugar or a
+    /// tuple type, its first type's; `nil` for an expression that writes no type by name.
+    fileprivate var typeNamePosition: AbsolutePosition? {
+        let expression = unparenthesized
+        if let reference = expression.as(DeclReferenceExprSyntax.self), reference.argumentNames == nil {
+            switch reference.baseName.tokenKind {
+            case .identifier, .keyword(.Self):
+                return reference.baseName.positionAfterSkippingLeadingTrivia
+            default:
+                return nil
+            }
+        }
+        if let access = expression.as(MemberAccessExprSyntax.self), access.base?.typeNamePosition != nil,
+            case .identifier = access.declName.baseName.tokenKind
+        {
+            return access.declName.baseName.positionAfterSkippingLeadingTrivia
+        }
+        if let generic = expression.as(GenericSpecializationExprSyntax.self) {
+            return generic.expression.typeNamePosition
+        }
+        if let (_, wrapped) = expression.sugar {
+            return wrapped.typeNamePosition
+        }
+        return expression.as(TupleExprSyntax.self)?.elements.first?.expression.typeNamePosition
     }
 }

@@ -142,7 +142,8 @@ struct UnusedParameters {
     /// and the calls an attribute of its type makes show; its operator's fixity fixes how many operands it takes; or
     /// code passes it as a value, whose type the receiver decides. A `#selector` names a method without fixing its
     /// parameters: the selector changes with them. The store records a call through a type written in sugar, as
-    /// `[Int](repeating: 0, count: 2)`, as a reference to the initializer at the type, without the call role.
+    /// `[Int](repeating: 0, count: 2)` or `[Int].init(repeating: 0, count: 2)`, as a reference to the initializer at
+    /// the type, without the call role.
     private static func signaturesFixedElsewhere(_ codebase: Codebase) -> [Bool] {
         let model = codebase.model
         var fixed = [Bool](repeating: false, count: model.symbols.count)
@@ -177,7 +178,8 @@ struct UnusedParameters {
             let position = reference.location.position
             let isTakenAsValue = file.map { file in
                 let facts = codebase.files[file]
-                return !facts.selectors.contains { $0.contains(position) } && !facts.unnamedCallees.contains(position)
+                return !facts.selectors.contains { $0.contains(position) }
+                    && !facts.sugaredTypeCalls.contains { $0.position == position }
             }
             if isTakenAsValue != false {
                 fixed[reference.target] = true

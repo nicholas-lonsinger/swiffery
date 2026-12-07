@@ -12,7 +12,8 @@ typealias FileID = Int
 /// A symbol is any declaration a non-system record defines or names. Only the Swift declarations first-party records
 /// define are *defined* here; every other symbol — a system or package declaration, one written in another language,
 /// or one a record outside the first-party files defines — is outside the analyzed code. The uses every non-system
-/// record makes count, whoever defines what they use.
+/// record makes count, whoever defines what they use, and so do the references the store leaves out that the source
+/// shows, once `Codebase` adds them.
 struct StoreModel {
     struct Symbol {
         let info: IndexSymbol
@@ -46,7 +47,7 @@ struct StoreModel {
         }
     }
 
-    struct Location {
+    struct Location: Hashable {
         let record: RecordID
         let line: Int
         let column: Int
@@ -300,6 +301,18 @@ struct StoreModel {
         }
         if keepingNames {
             records[recordID].names = names
+        }
+    }
+
+    /// Adds a reference to `target` that the store does not record, at `location`, written in `user`, or outside every
+    /// declaration when it is `nil`.
+    mutating func addReference(to target: SymbolID, at location: Location, by user: SymbolID?) {
+        if let user {
+            uses.append(Use(user: user, target: target, location: location))
+            records[location.record].names?.related.insert(target)
+        } else {
+            unattributedReferences.append(Reference(target: target, location: location))
+            records[location.record].names?.unrelated.append((target, location.position))
         }
     }
 

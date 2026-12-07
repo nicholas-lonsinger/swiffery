@@ -54,8 +54,8 @@ struct Codebase {
     }
 
     /// - Throws: `ScanError` when a file does not declare what the store defines in it.
-    init(model: StoreModel, files: [FileFacts]) throws {
-        self.model = model
+    init(model: StoreModel, files: [FileFacts], loading: Loading) throws {
+        var model = model
         self.files = files
         let declarationsByName = files.map { facts in
             Dictionary(
@@ -80,6 +80,8 @@ struct Codebase {
         }
         self.declarations = declarations
         self.definedAt = definedAt
+        model.addSugaredTypeCalls(files, declarations, loading)
+        self.model = model
 
         var uses = model.uses
         var unattributedReferences: [StoreModel.Reference] = []
