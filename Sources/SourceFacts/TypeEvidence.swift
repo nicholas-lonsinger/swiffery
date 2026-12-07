@@ -42,8 +42,9 @@ public struct MemberName: Sendable, Hashable, Codable {
 
     /// How the code reaches the member.
     public enum Access: Sendable, Hashable, Codable {
-        /// After the `.` at `dot`, on a value of the type `base` shows. Where a `@dynamicMemberLookup` subscript
-        /// taking a key path reaches the member, the index records the subscript at the `.`.
+        /// After the `.` at `dot`, on a value of the type `base` shows, or in a type, on that type. Where a
+        /// `@dynamicMemberLookup` subscript taking a key path reaches the member, the index records the subscript at
+        /// the `.`.
         case dot(Position, base: TypeEvidence)
         /// In a key path's property component, on a value of the type `base` shows. The index records no
         /// `@dynamicMemberLookup` subscript a component goes through.

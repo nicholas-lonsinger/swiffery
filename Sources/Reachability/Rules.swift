@@ -52,9 +52,11 @@ enum Rules {
     /// compile without its witness, and a subclass that overrides an initializer inherits its superclass's convenience
     /// initializers only while it overrides each designated one.
     ///
-    /// A member written `override` does not compile without the member it overrides, and keeps alive each base in a
-    /// type of its own type's kind: a class's member for a class's, a protocol's for a protocol's, and not a
-    /// requirement it witnesses. An initializer written `required` alone compiles without the one it overrides.
+    /// A member written `override` does not compile without the member it overrides, nor does one a macro's expansion
+    /// writes, which overrides a class's member only where written `override`, and an initializer the compiler writes
+    /// for a subclass to inherit one does not exist without it: each keeps alive each base in a type of its own type's
+    /// kind, a class's member for a class's, a protocol's for a protocol's, and not a requirement it witnesses. An
+    /// initializer written `required` alone compiles without the one it overrides.
     static func overridesAndWitnesses(_ codebase: Codebase, into graph: inout RetentionGraph) {
         let model = codebase.model
         func typeKind(_ symbol: SymbolID) -> SymbolKind? {
@@ -63,9 +65,11 @@ enum Rules {
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             let type = model.enclosingType(of: id)
             let isInitializer = symbol.info.kind == .constructor
-            let isWrittenOverride = codebase.declarations[id].contains { declaration in
-                declaration.modifiers.contains { $0.name == "override" }
-            }
+            let needsBases =
+                symbol.isImplicit
+                || codebase.declarations[id].contains { declaration in
+                    declaration.modifiers.contains { $0.name == "override" }
+                }
             for base in symbol.bases {
                 let purpose: RetentionGraph.Purpose =
                     !isInitializer && isClassMember(base, model) ? .running : .compiling
@@ -74,7 +78,7 @@ enum Rules {
                 } else {
                     graph.keep(id, aliveWith: base, for: purpose)
                 }
-                if isWrittenOverride, let kind = typeKind(id), typeKind(base) == kind {
+                if needsBases, let kind = typeKind(id), typeKind(base) == kind {
                     graph.keep(base, aliveWith: id, for: .compiling)
                 }
             }
@@ -155,9 +159,10 @@ enum Rules {
         return model.enclosingType(of: base).map { model.symbols[$0].info.kind == .class } ?? false
     }
 
-    /// A class's initializer runs one of its superclass's. One the compiler synthesizes to inherit an initializer runs
-    /// the one it overrides. One written in the class that calls neither `super.init` nor `self.init` runs the
-    /// superclass's `init()` through the `super.init()` the compiler inserts, which the store does not record.
+    /// A class's initializer runs one of its superclass's. One written in the class that calls neither `super.init` nor
+    /// `self.init` runs the superclass's `init()` through the `super.init()` the compiler inserts, which the store does
+    /// not record; one the compiler synthesizes to inherit an initializer runs the one it overrides, which
+    /// `overridesAndWitnesses` keeps.
     ///
     /// A class declared in a body holds no symbol, and neither do its initializers, so the store records no call of
     /// one: the declaration around it, which the reference to its superclass is attributed to, keeps alive every
@@ -176,17 +181,13 @@ enum Rules {
             }
         }
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .constructor {
-            guard let type = model.enclosingType(of: id), let superclass = model.superclass(of: type) else {
+            guard let type = model.enclosingType(of: id), let superclass = model.superclass(of: type),
+                codebase.declarations[id].contains(where: { !$0.delegates })
+            else {
                 continue
             }
-            if symbol.isImplicit {
-                for base in symbol.bases where model.symbols[base].parent == superclass {
-                    graph.keep(base, aliveWith: id, for: .compiling)
-                }
-            } else if codebase.declarations[id].contains(where: { !$0.delegates }) {
-                for initializer in argumentlessInitializers[superclass, default: []] {
-                    graph.keep(initializer, aliveWith: id, for: .compiling)
-                }
+            for initializer in argumentlessInitializers[superclass, default: []] {
+                graph.keep(initializer, aliveWith: id, for: .compiling)
             }
         }
 

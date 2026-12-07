@@ -396,34 +396,6 @@ struct StoreModel {
         }
         return associatedTypes
     }
-
-    /// The associated types a reference to a type witness the compiler infers may be of, by the symbol the store
-    /// records the reference to. Code that names an inferred witness, as `Type.Name` or as `Name` in the type's own
-    /// code, refers to a typealias no record defines, whose USR is the USR of the type declaring the conformance, which
-    /// for a subclass is its superclass's, followed by the mangled name: it may be of each associated type of that
-    /// name of a protocol the longest type its USR starts with conforms to.
-    func inferredTypeWitnesses() -> [SymbolID: [SymbolID]] {
-        let associatedTypes = associatedTypes()
-        let conformances = Conformances(self)
-        var named: [SymbolID: [SymbolID]] = [:]
-        for (id, symbol) in symbols.enumerated()
-        where !symbol.isDefined && symbol.info.kind == .typealias && symbol.info.subkind == .none {
-            let usr = symbol.info.usr
-            let type = usr.indices.reversed().lazy.compactMap { self.symbolIDs[String(usr[..<$0])] }.first {
-                [.struct, .class, .enum].contains(self.symbols[$0].info.kind)
-            }
-            guard let type else {
-                continue
-            }
-            for protocolID in conformances.protocols(of: type) {
-                for associatedType in associatedTypes[protocolID, default: []]
-                where symbols[associatedType].info.name == symbol.info.name {
-                    named[id, default: []].append(associatedType)
-                }
-            }
-        }
-        return named
-    }
 }
 
 extension StoreModel.Names {

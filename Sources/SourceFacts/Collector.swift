@@ -535,18 +535,37 @@ final class Collector: SyntaxVisitor {
         return .visitChildren
     }
 
+    override func visit(_ node: MemberTypeSyntax) -> SyntaxVisitorContinueKind {
+        memberNames.append(
+            MemberName(
+                position: locations.position(of: node.name), name: node.name.name,
+                access: .dot(locations.position(of: node.period), base: node.baseType.evidence(locations))))
+        return .visitChildren
+    }
+
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        guard unboundNames.contains(node.id) else {
-            return .visitChildren
+        if unboundNames.contains(node.id) {
+            addUnqualifiedMemberName(node.baseName.name, at: locations.memberPosition(node))
         }
+        return .visitChildren
+    }
+
+    override func visit(_ node: IdentifierTypeSyntax) -> SyntaxVisitorContinueKind {
+        if unboundNames.contains(node.id) {
+            addUnqualifiedMemberName(node.name.name, at: locations.position(of: node.name))
+        }
+        return .visitChildren
+    }
+
+    /// Adds a name written unqualified where it may name a member of a type it is written in.
+    private func addUnqualifiedMemberName(_ name: String, at position: Position) {
         let types = enclosing.reversed().filter { declarations[$0].kind.declaresMembers }
         if !types.isEmpty {
             memberNames.append(
                 MemberName(
-                    position: locations.memberPosition(node), name: node.baseName.name,
+                    position: position, name: name,
                     access: .unqualified(in: types.map { declarations[$0].namePosition })))
         }
-        return .visitChildren
     }
 
     // MARK: Imports
