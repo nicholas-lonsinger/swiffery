@@ -1,16 +1,78 @@
 import ArgumentParser
+import Foundation
 import IndexStoreReader
 import Reachability
 
 @main
-struct Swiffery: AsyncParsableCommand {
+struct Swiffery: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Find unused Swift code from what an index store and the sources it compiled record.",
+        discussion: """
+            Exits 0 when the command ran and printed a report that lists nothing, or no report; 1 when it printed one \
+            that lists something, in any section; 2 when it could not run.
+            """,
         subcommands: [ScanCommand.self, CombineCommand.self])
+
+    static func main() async {
+        let status: ExitStatus
+        do {
+            var command = try parseAsRoot()
+            if let subcommand = command as? any Subcommand {
+                let outcome = try await subcommand.outcome()
+                if case .report(let report) = outcome {
+                    print(report, terminator: "")
+                }
+                status = outcome.status
+            } else {
+                // ArgumentParser's help subcommand, or this command with no subcommand: both print help.
+                try command.run()
+                status = .ran
+            }
+        } catch {
+            let message = fullMessage(for: error)
+            if exitCode(for: error).isSuccess {
+                print(message)
+                status = .ran
+            } else {
+                FileHandle.standardError.write(Data((message + "\n").utf8))
+                status = .couldNotRun
+            }
+        }
+        exit(withError: ExitCode(status.rawValue))
+    }
+}
+
+/// The status `swiffery` exits with.
+enum ExitStatus: Int32 {
+    /// It ran, and printed a report that lists nothing, or no report.
+    case ran = 0
+    /// It ran, and printed a report that lists something.
+    case listed = 1
+    case couldNotRun = 2
+}
+
+/// What a subcommand that ran produced.
+enum Outcome {
+    /// A report to print.
+    case report(Report)
+    /// A verdict file, written.
+    case verdictFile
+
+    var status: ExitStatus {
+        switch self {
+        case .report(let report): report.findings.isEmpty ? .ran : .listed
+        case .verdictFile: .ran
+        }
+    }
+}
+
+/// A subcommand, which `Swiffery.main` runs.
+protocol Subcommand: ParsableCommand {
+    func outcome() async throws -> Outcome
 }
 
 extension Swiffery {
-    struct ScanCommand: AsyncParsableCommand {
+    struct ScanCommand: Subcommand {
         static let configuration = CommandConfiguration(
             commandName: "scan",
             abstract: """
@@ -52,23 +114,33 @@ extension Swiffery {
         @Option(
             name: .customLong("verdicts"),
             help: """
-                A file to write everything the scan judged to, with its verdict, for swiffery combine; --exclude \
-                leaves nothing out of it. The report is printed as well.
+                A file to write everything the scan judged to, with its verdict, for swiffery combine, in place of \
+                printing the report: swiffery combine with this file alone prints it. Not with --exclude, which \
+                swiffery combine takes instead.
                 """)
         var verdictsPath: String?
 
-        func run() async throws {
+        func validate() throws {
+            if verdictsPath != nil, !excludedPaths.isEmpty {
+                throw ValidationError("--exclude leaves nothing out of a verdict file: give it to swiffery combine")
+            }
+        }
+
+        func outcome() async throws -> Outcome {
             let library = try indexStoreLibrary.map(IndexStoreLibrary.init(path:)) ?? IndexStoreLibrary()
             let tree = try SourceTree(root: root)
             let excluded = try excludedPaths.map { try Glob($0, in: tree) }
             let contents = try library.readStore(at: indexStore, includingSystemRecords: false)
             let verdicts = try await Verdicts(scanning: contents, tree: tree, testModules: Set(testModules))
-            try verdictsPath.map(verdicts.write(to:))
-            print(verdicts.report(excluding: excluded), terminator: "")
+            guard let verdictsPath else {
+                return .report(verdicts.report(excluding: excluded))
+            }
+            try verdicts.write(to: verdictsPath)
+            return .verdictFile
         }
     }
 
-    struct CombineCommand: ParsableCommand {
+    struct CombineCommand: Subcommand {
         static let configuration = CommandConfiguration(
             commandName: "combine",
             abstract: """
@@ -101,14 +173,14 @@ extension Swiffery {
         @Argument(help: "The verdict files, of scans of one checkout whose roots were the same directory of it.")
         var verdictFiles: [String]
 
-        func run() throws {
+        func outcome() throws -> Outcome {
             let excluded = try excludedPaths.map { pattern in
                 guard let glob = Glob(rootRelative: pattern) else {
                     throw ValidationError("--exclude takes a pattern relative to the scans' root: \(pattern)")
                 }
                 return glob
             }
-            print(try Verdicts(combining: verdictFiles).report(excluding: excluded), terminator: "")
+            return .report(try Verdicts(combining: verdictFiles).report(excluding: excluded))
         }
     }
 }

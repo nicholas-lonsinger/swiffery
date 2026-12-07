@@ -70,7 +70,7 @@ struct ScanTests {
             "\(title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
         }
         #expect(
-            fixture.scan.report()
+            fixture.scan.report().description
                 == [
                     section("Unused", .unused),
                     section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
@@ -92,7 +92,7 @@ struct ScanTests {
         let tree = try SourceTree(root: fixture.root)
         let excluded = fixture.scan.report(excluding: [
             try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree),
-        ])
+        ]).description
         let kept = fixture.scan.findings.filter {
             !$0.path.hasPrefix("Library/") && $0.path != "TestSupport/Fakes.swift"
         }
