@@ -83,8 +83,10 @@ extension Swiffery {
                 compile, waits until a scan has compiled that code. A public or open is reported when a scan judged \
                 it and no scan's rules keep it, with the rules of every scan applied together. An ignore directive on \
                 declarations or a file is superfluous when, were it the only directive, every scan's verdicts and \
-                rules applied together would report the same; any other directive, only when every scan that judged \
-                it finds it superfluous. Files of scans that read one path with different contents are refused.
+                rules applied together would report the same; one on an import, or a name of an ignore:parameters \
+                directive, when with the directives on declarations and files and no other, every scan's verdicts \
+                would report the same without it. Files of scans that read one path with different contents are \
+                refused.
                 """)
 
         @Option(

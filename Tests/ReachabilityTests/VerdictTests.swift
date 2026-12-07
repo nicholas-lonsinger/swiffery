@@ -279,15 +279,14 @@ private struct GeneratedBuild {
     /// For what ships and for everything compiled, rules over declarations' places and others', as `KeepRules` holds
     /// them unsimplified.
     var declarationRules: (shipping: KeepRules, anywhere: KeepRules)
-    var parameters: [PathPosition: Need]
-    var imports: [PathPosition: Need]
+    var needs: Needs
     var directives: Raises
     var ignored: [IgnoreSite: Raises]
+    var exempted: [IgnoreSite: Needs]
     var keywords: [PathPosition: PublicKeyword]
     var keywordRules: [Set<PathPosition>: Set<PathPosition>]
     var keywordsUntilCompiled: [Set<PathPosition>: Set<PathPosition>]
     var ignoredKeywords: [IgnoreSite: Set<PathPosition>]
-    var ignores: [IgnoreSite: IgnoreVerdict]
     var notes: Set<Note>
 
     var verdicts: Verdicts {
@@ -307,12 +306,12 @@ private struct GeneratedBuild {
             },
             declarationRules: DeclarationRules(
                 shipping: declarationRules.shipping.simplified(), anywhere: declarationRules.anywhere.simplified()),
-            parameters: parameters, imports: imports, directives: directives, ignored: ignored,
+            needs: needs, directives: directives, ignored: ignored, exempted: exempted,
             publicKeywords: PublicKeywords(
                 judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled),
                 ignored: ignoredKeywords
             ).simplified(),
-            ignores: ignores, notes: notes)
+            notes: notes)
     }
 }
 
@@ -323,8 +322,9 @@ private struct GeneratedBuild {
 /// within that type; a parameter or an import every build's verdicts and directives together show unneeded; a keyword
 /// some build judged that is outside the least set every build's rules hold of, given what is unused and compiled and
 /// what ignores cover; an ignore on declarations some build judged that, were it the only directive, would change no
-/// section and keep no keyword some build judged; and any other ignore every build that judged it calls superfluous,
-/// unless, were it the only ignore, it would keep a keyword some build judged.
+/// section, parameter or import and keep no keyword some build judged; and a directive on an import or a parameter's
+/// name some build judged that, with every build's ignores on declarations and no other directive, would change no
+/// parameter or import.
 private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     let compiled = builds.reduce(into: Set<PathPosition>()) { $0.formUnion($1.compiledClauses) }
     // How alive each place is in what ships and in everything compiled: no clause any build compiled leaves anything
@@ -458,15 +458,23 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
         let isVetoed = needs.contains { $0 == .needed || $0 == .notJudged }
         return !isVetoed && mayNeed.isSubset(of: compiled) ? subjects.min() : nil
     }
-    typealias Needs = [PathPosition: Need]
-    let needKinds: [(Finding.Kind, KeyPath<GeneratedBuild, Needs>, KeyPath<Raises, Needs>)] = [
-        (.unusedParameter, \.parameters, \.parameters), (.unusedImport, \.imports, \.imports),
+    let needKinds: [(Finding.Kind, KeyPath<Needs, [PathPosition: Need]>)] = [
+        (.unusedParameter, \.parameters), (.unusedImport, \.imports),
     ]
+    // What every build shows at `place` with no directive, and what each of `raises` raises there.
     func needs(
-        at place: PathPosition, _ unraised: KeyPath<GeneratedBuild, Needs>, _ raised: KeyPath<Raises, Needs>,
-        raisedBy raises: [Raises]
+        at place: PathPosition, _ kind: KeyPath<Needs, [PathPosition: Need]>, raisedBy raises: [Needs]
     ) -> [Need] {
-        builds.compactMap { $0[keyPath: unraised][place] } + raises.compactMap { $0[keyPath: raised][place] }
+        (builds.map(\.needs) + raises).compactMap { $0[keyPath: kind][place] }
+    }
+    // Whether `raises` change what the report lists of a parameter or an import that `base` raises.
+    func changesNeeds(_ raises: [Needs], over base: [Needs]) -> Bool {
+        needKinds.contains { _, kind in
+            Set(raises.flatMap { $0[keyPath: kind].keys }).contains { place in
+                reported(needs(at: place, kind, raisedBy: base))
+                    != reported(needs(at: place, kind, raisedBy: base + raises))
+            }
+        }
     }
 
     let reportedSections = sections(raisedBy: builds.map(\.directives))
@@ -475,10 +483,11 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     where !section.within.contains(where: { reportedSections[$0]?.kind == section.kind }) {
         findings.append(Finding(section.kind, at: place, subject: section.subject))
     }
-    for (kind, unraised, raised) in needKinds {
-        let places = Set(builds.flatMap { Array($0[keyPath: unraised].keys) + $0.directives[keyPath: raised].keys })
-        for place in places {
-            if let subject = reported(needs(at: place, unraised, raised, raisedBy: builds.map(\.directives))) {
+    let ignoredNeeds = builds.map(\.directives.needs)
+    let everyDirective = ignoredNeeds + builds.flatMap(\.exempted.values)
+    for (kind, path) in needKinds {
+        for place in Set((builds.map(\.needs) + everyDirective).flatMap { $0[keyPath: path].keys }) {
+            if let subject = reported(needs(at: place, path, raisedBy: everyDirective)) {
                 findings.append(Finding(kind, at: place, subject: subject))
             }
         }
@@ -522,18 +531,14 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     let unignoredSections = sections(raisedBy: []).mapValues(\.kind)
     for site in Set(builds.flatMap(\.ignored.keys)) where !keepsKeyword(site) {
         let raises = builds.compactMap { $0.ignored[site] }
-        let changesNeeds = needKinds.contains { _, unraised, raised in
-            Set(raises.flatMap { $0[keyPath: raised].keys }).contains { place in
-                reported(needs(at: place, unraised, raised, raisedBy: []))
-                    != reported(needs(at: place, unraised, raised, raisedBy: raises))
-            }
-        }
-        if sections(raisedBy: raises).mapValues(\.kind) == unignoredSections, !changesNeeds {
+        if sections(raisedBy: raises).mapValues(\.kind) == unignoredSections,
+            !changesNeeds(raises.map(\.needs), over: [])
+        {
             findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
         }
     }
-    for site in Set(builds.flatMap(\.ignores.keys))
-    where builds.allSatisfy({ ($0.ignores[site] ?? .superfluous) == .superfluous }) && !keepsKeyword(site) {
+    for site in Set(builds.flatMap(\.exempted.keys))
+    where !changesNeeds(builds.compactMap { $0.exempted[site] }, over: ignoredNeeds) {
         findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
     }
     return findings.sorted()
@@ -611,10 +616,11 @@ extension SeededGenerator {
         func value(_: PathPosition) -> Aliveness<PathPosition> {
             pick([.alive, .undecided(by: some(clauses, most: 2).union([pick(clauses)]))])
         }
+        func needs() -> Needs {
+            Needs(parameters: entries({ pick(declared) }, need), imports: entries({ pick(declared) }, need))
+        }
         func raises() -> Raises {
-            Raises(
-                shipping: entries({ pick(ruled) }, value), anywhere: entries({ pick(ruled) }, value),
-                parameters: entries({ pick(declared) }, need), imports: entries({ pick(declared) }, need))
+            Raises(shipping: entries({ pick(ruled) }, value), anywhere: entries({ pick(ruled) }, value), needs: needs())
         }
         return GeneratedBuild(
             compiledClauses: some(clauses, most: 3),
@@ -630,10 +636,14 @@ extension SeededGenerator {
                 }
             },
             declarationRules: (declarationRules(), declarationRules()),
-            parameters: entries({ pick(declared) }, need),
-            imports: entries({ pick(declared) }, need),
+            needs: needs(),
             directives: raises(),
             ignored: entries({ IgnoreSite(place: pick(declared), subject: "// swiffery:ignore") }) { _ in raises() },
+            exempted: entries({
+                IgnoreSite(
+                    place: pick(declared),
+                    subject: pick(["// swiffery:ignore - import", "parameter 'a' in // swiffery:ignore:parameters a"]))
+            }) { _ in needs() },
             keywords: entries({ pick(keywords) }) { _ in
                 PublicKeyword(
                     subject: pick(["public struct 'S'", "open class 'C'"]), declarations: some(declared, most: 2))
@@ -645,11 +655,6 @@ extension SeededGenerator {
             ignoredKeywords: entries({ IgnoreSite(place: pick(declared), subject: "// swiffery:ignore") }) { _ in
                 some(keywords, most: 2).union([pick(keywords)])
             },
-            ignores: entries({
-                IgnoreSite(
-                    place: pick(declared),
-                    subject: pick(["// swiffery:ignore - import", "parameter 'a' in // swiffery:ignore:parameters a"]))
-            }) { _ in pick([IgnoreVerdict.superfluous, .needed]) },
             notes: Set(
                 entries({
                     Note(

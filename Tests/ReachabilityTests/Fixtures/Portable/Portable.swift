@@ -53,3 +53,10 @@ public struct Twin {}
 extension Twin {
     public func unusedInEitherTwin() {} // expect right: unused instance method 'unusedInEitherTwin()' // expect combined: unused instance method 'unusedInEitherTwin()'
 }
+
+// A tool both builds compile calls it on the right, and a function of its own on the left.
+#if RIGHT
+public func platformHelper() -> Int {
+    1
+}
+#endif
