@@ -7,9 +7,11 @@ public indirect enum TypeEvidence: Sendable, Hashable, Codable {
     case tuple([TupleElement])
     case optional(TypeEvidence)
     case array(TypeEvidence)
-    /// A type written by its name, where the index records a reference to the declaration it names.
+    /// A type written by its name, where the index records a reference to the declaration it names: the last name of a
+    /// qualified name, generic arguments aside.
     case named(Position)
-    /// The written type of the variable or property the index records a reference to here.
+    /// The type of the value named here, where the index records a reference to what it names: a variable's or
+    /// property's written type, or a type named as the value its static members are named on.
     case variable(at: Position)
     /// The written result type of the function or method the index records a reference to here.
     case result(at: Position)
@@ -20,6 +22,8 @@ public indirect enum TypeEvidence: Sendable, Hashable, Codable {
     case unwrapped(TypeEvidence)
     /// The element type of an array of this type.
     case element(TypeEvidence)
+    /// The type of this type, `T.Type`.
+    case metatype(TypeEvidence)
     /// A type the source does not show.
     case unknown
 
@@ -60,8 +64,14 @@ extension TypeSyntax {
         if let attributed = self.as(AttributedTypeSyntax.self) {
             return attributed.baseType.evidence(locations)
         }
-        if let identifier = self.as(IdentifierTypeSyntax.self), identifier.genericArgumentClause == nil {
+        if let identifier = self.as(IdentifierTypeSyntax.self) {
             return .named(locations.position(of: identifier.name))
+        }
+        if let member = self.as(MemberTypeSyntax.self) {
+            return .named(locations.position(of: member.name))
+        }
+        if let metatype = self.as(MetatypeTypeSyntax.self), metatype.metatypeSpecifier.tokenKind == .keyword(.Type) {
+            return .metatype(metatype.baseType.evidence(locations))
         }
         return .unknown
     }

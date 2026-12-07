@@ -42,9 +42,9 @@ struct ImportUse {
         /// The file declares an `@main` type, whose `main()` can come from a protocol extension the store records
         /// no use of.
         case entryPoint
-        /// The file names a member where the store records no occurrence, as it records none of some members the
-        /// compiler synthesizes, other than an element of a tuple whose type the source writes: the store does not show
-        /// which module the member comes from.
+        /// The file names a member where the store records no occurrence, as it records none of the members the
+        /// compiler synthesizes, on a value whose type the source does not write or of a class the store does not show
+        /// every superclass of: the store does not show which module the member comes from.
         case unrecordedMember
         /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
         /// cross-import overlay is: the store does not show which of the file's imports brings it.
@@ -127,11 +127,10 @@ struct ImportUse {
         let loadable = loading.loadable(by: file)
         let provided = Set(sources.modules[file].map { modules.model.modules[$0] })
             .union(loading.importedModules[file].joined().flatMap(modules.provided(byName:)))
-        if uses.named[file].contains(where: { symbol in
-            let definers = uses.definers[symbol]
-            let seen = codebase.model.isMember(symbol) ? loadable : provided
-            return !definers.isEmpty && modules.read.isSuperset(of: definers)
-                && !definers.contains { seen.contains(modules.model.modules[$0]) }
+        if uses.used[file].contains(where: { use in
+            let seen = use.isMember ? loadable : provided
+            return modules.read.isSuperset(of: use.definers)
+                && !use.definers.contains { seen.contains(modules.model.modules[$0]) }
         }) {
             return .unseenLoad
         }
@@ -178,43 +177,32 @@ struct Sources {
     }
 }
 
-/// What each source file names, as its records show, and the modules that define each symbol.
+/// What each source file uses, as its records show and as the members it names where they record nothing, and the
+/// modules that define each symbol.
 private struct Uses {
+    /// A declaration a file uses: the modules one of which defines it, and whether it is a member, which without
+    /// `MemberImportVisibility` is visible wherever its module is loaded.
+    struct Use: Hashable {
+        let definers: Set<ModuleID>
+        let isMember: Bool
+    }
+
     /// For each symbol, the modules whose records define it.
     ///
     /// A symbol the compiler synthesizes is defined nowhere, and is taken to be defined by the module its USR names
     /// first, the module of the type it belongs to; a module is defined by itself.
     let definers: [[ModuleID]]
-    /// For each file, the symbols its records' occurrences name, and relate them to, outside its imports.
-    let named: [Set<SymbolID>]
-    /// For each first-party file, whether it names a member where none of its records holds an occurrence, other than
-    /// an element of a tuple whose type the source writes.
+    /// For each file, what its records' occurrences name, and relate them to, outside its imports, and the members it
+    /// names where they record nothing; none that no module the store records defines.
+    let used: [Set<Use>]
+    /// For each first-party file, whether it names a member where none of its records holds an occurrence whose
+    /// declaring modules `WrittenTypes` does not show.
     let hasUnrecordedMember: [Bool]
 
     init(_ codebase: Codebase, _ sources: Sources) {
         let model = codebase.model
-        var named = [Set<SymbolID>](repeating: [], count: sources.facts.count)
-        for (recordID, record) in model.records.enumerated() {
-            guard let file = sources.fileOfRecord[recordID], let names = record.names else {
-                continue
-            }
-            let imports = sources.facts[file].imports
-            named[file].formUnion(names.related)
-            for (symbol, position) in names.unrelated where !imports.contains(where: { $0.range.contains(position) }) {
-                named[file].insert(symbol)
-            }
-        }
-        self.named = named
-
-        let types = WrittenTypes(codebase)
-        hasUnrecordedMember = codebase.files.indices.map { file in
-            codebase.files[file].memberNames.contains { member in
-                !types.isRecorded(member.position, in: file) && !types.isTupleElement(member, in: file)
-            }
-        }
-
         let moduleIDs = Dictionary(uniqueKeysWithValues: model.modules.enumerated().map { ($1, $0) })
-        definers = model.symbols.map { symbol in
+        let definers = model.symbols.map { symbol in
             guard symbol.definingModules.isEmpty else {
                 return symbol.definingModules
             }
@@ -223,6 +211,41 @@ private struct Uses {
                 ? symbol.info.name : symbol.info.swiftModule
             return module.flatMap { moduleIDs[$0] }.map { [$0] } ?? []
         }
+        self.definers = definers
+        let symbolUses = model.symbols.indices.map { symbol in
+            definers[symbol].isEmpty ? nil : Use(definers: Set(definers[symbol]), isMember: model.isMember(symbol))
+        }
+
+        var used = [Set<Use>](repeating: [], count: sources.facts.count)
+        for (recordID, record) in model.records.enumerated() {
+            guard let file = sources.fileOfRecord[recordID], let names = record.names else {
+                continue
+            }
+            let imports = sources.facts[file].imports
+            used[file].formUnion(names.related.lazy.compactMap { symbolUses[$0] })
+            for (symbol, position) in names.unrelated where !imports.contains(where: { $0.range.contains(position) }) {
+                if let use = symbolUses[symbol] {
+                    used[file].insert(use)
+                }
+            }
+        }
+
+        let types = WrittenTypes(codebase)
+        var hasUnrecordedMember = [Bool](repeating: false, count: codebase.files.count)
+        for file in codebase.files.indices {
+            for member in codebase.files[file].memberNames where !types.isRecorded(member.position, in: file) {
+                guard let declarers = types.declarers(of: member, in: file) else {
+                    hasUnrecordedMember[file] = true
+                    continue
+                }
+                let modules = Set(declarers.flatMap { definers[$0] })
+                if !modules.isEmpty {
+                    used[file].insert(Use(definers: modules, isMember: true))
+                }
+            }
+        }
+        self.used = used
+        self.hasUnrecordedMember = hasUnrecordedMember
     }
 }
 
@@ -334,7 +357,7 @@ private struct Modules {
             return .notJudged(.preconcurrency)
         }
         let provided = modules.reduce(into: Set<ModuleID>()) { $0.formUnion(self.provided(by: $1)) }
-        if uses.named[file].contains(where: { !provided.isDisjoint(with: uses.definers[$0]) }) {
+        if uses.used[file].contains(where: { !provided.isDisjoint(with: $0.definers) }) {
             return .used
         }
         if let fileReason {

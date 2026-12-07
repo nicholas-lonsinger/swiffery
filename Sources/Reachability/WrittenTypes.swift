@@ -1,7 +1,9 @@
+import IndexStoreReader
 import SourceFacts
 
 /// What the first-party files write of the types of the values code names members on, read through the declarations
-/// the store records references to, as far as it tells a labeled tuple's element from a member of a declared type.
+/// the store records references to, as far as it tells which declarations a member the store records nothing at can
+/// belong to.
 ///
 /// The store records nothing where code names a tuple's element, nor where it names a member the compiler synthesizes
 /// for a type of another module, as `rawValue`; what tells the two apart is the type of the value it is named on.
@@ -9,6 +11,8 @@ struct WrittenTypes {
     private let codebase: Codebase
     /// For each file, the symbols the store records a reference to at each position.
     private let referenced: [[Position: [SymbolID]]]
+    /// For each type, the extensions of it that declare a conformance.
+    private let conformingExtensions: [SymbolID: [SymbolID]]
 
     init(_ codebase: Codebase) {
         self.codebase = codebase
@@ -23,6 +27,13 @@ struct WrittenTypes {
             }
         }
         self.referenced = referenced
+        var conformingExtensions: [SymbolID: [SymbolID]] = [:]
+        for (id, symbol) in model.symbols.enumerated() where !symbol.supertypes.isEmpty {
+            if let extended = symbol.extendedType {
+                conformingExtensions[extended, default: []].append(id)
+            }
+        }
+        self.conformingExtensions = conformingExtensions
     }
 
     /// Whether the store records a reference at `position` in `file`.
@@ -30,57 +41,121 @@ struct WrittenTypes {
         referenced[file][position] != nil
     }
 
-    /// Whether `member`, named in `file`, names an element of a tuple whose type the source writes.
-    func isTupleElement(_ member: MemberName, in file: FileID) -> Bool {
-        guard case .tuple(let elements)? = resolved(member.base, in: file)?.type else {
-            return false
+    /// The declarations one of whose modules declares `member`, named in `file` where the store records nothing; `nil`
+    /// where the source does not show.
+    ///
+    /// None for an element of a tuple whose type the source writes. On a value of a struct, class, enum or actor whose
+    /// type the source writes, or on the type itself, the member is one the compiler synthesizes, as the file's records
+    /// reference every member a declaration writes; only the type's own file or an extension declaring a conformance
+    /// makes the compiler synthesize one. So the declarers are the type, the extensions declaring its conformances, and for a
+    /// class the same of each superclass, as far as records the scan reads define them.
+    func declarers(of member: MemberName, in file: FileID) -> Set<SymbolID>? {
+        switch resolved(member.base, in: file) {
+        case .written(.tuple(let elements), _)? where elements.contains(where: { $0.label == member.name }):
+            return []
+        case .nominal(let type)?:
+            return declarers(ofMembersOf: type)
+        default:
+            return nil
         }
-        return elements.contains { $0.label == member.name }
     }
 
-    /// The tuple, optional or array type `evidence` shows, and the file the types it holds are written in; `nil` where
-    /// the source shows no such type.
-    private func resolved(_ evidence: TypeEvidence, in file: FileID) -> (type: TypeEvidence, file: FileID)? {
+    /// `nil` for a class whose superclasses the store may not show all of: one no record the scan reads defines.
+    private func declarers(ofMembersOf type: SymbolID) -> Set<SymbolID>? {
+        let symbols = codebase.model.symbols
+        var declarers: Set<SymbolID> = [type]
+        var pending = [type]
+        while let type = pending.popLast() {
+            declarers.formUnion(conformingExtensions[type, default: []])
+            guard symbols[type].info.kind == .class else {
+                continue
+            }
+            guard !symbols[type].definingModules.isEmpty else {
+                return nil
+            }
+            for supertype in symbols[type].supertypes
+            where symbols[supertype].info.kind == .class && declarers.insert(supertype).inserted {
+                pending.append(supertype)
+            }
+        }
+        return declarers
+    }
+
+    /// A type the source shows: a tuple, optional or array type as written, and the file it is written in; or a
+    /// struct, class, enum or actor.
+    private enum Resolved {
+        case written(TypeEvidence, FileID)
+        case nominal(SymbolID)
+    }
+
+    /// The type `evidence` shows; `nil` where the source shows none `Resolved` holds.
+    private func resolved(_ evidence: TypeEvidence, in file: FileID) -> Resolved? {
         switch evidence {
         case .tuple, .optional, .array:
-            return (evidence, file)
+            return .written(evidence, file)
         case .named(let position):
-            return writtenType(at: position, in: file, of: .typealias)
+            return type(at: position, in: file)
         case .variable(let position):
-            return writtenType(at: position, in: file, of: .variable)
+            return value(at: position, in: file)
         case .result(let position):
             return writtenType(at: position, in: file, of: .function)
         case .member(let base, let name, let position):
             if isRecorded(position, in: file) {
-                return writtenType(at: position, in: file, of: .variable)
+                return value(at: position, in: file)
             }
-            guard let base = resolved(base, in: file), case .tuple(let elements) = base.type,
+            guard case .written(.tuple(let elements), let tupleFile)? = resolved(base, in: file),
                 let element = elements.first(where: { $0.label == name })
             else {
                 return nil
             }
-            return resolved(element.type, in: base.file)
+            return resolved(element.type, in: tupleFile)
         case .unwrapped(let optional):
-            guard let optional = resolved(optional, in: file), case .optional(let wrapped) = optional.type else {
+            guard case .written(.optional(let wrapped), let optionalFile)? = resolved(optional, in: file) else {
                 return nil
             }
-            return resolved(wrapped, in: optional.file)
+            return resolved(wrapped, in: optionalFile)
         case .element(let array):
-            guard let array = resolved(array, in: file), case .array(let element) = array.type else {
+            guard case .written(.array(let element), let arrayFile)? = resolved(array, in: file) else {
                 return nil
             }
-            return resolved(element, in: array.file)
+            return resolved(element, in: arrayFile)
+        case .metatype(let instance):
+            return nominal(resolved(instance, in: file))
         case .unknown:
             return nil
         }
     }
 
+    /// The type named at `position` in `file`: the struct, class, enum or actor the store records a reference to
+    /// there, or the type the typealias it records one to names.
+    private func type(at position: Position, in file: FileID) -> Resolved? {
+        let symbols = Set(referenced[file][position, default: []])
+        if symbols.count == 1, let only = symbols.first,
+            [SymbolKind.struct, .class, .enum].contains(codebase.model.symbols[only].info.kind)
+        {
+            return .nominal(only)
+        }
+        return writtenType(at: position, in: file, of: .typealias)
+    }
+
+    /// The type of the value named at `position` in `file`: the written type of the variable or property the store
+    /// records a reference to there, or a struct, class, enum or actor named as a value, whose static members are
+    /// declared where its instance members are.
+    private func value(at position: Position, in file: FileID) -> Resolved? {
+        nominal(type(at: position, in: file)) ?? writtenType(at: position, in: file, of: .variable)
+    }
+
+    private func nominal(_ type: Resolved?) -> Resolved? {
+        guard case .nominal? = type else {
+            return nil
+        }
+        return type
+    }
+
     /// What the type written for the declaration of `kind` the store records a reference to at `position` in `file`
     /// shows: the store records one symbol there, or one in each of several compilations, and each has one written
     /// declaration, which all agree on the type.
-    private func writtenType(
-        at position: Position, in file: FileID, of kind: Declaration.Kind
-    ) -> (type: TypeEvidence, file: FileID)? {
+    private func writtenType(at position: Position, in file: FileID, of kind: Declaration.Kind) -> Resolved? {
         let model = codebase.model
         // The store records a property's accessor where it records the property.
         let symbols = Set(

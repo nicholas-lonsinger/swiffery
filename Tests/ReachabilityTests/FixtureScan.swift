@@ -154,6 +154,8 @@ struct FixtureScan: Sendable {
             Module(name: "CatalogConformances", directory: "CatalogConformances", role: .library),
             Module(name: "CatalogExports", directory: "CatalogExports", role: .library),
             Module(name: "CatalogFoundation", directory: "CatalogFoundation", role: .library),
+            Module(name: "Almanac", directory: "Almanac", role: .library),
+            Module(name: "AlmanacExtras", directory: "AlmanacExtras", role: .library),
             Module(name: "Reader", directory: "Reader", role: .library),
             Module(name: "ConformanceReader", directory: "ConformanceReader", role: .library),
             Module(name: "MemberReader", directory: "MemberReader", role: .library),
