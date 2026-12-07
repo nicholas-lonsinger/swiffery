@@ -25,4 +25,12 @@ struct Locations {
     func range(of node: some SyntaxProtocol) -> Range<Position> {
         range(from: node, through: node)
     }
+
+    /// Where the index places a reference to the member a name after a `.` names: after the `$` of a projection's
+    /// `$name`.
+    func memberPosition(_ name: DeclReferenceExprSyntax) -> Position {
+        let position = position(of: name.baseName)
+        let offset = name.baseName.text.hasPrefix("$") ? 1 : 0
+        return Position(line: position.line, column: position.column + offset)
+    }
 }
