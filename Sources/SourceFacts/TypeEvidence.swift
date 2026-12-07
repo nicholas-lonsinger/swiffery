@@ -7,19 +7,23 @@ public indirect enum TypeEvidence: Sendable, Hashable, Codable {
     case tuple([TupleElement])
     case optional(TypeEvidence)
     case array(TypeEvidence)
-    /// A type written by its name, where the index records a reference to the declaration it names.
+    /// A type written by its name, where the index records a reference to the declaration it names: the last name of a
+    /// qualified name, generic arguments aside.
     case named(Position)
-    /// The written type of the variable or property the index records a reference to here.
+    /// The type of the value named here, where the index records a reference to what it names: a variable's or
+    /// property's written type, or a type named as the value its static members are named on.
     case variable(at: Position)
     /// The written result type of the function or method the index records a reference to here.
     case result(at: Position)
-    /// The type of a member named on a value of the type `base`: the written type of the variable or property the
-    /// index records a reference to at `at`, or, where it records none, `base`'s element of that label.
-    case member(of: TypeEvidence, named: String, at: Position)
+    /// The type of a member: the written type of the variable or property the index records a reference to at its
+    /// name, or, where it records none, its base's element of that label.
+    case member(MemberName)
     /// The type an optional of this type wraps.
     case unwrapped(TypeEvidence)
     /// The element type of an array of this type.
     case element(TypeEvidence)
+    /// The type of this type, `T.Type`.
+    case metatype(TypeEvidence)
     /// A type the source does not show.
     case unknown
 
@@ -29,13 +33,26 @@ public indirect enum TypeEvidence: Sendable, Hashable, Codable {
     }
 }
 
-/// A member named after a `.` or in a key path's property component.
-public struct MemberName: Sendable, Equatable, Codable {
+/// A member named after a `.`, in a key path's property component, or unqualified in a type's body.
+public struct MemberName: Sendable, Hashable, Codable {
     /// Where the index places a reference to it: after the `$` of a projection's `$name`.
     public let position: Position
     public let name: String
-    /// What the source shows of the type of the value it is named on.
-    public let base: TypeEvidence
+    public let access: Access
+
+    /// How the code reaches the member.
+    public enum Access: Sendable, Hashable, Codable {
+        /// After the `.` at `dot`, on a value of the type `base` shows. Where a `@dynamicMemberLookup` subscript
+        /// taking a key path reaches the member, the index records the subscript at the `.`.
+        case dot(Position, base: TypeEvidence)
+        /// In a key path's property component, on a value of the type `base` shows. The index records no
+        /// `@dynamicMemberLookup` subscript a component goes through.
+        case keyPathComponent(base: TypeEvidence)
+        /// Unqualified, where no binding visible there hides a member of the name: a member of one of the types that
+        /// the declarations and extensions whose names are at these positions declare or extend, those the name is
+        /// written in, innermost first.
+        case unqualified(in: [Position])
+    }
 }
 
 extension TypeSyntax {
@@ -60,9 +77,23 @@ extension TypeSyntax {
         if let attributed = self.as(AttributedTypeSyntax.self) {
             return attributed.baseType.evidence(locations)
         }
-        if let identifier = self.as(IdentifierTypeSyntax.self), identifier.genericArgumentClause == nil {
+        if let identifier = self.as(IdentifierTypeSyntax.self) {
             return .named(locations.position(of: identifier.name))
         }
+        if let member = self.as(MemberTypeSyntax.self) {
+            return .named(locations.position(of: member.name))
+        }
+        if let metatype = self.as(MetatypeTypeSyntax.self), metatype.metatypeSpecifier.tokenKind == .keyword(.Type) {
+            return .metatype(metatype.baseType.evidence(locations))
+        }
         return .unknown
+    }
+}
+
+extension MemberAccessExprSyntax {
+    func memberName(on base: TypeEvidence, _ locations: Locations) -> MemberName {
+        MemberName(
+            position: locations.memberPosition(declName), name: declName.baseName.name,
+            access: .dot(locations.position(of: period), base: base))
     }
 }

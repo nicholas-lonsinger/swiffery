@@ -80,7 +80,7 @@ struct IndexPositionTests {
             }
             public struct Shelf {
                 @Wrapper public var count = 1
-                public var `default`: Int { count }
+                public var `default`: Int { count + $count }
                 public static let shared = Shelf()
             }
             public func uses(_ shelf: Shelf, pair: (label: Int, Int)) -> [Int] {
@@ -98,7 +98,7 @@ struct IndexPositionTests {
                 Position(line: $0.line, column: $0.column)
             })
         let members = FileFacts(parsing: source).memberNames.map(\.position)
-        #expect(members.count == 11)
+        #expect(members.count == 15)
         #expect(members.filter { !referenced.contains($0) } == [Position(line: 15, column: 14)])
     }
 }

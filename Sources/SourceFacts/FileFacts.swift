@@ -19,8 +19,9 @@ public struct FileFacts: Sendable, Equatable, Codable {
     public let selectors: [Range<Position>]
     /// Each call of an initializer through a type written in sugar, in source order.
     public let sugaredTypeCalls: [SugaredTypeCall]
-    /// Each member the code names, after a `.` or in a key path's property component, in source order: every such
-    /// name but `self` and a tuple element's index, which name no declaration.
+    /// Each member the code names after a `.` or in a key path's property component, but `self` and a tuple
+    /// element's index, which name no declaration; and each unqualified identifier in a type's or an extension's body
+    /// that may name a member of it.
     public let memberNames: [MemberName]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
