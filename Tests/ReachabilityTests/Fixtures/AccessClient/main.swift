@@ -28,6 +28,8 @@ Panel().stack()
 _ = Lookup()
 _ = Joined.self
 _ = Caller()(1, 2)
+_ = InheritedLookup()
+_ = InheritedCaller()(1, 2)
 PackageBox().open()
 await staged()
 _ = await Pooled()

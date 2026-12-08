@@ -390,24 +390,22 @@ extension PublicAccess {
         }
     }
 
-    /// The members whose access each attribute requires to be at least its type's besides those the compiler calls
-    /// where the store records no call, by their names as the store spells them, or how those begin: what `swiftc`
-    /// 6.4.2 reports an error or a warning for when it is less.
+    /// The members whose access each attribute requires to be at least its type's besides those `Rules.attributeTypes`
+    /// gives, by how their names begin as the store spells them: what `swiftc` 6.4.2 reports an error or a warning for
+    /// when it is less.
     private static let requiredMemberNames: [String: [String]] = [
-        "propertyWrapper": ["init(wrappedValue:"],
-        "dynamicMemberLookup": ["subscript(dynamicMember:"],
-        "resultBuilder": ["buildBlock(", "buildPartialBlock("],
+        "propertyWrapper": ["init(wrappedValue:"]
     ]
 
     /// For each type, the members the compiler requires to be as accessible as it is for an attribute it carries, and
     /// those it calls for an attribute where the store records no call, which code in another module may make.
     private static func requiredMembers(_ codebase: Codebase) -> [SymbolID: [SymbolID]] {
         let model = codebase.model
+        let attributeTypes = Rules.attributeTypes(codebase)
         var members: [SymbolID: [SymbolID]] = [:]
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && !symbol.isImplicit {
-            if let type = Rules.unrecordedAttributeCaller(of: id, codebase) {
+            for type in attributeTypes[id] {
                 members[type, default: []].append(id)
-                continue
             }
             guard let type = model.enclosingType(of: id) else {
                 continue

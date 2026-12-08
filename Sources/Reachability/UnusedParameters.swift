@@ -125,11 +125,11 @@ struct UnusedParameters {
     /// For each symbol, whether something other than its own declaration fixes its signature: it overrides or
     /// witnesses a declaration, or implements a requirement by default; a written declaration, or a member of a class
     /// declared in a body, overrides it; the compiler calls it, as the implicit references the store records and the
-    /// calls an attribute of its type makes show; it is exposed to Objective-C, whose callers by selector the store
-    /// does not record; its operator's fixity fixes how many operands it takes; or code passes it as a value, whose
-    /// type the receiver decides. The store records a call through a type written in sugar, as
-    /// `[Int](repeating: 0, count: 2)` or `[Int].init(repeating: 0, count: 2)`, as a reference to the initializer at
-    /// the type, without the call role.
+    /// calls an attribute of its type makes show, or an attribute of its type requires it; it is exposed to
+    /// Objective-C, whose callers by selector the store does not record; its operator's fixity fixes how many operands
+    /// it takes; or code passes it as a value, whose type the receiver decides. The store records a call through a
+    /// type written in sugar, as `[Int](repeating: 0, count: 2)` or `[Int].init(repeating: 0, count: 2)`, as a
+    /// reference to the initializer at the type, without the call role.
     private static func signaturesFixedElsewhere(_ codebase: Codebase) -> [Bool] {
         let model = codebase.model
         var fixed = [Bool](repeating: false, count: model.symbols.count)
@@ -143,6 +143,7 @@ struct UnusedParameters {
             }
         }
         let operators: Set<SymbolSubkind> = [.swiftPrefixOperator, .swiftPostfixOperator, .swiftInfixOperator]
+        let attributeTypes = Rules.attributeTypes(codebase)
         for (id, symbol) in model.symbols.enumerated() {
             if !symbol.isImplicit {
                 symbol.bases.forEach { fixed[$0] = true }
@@ -154,7 +155,7 @@ struct UnusedParameters {
                 model.enclosingType(of: id).flatMap { overriddenBelow[$0] }?.contains(symbol.info.name) == true
             if !symbol.bases.isEmpty || isOverriddenInABody || symbol.isReferencedImplicitly
                 || operators.contains(symbol.info.subkind)
-                || Rules.unrecordedAttributeCaller(of: id, codebase) != nil || Rules.isExposedToObjectiveC(id, codebase)
+                || !attributeTypes[id].isEmpty || Rules.isExposedToObjectiveC(id, codebase)
             {
                 fixed[id] = true
             }

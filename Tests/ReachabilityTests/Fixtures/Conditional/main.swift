@@ -15,6 +15,7 @@ debugCodeCaller()
 overloadCaller()
 writeToDestination()
 debugConformances()
+_ = configuredLevel()
 #if DEBUG
 print(debugTopLevelOnly())
 #endif

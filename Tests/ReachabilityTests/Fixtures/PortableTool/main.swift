@@ -4,6 +4,8 @@ _ = takes(1, unread: 2)
 usedOnBothAndIgnored()
 overriddenMembers()
 inferredAssociatedTypes()
+typesWithAttributeMembers()
+print(storedValues())
 print(platformName(), helped(), scaledOnEachPlatform())
 
 // Top-level code calls it in a local declaration's initial value.

@@ -56,8 +56,8 @@ final class Collector: SyntaxVisitor {
         _ kind: Declaration.Kind, _ name: String, at namePosition: AbsolutePosition, range: Range<Position>,
         writtenIn node: some SyntaxProtocol, attributes: AttributeListSyntax?, modifiers: [Modifier] = [],
         inheritance: InheritanceClauseSyntax? = nil, implementation: [Range<Position>]? = nil,
-        untypedInitialValue: Range<Position>? = nil, writtenType: TypeSyntax? = nil, body: Body = .none,
-        delegates: Bool = false, parameters: [Parameter] = []
+        untypedInitialValue: Range<Position>? = nil, missingInitialValue: Declaration.MissingInitialValue? = nil,
+        writtenType: TypeSyntax? = nil, body: Body = .none, delegates: Bool = false, parameters: [Parameter] = []
     ) -> Int {
         let scope: Declaration.Scope =
             if let use = localFunctionUses[node.id] {
@@ -86,6 +86,7 @@ final class Collector: SyntaxVisitor {
                 } ?? [],
                 implementation: implementation ?? implementationRanges(of: node),
                 untypedInitialValue: untypedInitialValue,
+                missingInitialValue: missingInitialValue,
                 genericParameters: node.asProtocol(WithGenericParametersSyntax.self)?.genericParameterClause?
                     .parameters.map(\.name.name) ?? [],
                 type: type?.evidence(locations) ?? .unknown,
@@ -339,6 +340,7 @@ final class Collector: SyntaxVisitor {
             let value = binding.initializer.map { locations.range(of: $0.value) }
             let typedValue = binding.typeAnnotation == nil ? nil : value
             let implementation = [binding.accessorBlock.map(locations.range(of:)), typedValue].compactMap(\.self)
+            let missing = missingInitialValue(of: binding, in: node, lazy: modifiers.contains { $0.name == "lazy" })
             var first: Int?
             for name in binding.pattern.nameTokens {
                 let index = add(
@@ -347,6 +349,7 @@ final class Collector: SyntaxVisitor {
                     attributes: node.attributes, modifiers: modifiers,
                     implementation: first == nil ? implementation : [],
                     untypedInitialValue: first == nil && binding.typeAnnotation == nil ? value : nil,
+                    missingInitialValue: missing,
                     writtenType: binding.pattern.is(IdentifierPatternSyntax.self) ? binding.typeAnnotation?.type : nil,
                     body: body)
                 first = first ?? index
@@ -364,6 +367,31 @@ final class Collector: SyntaxVisitor {
                 .declarations(indices), node, nameAt: nameToken.positionAfterSkippingLeadingTrivia)
         }
         return .skipChildren
+    }
+
+    /// What the names a binding declares hold before an initializer gives them a value, when they store one the
+    /// binding writes none for: a binding with no accessor, or only `willSet` and `didSet`, stores its value; a `lazy`
+    /// one is always written with its initial value.
+    private func missingInitialValue(
+        of binding: PatternBindingSyntax, in node: VariableDeclSyntax, lazy: Bool
+    ) -> Declaration.MissingInitialValue? {
+        let isStored =
+            switch binding.accessorBlock?.accessors {
+            case nil: true
+            case .getter: false
+            case .accessors(let accessors):
+                accessors.allSatisfy { accessor in
+                    [.keyword(.willSet), .keyword(.didSet)].contains(accessor.accessorSpecifier.tokenKind)
+                }
+            }
+        guard isStored, binding.initializer == nil, !lazy else {
+            return nil
+        }
+        let type = binding.typeAnnotation?.type
+        let isOptional =
+            type?.is(OptionalTypeSyntax.self) == true || type?.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) == true
+        let isVariable = node.bindingSpecifier.tokenKind == .keyword(.var)
+        return isVariable && binding.pattern.is(IdentifierPatternSyntax.self) && isOptional ? .startsAsNil : .unset
     }
 
     /// Each element of a `case` is a declaration; the first holds what the elements share.

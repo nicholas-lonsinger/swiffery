@@ -26,6 +26,34 @@ public struct Caller {
     }
 }
 
+// A protocol extension's member an exported type takes: the compiler requires it as accessible, or calls it where the
+// store records no call.
+public protocol LooksUp {}
+
+extension LooksUp {
+    public subscript(dynamicMember name: String) -> Int {
+        name.count
+    }
+}
+
+@dynamicMemberLookup
+public struct InheritedLookup: LooksUp {
+    public init() {}
+}
+
+public protocol CallsBack {}
+
+extension CallsBack {
+    public func dynamicallyCall(withArguments values: [Int]) -> Int {
+        values.count
+    }
+}
+
+@dynamicCallable
+public struct InheritedCaller: CallsBack {
+    public init() {}
+}
+
 @Joined
 func joined() -> String {
     "a"

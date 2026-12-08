@@ -12,11 +12,13 @@ public func twinUsed() -> Int {
 public func twinUnused() {} // expect: unused function 'twinUnused()'
 
 // The tool calls TwinA's copy. TwinB's copy calls what only TwinB declares and a function here only it calls, which no
-// other module names; the tests' copy, what only tests call.
+// other module names, and reads, through a subclass, the property of a class only TwinB declares, constructing neither;
+// the tests' copy, what only tests call.
 public func twinCaller() {
     #if TWIN_B
     onlyTwinBCallee(1)
     twinHelper()
+    _ = (nil as TwinBStoring?)?.stored
     #endif
     #if TWIN_TESTS
     calledOnlyByTwinTests()
@@ -24,6 +26,10 @@ public func twinCaller() {
 }
 
 public func twinHelper() {} // expect: redundant-public public function 'twinHelper()'
+
+#if TWIN_B
+class TwinBStoring: OnlyTwinBStorage {}
+#endif
 
 // Code the tool does not compile calls TwinA's copy.
 public func twinMaybeCalled() { // expect: undecided function 'twinMaybeCalled()'
