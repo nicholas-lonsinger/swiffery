@@ -8,17 +8,13 @@ extension Verdicts {
     /// nothing takes them, the first-party resource files, and class names in them, the scan cannot read, and the
     /// digest of each file it read.
     ///
-    /// - Parameter testModules: Modules to treat as tests besides those the store shows to be.
-    /// - Throws: `ScanError` when no file the store compiles is under the root, a name in `testModules` is no module
-    ///   of the store, whether a compiled file is first-party cannot be read, a first-party file cannot be read, or a
-    ///   file does not declare what the store defines in it.
+    /// - Parameter testModules: Modules to treat as tests besides those the store shows to be; a name the store has no
+    ///   module of is kept for the report to refuse.
+    /// - Throws: `ScanError` when no file the store compiles is under the root, whether a compiled file is first-party
+    ///   cannot be read, a first-party file cannot be read, or a file does not declare what the store defines in it.
     public init(scanning contents: IndexStoreContents, tree: SourceTree, testModules: Set<String> = []) async throws {
         let store = try StoreModel(store: contents, tree: tree)
-        let unknown = testModules.subtracting(store.modules)
-        guard unknown.isEmpty else {
-            throw ScanError(
-                "the index store has no module named \(unknown.sorted().joined(separator: ", "))")
-        }
+        let matchedTestModules = Dictionary(uniqueKeysWithValues: testModules.map { ($0, store.modules.contains($0)) })
         let sources = try await SourceParsing.parse(store.files)
         let loading = Loading(store, try await Sources(store, sources.map(\.facts)))
         let codebase = try Codebase(model: store, files: sources.map(\.facts), loading: loading)
@@ -105,7 +101,8 @@ extension Verdicts {
             ignored: ignored,
             exempted: exempted,
             publicKeywords: publicKeywords.simplified(),
-            notes: Set(listing.malformedAndUnattachedDirectives() + resources.flatMap(\.notes)))
+            notes: Set(listing.malformedAndUnattachedDirectives() + resources.flatMap(\.notes)),
+            testModules: matchedTestModules)
     }
 }
 

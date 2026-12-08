@@ -26,6 +26,8 @@ public struct Verdicts: Sendable, Equatable {
     var exempted: [IgnoreSite: Needs]
     var publicKeywords: PublicKeywords
     var notes: Set<Note>
+    /// Each name a build was given as a test module, and whether one of the builds given it has a module so named.
+    var testModules: [String: Bool]
 
     /// What these verdicts and `other`'s show together: a thing either has a verdict on takes the verdict both give
     /// it, or the one that has one.
@@ -48,7 +50,8 @@ public struct Verdicts: Sendable, Equatable {
             ignored: ignored.joined(with: other.ignored),
             exempted: exempted.joined(with: other.exempted),
             publicKeywords: publicKeywords.joined(with: other.publicKeywords),
-            notes: notes.union(other.notes))
+            notes: notes.union(other.notes),
+            testModules: testModules.merging(other.testModules) { $0 || $1 })
     }
 
     /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section what the
@@ -108,9 +111,27 @@ public struct Verdicts: Sendable, Equatable {
         }
     }
 
-    /// The report, less the findings in files `excluded` matches.
-    public func report(excluding excluded: [Glob] = []) -> Report {
-        Report(findings: findings.filter { finding in !excluded.contains { $0.matches(finding.path) } })
+    /// The report of one build, less the findings in files `excluded` matches.
+    ///
+    /// - Throws: `UnmatchedTestModules` when the build has no module of a name it was given as a test module.
+    public func report(excluding excluded: [Glob] = []) throws(UnmatchedTestModules) -> Report {
+        try report(of: 1, excluding: excluded)
+    }
+
+    /// The report of `builds` builds, whose verdicts these are, less the findings in files `excluded` matches.
+    ///
+    /// - Throws: `UnmatchedTestModules` when no build given a name as a test module has a module so named.
+    func report(of builds: Int, excluding excluded: [Glob]) throws(UnmatchedTestModules) -> Report {
+        let unmatched = testModules.filter { !$0.value }.keys.sorted()
+        guard unmatched.isEmpty else {
+            let names = unmatched.joined(separator: ", ")
+            throw UnmatchedTestModules(
+                description: builds == 1
+                    ? "the index store has no module named \(names)"
+                    : "none of the \(builds) builds has a module named \(names)")
+        }
+        return Report(
+            findings: findings.filter { finding in !excluded.contains { $0.matches(finding.path) } }, builds: builds)
     }
 }
 
@@ -118,12 +139,19 @@ public struct Verdicts: Sendable, Equatable {
 public struct Report: Equatable, Sendable, CustomStringConvertible {
     /// What the report lists, sorted.
     public let findings: [Finding]
+    /// How many builds' verdicts the report answers for.
+    let builds: Int
 
     public var description: String {
         Finding.Kind.allCases.map { kind in
-            "\(kind.title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
+            "\(kind.title(of: builds)):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
         }.joined(separator: "\n")
     }
+}
+
+/// Names given as test modules that no build a report answers for has a module of.
+public struct UnmatchedTestModules: Error, CustomStringConvertible {
+    public let description: String
 }
 
 /// Verdicts that cannot be combined: they read the file at `path` with different contents, so their places in it
@@ -617,12 +645,15 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         /// finds no class by it, or it is a mangled name the scan does not decode.
         case unresolvedClassName
 
-        /// The title of the report's section.
-        var title: String {
+        /// The title of the report's section in a report of `builds` builds.
+        func title(of builds: Int) -> String {
             switch self {
             case .unused: "Unused"
             case .usedOnlyByTestsOrDebugCode: "Used only by tests or debug-only code"
-            case .undecided: "Undecided, as code this build did not compile may use them"
+            case .undecided:
+                builds == 1
+                    ? "Undecided, as code this build did not compile may use them"
+                    : "Undecided, as code none of the \(builds) builds compiled may use them"
             case .unusedParameter: "Unused parameters"
             case .unusedImport: "Unused imports"
             case .redundantPublic: "Redundant public and open"

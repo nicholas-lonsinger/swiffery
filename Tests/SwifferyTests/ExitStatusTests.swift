@@ -3,9 +3,9 @@ import Testing
 
 @testable import IndexStoreReader
 
-/// The status the built `swiffery` exits with, run on the programs in `Fixtures`: `Clean`, whose report lists nothing,
-/// and `Unused`, whose report lists a function. Each is compiled into an index store of its own and is its scans' root,
-/// and both are a file `main.swift` with different contents.
+/// What the built `swiffery` prints and exits with, run on the fixtures in `Fixtures`: the programs `Clean`, whose
+/// report lists nothing, and `Unused`, whose report lists a function, each compiled into an index store of its own and
+/// its scans' root, both a file `main.swift` with different contents; and `Platforms`, two builds of one checkout.
 @Suite(.fixtureStores)
 struct ExitStatusTests {
     let fixtures: FixtureStores
@@ -39,7 +39,62 @@ struct ExitStatusTests {
         try #require(swiffery(["scan"] + fixtures.scanning(.unused) + ["--verdicts", file]).status == 0)
         let combine = try swiffery(["combine", file])
         #expect(combine.status == 1, "\(combine.errorOutput)")
-        #expect(try combine.output == swiffery(["scan"] + fixtures.scanning(.unused)).output)
+        let scan = try swiffery(["scan"] + fixtures.scanning(.unused))
+        #expect(combine.output == scan.output)
+        #expect(scan.lines.contains("Undecided, as code this build did not compile may use them:"))
+    }
+
+    @Test func combiningTwoFilesHeadsTheUndecidedSectionWithTheirCount() throws {
+        let files = try FixtureStores.PlatformBuild.allCases.map { build in
+            let file = fixtures.file("\(build.rawValue)-headed.json")
+            try #require(swiffery(["scan"] + fixtures.scanning(build) + ["--verdicts", file]).status == 0)
+            return file
+        }
+        let combine = try swiffery(["combine"] + files)
+        #expect(combine.status == 0, "\(combine.errorOutput)")
+        #expect(combine.lines.contains("Undecided, as code none of the 2 builds compiled may use them:"))
+        #expect(!combine.lines.contains { $0.contains("this build") })
+    }
+
+    /// `Probe`, which only the first build compiles, is the one code that calls `forProbe()`.
+    @Test func oneTestModuleListServesBuildsWithoutTheModule() throws {
+        func scans(testModules: [FixtureStores.PlatformBuild: [String]]) throws -> [String] {
+            try FixtureStores.PlatformBuild.allCases.map { build in
+                let names = testModules[build, default: []]
+                let file = fixtures.file("\(build.rawValue)-\(names.joined(separator: "-")).json")
+                let testModules = names.flatMap { ["--test-module", $0] }
+                let scan = try swiffery(["scan"] + fixtures.scanning(build) + testModules + ["--verdicts", file])
+                #expect(scan.status == 0, "\(scan.errorOutput)")
+                return file
+            }
+        }
+        let oneList = try swiffery(["combine"] + scans(testModules: [.first: ["Probe"], .second: ["Probe"]]))
+        let perBuild = try swiffery(["combine"] + scans(testModules: [.first: ["Probe"]]))
+        #expect(oneList.status == 1, "\(oneList.errorOutput)")
+        #expect(oneList.output == perBuild.output)
+        let section = try #require(oneList.lines.firstIndex(of: "Used only by tests or debug-only code:"))
+        #expect(oneList.lines.dropFirst(section + 1).first == "Shared/Shared.swift:3:13: function 'forProbe()'")
+    }
+
+    @Test func combiningRefusesATestModuleNoBuildHas() throws {
+        let files = try FixtureStores.PlatformBuild.allCases.map { build in
+            let file = fixtures.file("\(build.rawValue)-missing.json")
+            let scan = try swiffery(
+                ["scan"] + fixtures.scanning(build) + ["--test-module", "Missing", "--verdicts", file])
+            #expect(scan.status == 0, "\(scan.errorOutput)")
+            return file
+        }
+        let combine = try swiffery(["combine"] + files)
+        #expect(combine.status == 2)
+        #expect(combine.output.isEmpty)
+        #expect(combine.errorOutput.contains("Missing"))
+    }
+
+    @Test func aScanPrintingItsReportRefusesATestModuleItsStoreLacks() throws {
+        let scan = try swiffery(["scan"] + fixtures.scanning(.second) + ["--test-module", "Probe"])
+        #expect(scan.status == 2)
+        #expect(scan.output.isEmpty)
+        #expect(scan.errorOutput.contains("Probe"))
     }
 
     @Test func aBadArgumentExits2() throws {
@@ -91,6 +146,14 @@ struct ExitStatusTests {
 private final class Marker {}
 #endif
 
+extension Toolchain.Run {
+    /// The lines of what the run wrote to standard output.
+    fileprivate var lines: [String] {
+        String(decoding: output, as: UTF8.self).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map(String.init)
+    }
+}
+
 /// The programs in `Fixtures`, each compiled by `swiftc` into an index store in a temporary directory.
 struct FixtureStores: Sendable {
     @TaskLocal static var current: FixtureStores?
@@ -98,6 +161,18 @@ struct FixtureStores: Sendable {
     enum Program: String, CaseIterable {
         case clean = "Clean"
         case unused = "Unused"
+    }
+
+    /// The builds of `Platforms`: both compile the library `Shared` and the program `App`, and the first the program
+    /// `Probe` besides.
+    enum PlatformBuild: String, CaseIterable {
+        case first
+        case second
+
+        /// Each module's name, and whether it is a library.
+        var modules: [(name: String, isLibrary: Bool)] {
+            [("Shared", true), ("App", false)] + (self == .first ? [("Probe", false)] : [])
+        }
     }
 
     static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
@@ -118,6 +193,27 @@ struct FixtureStores: Sendable {
             let result = try Toolchain.run(compiler, arguments, in: directory.fileSystemPath)
             try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
         }
+        for build in PlatformBuild.allCases {
+            let output = directory.appendingPathComponent(build.rawValue)
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            for (name, isLibrary) in build.modules {
+                let source = fixtures.appendingPathComponent("Platforms").appendingPathComponent(name)
+                    .appendingPathComponent(isLibrary ? "\(name).swift" : "main.swift")
+                var arguments = ["-module-name", name, "-I", output.fileSystemPath]
+                if isLibrary {
+                    arguments += [
+                        "-parse-as-library", "-emit-module",
+                        "-emit-module-path", output.appendingPathComponent("\(name).swiftmodule").fileSystemPath,
+                    ]
+                }
+                arguments += [
+                    "-c", source.fileSystemPath, "-o", output.appendingPathComponent("\(name).o").fileSystemPath,
+                    "-index-store-path", stores.store(build),
+                ]
+                let result = try Toolchain.run(compiler, arguments, in: output.fileSystemPath)
+                try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
+            }
+        }
         return stores
     }
 
@@ -132,6 +228,15 @@ struct FixtureStores: Sendable {
     /// The arguments of `swiffery scan` that scan `program`'s store.
     func scanning(_ program: Program) -> [String] {
         ["--index-store", store(program), "--root", root(program)]
+    }
+
+    func store(_ build: PlatformBuild) -> String {
+        file("\(build.rawValue)-store")
+    }
+
+    /// The arguments of `swiffery scan` that scan `build`'s store.
+    func scanning(_ build: PlatformBuild) -> [String] {
+        ["--index-store", store(build), "--root", Self.fixtures.appendingPathComponent("Platforms").fileSystemPath]
     }
 
     /// A path in the temporary directory.
