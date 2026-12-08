@@ -4,8 +4,9 @@ import SourceFacts
 extension Verdicts {
     /// The name of the format verdict files are written in: `swiffery-verdicts-` and the digest of a specimen's
     /// encoding. It changes when the shape of the encoding does — a key, a case, how a place is written — and not
-    /// when what a scan judges does.
-    static let format = "swiffery-verdicts-" + ContentDigest(of: VerdictFile(specimen, format: "").encoded()).hex
+    /// when what a scan judges does, or the release that writes it.
+    static let format =
+        "swiffery-verdicts-" + ContentDigest(of: VerdictFile(specimen, format: "", version: "").encoded()).hex
 
     /// Verdicts holding every verdict, place and kind of note a file can hold.
     private static let specimen: Verdicts = {
@@ -67,7 +68,8 @@ extension Verdicts {
             uncompiledSwiftFiles: ["a/d.swift"])
     }()
 
-    /// Writes the verdicts to the file at `path`, as JSON naming `format`; equal verdicts write the same bytes.
+    /// Writes the verdicts to the file at `path`, as JSON naming `format` and this release; equal verdicts write the
+    /// same bytes.
     ///
     /// - Throws: `VerdictFileError` when the file cannot be written.
     public func write(to path: String) throws {
@@ -80,7 +82,8 @@ extension Verdicts {
 
     /// The verdicts the file at `path` holds.
     ///
-    /// - Throws: `VerdictFileError` when the file cannot be read, is not a verdict file, or is one of another format.
+    /// - Throws: `VerdictFileError` when the file cannot be read, is not a verdict file, or is one of another format
+    ///   or release.
     public init(readingFrom path: String) throws {
         let data: Data
         do {
@@ -93,8 +96,8 @@ extension Verdicts {
 
     /// The verdicts the files at `paths` hold, combined.
     ///
-    /// - Throws: `VerdictFileError` when a file cannot be read, is not a verdict file or is one of another format, or
-    ///   when two files read a file at one path with different contents.
+    /// - Throws: `VerdictFileError` when a file cannot be read, is not a verdict file or is one of another format or
+    ///   release, or when two files read a file at one path with different contents.
     init(combining paths: [String]) throws {
         var combined: Verdicts?
         // The first of `paths` that holds a digest of each file.
@@ -119,13 +122,15 @@ extension Verdicts {
     }
 
     func encoded() -> Data {
-        VerdictFile(self, format: Self.format).encoded()
+        VerdictFile(self, format: Self.format, version: Release.version).encoded()
     }
 
     /// - Parameter path: What error messages call the file.
     init(decoding data: Data, from path: String) throws {
         struct Header: Decodable {
             let format: String
+            /// Absent from a file of another format, and from one that decoding it whole refuses.
+            let version: String?
         }
         let decoder = JSONDecoder()
         let header: Header
@@ -141,6 +146,13 @@ extension Verdicts {
                 "\(path) holds verdicts in the format \(header.format), and this swiffery reads \(Self.format): scan "
                     + "again with this swiffery")
         }
+        // A report is this release's rules applied to what the file holds, which another release may have judged by
+        // other rules in a file of the same format.
+        if let version = header.version, version != Release.version {
+            throw VerdictFileError(
+                "\(path) was written by swiffery \(version), and this is swiffery \(Release.version): scan again with "
+                    + "this swiffery")
+        }
         do {
             self = try decoder.decode(VerdictFile.self, from: data).verdicts()
         } catch let error as DecodingError {
@@ -155,9 +167,9 @@ extension Report {
     /// The report of the builds whose verdict files are at `paths`, combined, less the findings in files `excluded`
     /// matches.
     ///
-    /// - Throws: `VerdictFileError` when a file cannot be read, is not a verdict file or is one of another format, or
-    ///   when two files read a file at one path with different contents; `UnmatchedTestModules` when no build given a
-    ///   name as a test module has a module so named.
+    /// - Throws: `VerdictFileError` when a file cannot be read, is not a verdict file or is one of another format or
+    ///   release, or when two files read a file at one path with different contents; `UnmatchedTestModules` when no
+    ///   build given a name as a test module has a module so named.
     public init(combining paths: [String], excluding excluded: [Glob] = []) throws {
         self = try Verdicts(combining: paths).report(of: paths.count, excluding: excluded)
     }
@@ -196,6 +208,8 @@ extension DecodingError {
 /// Verdicts as a file holds them: each path once, in a table, and every list sorted.
 private struct VerdictFile: Codable {
     var format: String
+    /// The release that wrote the file.
+    var version: String
     /// Every path a place names, every file the scan read and every Swift file it found and did not compile, sorted by
     /// path.
     var files: [File]
@@ -411,7 +425,7 @@ private struct VerdictFile: Codable {
         var subject: String
     }
 
-    init(_ verdicts: Verdicts, format: String) {
+    init(_ verdicts: Verdicts, format: String, version: String) {
         var named = Set(verdicts.digests.keys)
         named.formUnion(verdicts.compiledClauses.map(\.path))
         for (place, verdict) in verdicts.declarations {
@@ -499,6 +513,7 @@ private struct VerdictFile: Codable {
         }
 
         self.format = format
+        self.version = version
         files = paths.map { File(path: $0, digest: verdicts.digests[$0]?.hex) }
         compiledClauses = sorted(verdicts.compiledClauses)
         declarations = Declarations(

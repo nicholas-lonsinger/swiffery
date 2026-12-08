@@ -124,6 +124,34 @@ struct ExitStatusTests {
         #expect(scan.errorOutput.contains(missing))
     }
 
+    @Test func aVerdictFileNamesTheVersionThatWroteIt() throws {
+        let version = try swiffery(["--version"])
+        #expect(version.status == 0, "\(version.errorOutput)")
+        let name = try #require(version.lines.first)
+        #expect(version.lines == [name, ""])
+        let numbers = name.split(separator: ".", omittingEmptySubsequences: false)
+        #expect(numbers.count == 3 && numbers.allSatisfy { !$0.isEmpty && $0.allSatisfy { ("0"..."9").contains($0) } })
+        let file = fixtures.file("versioned.json")
+        try #require(swiffery(["scan"] + fixtures.scanning(.clean) + ["--verdicts", file]).status == 0)
+        #expect(try verdictFile(at: file)["version"] as? String == name)
+    }
+
+    @Test func combiningAFileAnotherVersionWroteExits2() throws {
+        let current = fixtures.file("current.json")
+        let older = fixtures.file("older.json")
+        try #require(swiffery(["scan"] + fixtures.scanning(.clean) + ["--verdicts", current]).status == 0)
+        var file = try verdictFile(at: current)
+        let version = try #require(file["version"] as? String)
+        file["version"] = "0.1.0"
+        try JSONSerialization.data(withJSONObject: file).write(to: URL(fileURLWithPath: older))
+        let combine = try swiffery(["combine", current, older])
+        #expect(combine.status == 2)
+        #expect(combine.output.isEmpty)
+        #expect(combine.errorOutput.contains(older))
+        #expect(combine.errorOutput.contains("swiffery 0.1.0"))
+        #expect(combine.errorOutput.contains("swiffery \(version)"))
+    }
+
     @Test func combiningScansThatReadAFileDifferentlyExits2() throws {
         let clean = fixtures.file("clean.json")
         let unused = fixtures.file("unused.json")
@@ -151,6 +179,11 @@ struct ExitStatusTests {
         let executable = products.appendingPathComponent(name).fileSystemPath
         try #require(FileManager.default.isExecutableFile(atPath: executable), "no swiffery at \(executable)")
         return try Toolchain.run(executable, arguments)
+    }
+
+    /// The top-level object of the verdict file at `path`.
+    private func verdictFile(at path: String) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any])
     }
 }
 
