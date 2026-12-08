@@ -234,7 +234,8 @@ struct UnusedParameters {
                 verdicts[place] = .notJudged
             } else if !parameter.mayBeFixedBy.isEmpty {
                 verdicts[place] = .undecided(
-                    subject: isUsed ? subject : nil, by: Set(parameter.mayBeFixedBy.map(codebase.place(of:))))
+                    subject: isUsed ? subject : nil, by: Set(parameter.mayBeFixedBy.map(codebase.place(of:))),
+                    blockers: [])
             } else if isUsed {
                 verdicts[place] = .unneeded(subject)
             }

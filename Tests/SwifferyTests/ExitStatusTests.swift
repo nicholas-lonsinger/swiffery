@@ -6,7 +6,8 @@ import Testing
 /// What the built `swiffery` prints and exits with, run on the fixtures in `Fixtures`: the programs `Clean`, whose
 /// report lists nothing, `Unused`, whose report lists a function, and `Dropped`, whose report lists only a file its
 /// build does not compile, each compiled into an index store of its own and its scans' root, each a file `main.swift`
-/// with different contents; and `Platforms`, two builds of one checkout.
+/// with different contents; `Platforms`, two builds of one checkout; and `Unjudged`, whose report lists only code that
+/// leaves its file's imports unjudged.
 @Suite(.fixtureStores)
 struct ExitStatusTests {
     let fixtures: FixtureStores
@@ -35,6 +36,19 @@ struct ExitStatusTests {
         let section = try #require(scan.lines.firstIndex(of: "Swift files this build did not compile:"))
         #expect(scan.lines.dropFirst(section + 1).first == "Dropped.swift: Swift file")
         let excluded = try swiffery(["scan"] + fixtures.scanning(.dropped) + ["--exclude", "Dropped.swift"])
+        #expect(excluded.status == 0, "\(excluded.errorOutput)")
+    }
+
+    @Test func aScanWhoseReportListsOnlyCodeThatLeavesImportsUnjudgedExits1() throws {
+        let scan = try swiffery(["scan"] + fixtures.scanningUnjudged)
+        #expect(scan.status == 1, "\(scan.errorOutput)")
+        let listed = scan.lines.filter { !$0.isEmpty && !$0.hasSuffix(":") }
+        let line =
+            "App/main.swift:4:26: member 'rawValue' of a value whose type is not written, until the type is written"
+        #expect(listed == [line])
+        let section = try #require(scan.lines.firstIndex(of: "Code that leaves its file's imports unjudged:"))
+        #expect(scan.lines.dropFirst(section + 1).first == line)
+        let excluded = try swiffery(["scan"] + fixtures.scanningUnjudged + ["--exclude", "App"])
         #expect(excluded.status == 0, "\(excluded.errorOutput)")
     }
 
@@ -221,6 +235,12 @@ struct FixtureStores: Sendable {
         }
     }
 
+    /// The modules of `Unjudged`, which one build compiles: `App` imports `Extra`, which only `Probe` needs, and
+    /// names a member on a value whose type it does not write.
+    static let unjudgedModules: [(name: String, isLibrary: Bool)] = [
+        ("Extra", true), ("Seasons", true), ("App", false), ("Probe", false),
+    ]
+
     static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
 
     let directory: URL
@@ -240,27 +260,41 @@ struct FixtureStores: Sendable {
             try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
         }
         for build in PlatformBuild.allCases {
-            let output = directory.appendingPathComponent(build.rawValue)
-            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            for (name, isLibrary) in build.modules {
-                let source = fixtures.appendingPathComponent("Platforms").appendingPathComponent(name)
-                    .appendingPathComponent(isLibrary ? "\(name).swift" : "main.swift")
-                var arguments = ["-module-name", name, "-I", output.fileSystemPath]
-                if isLibrary {
-                    arguments += [
-                        "-parse-as-library", "-emit-module",
-                        "-emit-module-path", output.appendingPathComponent("\(name).swiftmodule").fileSystemPath,
-                    ]
-                }
-                arguments += [
-                    "-c", source.fileSystemPath, "-o", output.appendingPathComponent("\(name).o").fileSystemPath,
-                    "-index-store-path", stores.store(build),
-                ]
-                let result = try Toolchain.run(compiler, arguments, in: output.fileSystemPath)
-                try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
-            }
+            try compile(
+                build.modules, of: "Platforms", into: directory.appendingPathComponent(build.rawValue),
+                store: stores.store(build), with: compiler)
         }
+        try compile(
+            unjudgedModules, of: "Unjudged", into: directory.appendingPathComponent("unjudged"),
+            store: stores.unjudgedStore, with: compiler)
         return stores
+    }
+
+    /// Compiles `modules`, in order, each from the directory of its name in the directory `fixture` of `Fixtures`, a
+    /// library from the file of its name and a program from its `main.swift`, writing their output to `output` and
+    /// their records to `store`.
+    private static func compile(
+        _ modules: [(name: String, isLibrary: Bool)], of fixture: String, into output: URL, store: String,
+        with compiler: String
+    ) throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        for (name, isLibrary) in modules {
+            let source = fixtures.appendingPathComponent(fixture).appendingPathComponent(name)
+                .appendingPathComponent(isLibrary ? "\(name).swift" : "main.swift")
+            var arguments = ["-module-name", name, "-I", output.fileSystemPath]
+            if isLibrary {
+                arguments += [
+                    "-parse-as-library", "-emit-module",
+                    "-emit-module-path", output.appendingPathComponent("\(name).swiftmodule").fileSystemPath,
+                ]
+            }
+            arguments += [
+                "-c", source.fileSystemPath, "-o", output.appendingPathComponent("\(name).o").fileSystemPath,
+                "-index-store-path", store,
+            ]
+            let result = try Toolchain.run(compiler, arguments, in: output.fileSystemPath)
+            try #require(result.status == 0, "swiftc \(arguments.joined(separator: " ")) \(result.failure)")
+        }
     }
 
     func store(_ program: Program) -> String {
@@ -283,6 +317,15 @@ struct FixtureStores: Sendable {
     /// The arguments of `swiffery scan` that scan `build`'s store.
     func scanning(_ build: PlatformBuild) -> [String] {
         ["--index-store", store(build), "--root", Self.fixtures.appendingPathComponent("Platforms").fileSystemPath]
+    }
+
+    var unjudgedStore: String {
+        file("unjudged-store")
+    }
+
+    /// The arguments of `swiffery scan` that scan `Unjudged`'s store.
+    var scanningUnjudged: [String] {
+        ["--index-store", unjudgedStore, "--root", Self.fixtures.appendingPathComponent("Unjudged").fileSystemPath]
     }
 
     /// A path in the temporary directory.

@@ -73,8 +73,9 @@ struct StoreModel {
 
     /// What a record's occurrences name.
     struct Names {
-        /// Each symbol an occurrence defines or names with a relation, and each symbol a relation names.
-        fileprivate(set) var related: Set<SymbolID> = []
+        /// Each symbol an occurrence defines or names with a relation, and each symbol a relation names, at the first
+        /// such occurrence.
+        fileprivate(set) var related: [SymbolID: Position] = [:]
         /// Each reference that names its symbol with no relation, as the references in an import do, and where.
         fileprivate(set) var unrelated: [(symbol: SymbolID, position: Position)] = []
     }
@@ -312,7 +313,7 @@ struct StoreModel {
     mutating func addReference(to target: SymbolID, at location: Location, by user: SymbolID?) {
         if let user {
             uses.append(Use(user: user, target: target, location: location))
-            records[location.record].names?.related.insert(target)
+            records[location.record].names?.relate(target, at: location.position)
         } else {
             unattributedReferences.append(Reference(target: target, location: location))
             records[location.record].names?.unrelated.append((target, location.position))
@@ -403,13 +404,20 @@ struct StoreModel {
 
 extension StoreModel.Names {
     fileprivate mutating func add(_ occurrence: SymbolOccurrence, _ symbol: SymbolID, _ ids: [SymbolID]) {
+        let position = Position(line: occurrence.line, column: occurrence.column)
         if occurrence.relations.isEmpty, occurrence.roles.isDisjoint(with: [.definition, .declaration]) {
-            unrelated.append((symbol, Position(line: occurrence.line, column: occurrence.column)))
+            unrelated.append((symbol, position))
         } else {
-            related.insert(symbol)
+            relate(symbol, at: position)
             for relation in occurrence.relations {
-                related.insert(ids[relation.symbol])
+                relate(ids[relation.symbol], at: position)
             }
+        }
+    }
+
+    fileprivate mutating func relate(_ symbol: SymbolID, at position: Position) {
+        if related[symbol].map({ position < $0 }) ?? true {
+            related[symbol] = position
         }
     }
 }

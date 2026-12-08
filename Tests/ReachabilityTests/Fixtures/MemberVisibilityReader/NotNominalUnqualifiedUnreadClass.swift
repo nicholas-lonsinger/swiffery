@@ -6,6 +6,6 @@ import Catalog
 // swiffery:ignore - reads a member the compiler synthesizes for a class no record the scan reads defines
 final class Ledger: ManagedBuffer<Int, Int> {
     func bareHash() -> Int {
-        hashValue
+        hashValue // expect: unjudged member 'hashValue' of a class the store does not show every superclass of
     }
 }

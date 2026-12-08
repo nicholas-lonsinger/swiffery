@@ -199,8 +199,10 @@ final class NameUsage: SyntaxVisitor {
         switch binding(of: name) {
         case .parameter(_, let type)?, .value(let type)?:
             type
-        case .localFunctions?, .configured?:
+        case .localFunctions?:
             .unknown
+        case .configured?:
+            .rebound
         case .declaration?, nil:
             .variable(at: position)
         }

@@ -15,6 +15,9 @@ struct WrittenTypes {
     private let referenced: [[Position: [SymbolID]]]
     /// For each file, the positions of `referenced`, sorted.
     private let referencePositions: [[Position]]
+    /// For each file, the positions of `referenced` at which the records of two of its compilations reference different
+    /// symbols.
+    private let differing: [Set<Position>]
     /// For each file, the types and extensions the store defines at each position.
     private let declaredTypes: [[Position: [SymbolID]]]
     /// For each type, the extensions of it that declare a conformance.
@@ -24,16 +27,19 @@ struct WrittenTypes {
         self.model = model
         self.declarations = declarations
         var referenced = [[Position: [SymbolID]]](repeating: [:], count: model.files.count)
+        var byRecord = [[Position: [RecordID: Set<SymbolID>]]](repeating: [:], count: model.files.count)
         let references =
             model.uses.lazy.map { ($0.target, $0.location) }
             + model.unattributedReferences.lazy.map { ($0.target, $0.location) }
         for (target, location) in references {
             if let file = model.records[location.record].file {
                 referenced[file][location.position, default: []].append(target)
+                byRecord[file][location.position, default: [:]][location.record, default: []].insert(target)
             }
         }
         self.referenced = referenced
         referencePositions = referenced.map { $0.keys.sorted() }
+        differing = byRecord.map { positions in Set(positions.filter { Set($0.value.values).count > 1 }.keys) }
         var declaredTypes = [[Position: [SymbolID]]](repeating: [:], count: model.files.count)
         for (id, symbol) in model.symbols.enumerated()
         where [SymbolKind.struct, .class, .enum, .protocol, .extension].contains(symbol.info.kind) {
@@ -74,8 +80,8 @@ struct WrittenTypes {
         }
     }
 
-    /// The declarations one of whose modules declares `member`, named in `file` where the store records nothing; `nil`
-    /// where the source does not show.
+    /// The declarations one of whose modules declares `member`, named in `file` where the store records nothing, or why
+    /// the source does not show them.
     ///
     /// None for an element of a tuple whose type the source writes. On a value of a struct, class, enum or actor whose
     /// type the source writes, or on the type itself, the member is one the compiler synthesizes, as the file's records
@@ -84,28 +90,40 @@ struct WrittenTypes {
     /// for a class the same of each superclass, as far as records the scan reads define them. A member a
     /// `@dynamicMemberLookup` subscript reaches is another type's, which the store does not show: where it records the
     /// subscript at a member access's `.`, and anywhere in a key path, where it records none.
-    func declarers(of member: MemberName, in file: FileID) -> Set<SymbolID>? {
+    func declarers(of member: MemberName, in file: FileID) -> MemberDeclarers {
         switch member.access {
         case .dot(let dot, let base):
             guard !isRecorded(dot, in: file) else {
-                return nil
+                return .unshown(.dynamicMember)
             }
             let type = resolved(base, in: file)
-            if case .nominal(let nominal)? = type {
-                return declarers(ofMembersOf: nominal)
+            switch type {
+            case .nominal(let nominal)?:
+                return declarers(ofMembersOf: nominal).map(MemberDeclarers.declarers) ?? .unshown(.unreadClass)
+            case .differing?:
+                return .unshown(.differingDeclarations)
+            case .rebound?:
+                return .unshown(.rebound)
+            case .unrecorded?:
+                return .unshown(.unrecordedBase)
+            case .written?, nil:
+                return element(named: member.name, of: type) == nil ? .unshown(.unwrittenType) : .declarers([])
             }
-            return element(named: member.name, of: type) == nil ? nil : []
         case .keyPathComponent(let base):
-            return element(named: member.name, of: resolved(base, in: file)) == nil ? nil : []
+            return element(named: member.name, of: resolved(base, in: file)) == nil
+                ? .unshown(.keyPathComponent) : .declarers([])
         case .unqualified(let types):
             var found: Set<SymbolID> = []
             for position in types {
-                guard let type = declaredType(at: position, in: file), let members = declarers(ofMembersOf: type) else {
-                    return nil
+                guard let type = declaredType(at: position, in: file) else {
+                    return .unshown(.unshownType)
+                }
+                guard let members = declarers(ofMembersOf: type) else {
+                    return .unshown(.unreadClass)
                 }
                 found.formUnion(members)
             }
-            return found
+            return .declarers(found)
         }
     }
 
@@ -179,23 +197,36 @@ struct WrittenTypes {
     }
 
     /// A type the source shows: a tuple, optional or array type as written, and the file it is written in; or a
-    /// struct, class, enum or actor.
+    /// struct, class, enum or actor. Or why it shows none: a declaration of what the type is named on differs between
+    /// the compilations of its file, an `#if` block may rebind the name it is named by, or the store records nothing
+    /// where the code names it, as at a local type.
     private enum Resolved {
         case written(TypeEvidence, FileID)
         case nominal(SymbolID)
+        case differing
+        case rebound
+        case unrecorded
+
+        /// Whether it says why the source shows no type, which every type read through it inherits.
+        var isUnsettled: Bool {
+            switch self {
+            case .differing, .rebound, .unrecorded: true
+            case .written, .nominal: false
+            }
+        }
     }
 
-    /// The type `evidence` shows; `nil` where the source shows none `Resolved` holds.
+    /// The type `evidence` shows; `nil` where the source shows none and nothing says why.
     private func resolved(_ evidence: TypeEvidence, in file: FileID) -> Resolved? {
         switch evidence {
         case .tuple, .optional, .array:
             return .written(evidence, file)
         case .named(let position):
-            return type(at: position, in: file)
+            return isRecorded(position, in: file) ? type(at: position, in: file) : .unrecorded
         case .variable(let position):
-            return value(at: position, in: file)
+            return isRecorded(position, in: file) ? value(at: position, in: file) : .unrecorded
         case .result(let position):
-            return writtenType(at: position, in: file, of: .function)
+            return isRecorded(position, in: file) ? writtenType(at: position, in: file, of: .function) : .unrecorded
         case .member(let member):
             let base: TypeEvidence
             switch member.access {
@@ -212,19 +243,33 @@ struct WrittenTypes {
             case .unqualified:
                 return nil
             }
-            return element(named: member.name, of: resolved(base, in: file)).flatMap { resolved($0.type, in: $0.file) }
+            let resolvedBase = resolved(base, in: file)
+            if let resolvedBase, resolvedBase.isUnsettled {
+                return resolvedBase
+            }
+            return element(named: member.name, of: resolvedBase).flatMap { resolved($0.type, in: $0.file) }
         case .unwrapped(let optional):
-            guard case .written(.optional(let wrapped), let optionalFile)? = resolved(optional, in: file) else {
+            let resolvedOptional = resolved(optional, in: file)
+            if let resolvedOptional, resolvedOptional.isUnsettled {
+                return resolvedOptional
+            }
+            guard case .written(.optional(let wrapped), let optionalFile)? = resolvedOptional else {
                 return nil
             }
             return resolved(wrapped, in: optionalFile)
         case .element(let array):
-            guard case .written(.array(let element), let arrayFile)? = resolved(array, in: file) else {
+            let resolvedArray = resolved(array, in: file)
+            if let resolvedArray, resolvedArray.isUnsettled {
+                return resolvedArray
+            }
+            guard case .written(.array(let element), let arrayFile)? = resolvedArray else {
                 return nil
             }
             return resolved(element, in: arrayFile)
         case .metatype(let instance):
             return nominal(resolved(instance, in: file))
+        case .rebound:
+            return .rebound
         case .unknown:
             return nil
         }
@@ -233,6 +278,9 @@ struct WrittenTypes {
     /// The type named at `position` in `file`: the struct, class, enum or actor the store records a reference to
     /// there, or the type the typealias it records one to names.
     private func type(at position: Position, in file: FileID) -> Resolved? {
+        guard !differing[file].contains(position) else {
+            return .differing
+        }
         let symbols = Set(referenced[file][position, default: []])
         if symbols.count == 1, let only = symbols.first,
             [SymbolKind.struct, .class, .enum].contains(model.symbols[only].info.kind)
@@ -259,17 +307,22 @@ struct WrittenTypes {
         nominal(type(at: position, in: file)) ?? writtenType(at: position, in: file, of: .variable)
     }
 
+    /// `type` where it is a struct, class, enum or actor, or says why the source shows none.
     private func nominal(_ type: Resolved?) -> Resolved? {
-        guard case .nominal? = type else {
-            return nil
+        switch type {
+        case .nominal?, .differing?, .rebound?, .unrecorded?: type
+        case .written?, nil: nil
         }
-        return type
     }
 
     /// What the type written for the declaration of `kind` the store records a reference to at `position` in `file`
     /// shows: the store records one symbol there, or one in each of several compilations, and each has one written
-    /// declaration, which all agree on the type.
+    /// declaration, which all agree on the type. Where the compilations of the file reference different symbols there,
+    /// or one symbol each declared apart, their declarations differ.
     private func writtenType(at position: Position, in file: FileID, of kind: Declaration.Kind) -> Resolved? {
+        guard !differing[file].contains(position) else {
+            return .differing
+        }
         // The store records a property's accessor where it records the property.
         let symbols = Set(
             referenced[file][position, default: []].map { symbol in
@@ -281,15 +334,23 @@ struct WrittenTypes {
                 zip(model.symbols[symbol].definitions.filter { !$0.isImplicit }, declarations[symbol]).map {
                     WrittenDeclaration(file: $0.file, kind: $1.kind, type: $1.type)
                 })
-            guard declarations.count == 1 else {
+            guard declarations.count < 2 else {
+                return .differing
+            }
+            guard let declaration = declarations.first else {
                 return nil
             }
-            written.formUnion(declarations)
+            written.insert(declaration)
         }
         guard written.count == 1, let only = written.first, only.kind == kind else {
             return nil
         }
-        return resolved(only.type, in: only.file)
+        // A written type names generic parameters where the store records nothing.
+        let type = resolved(only.type, in: only.file)
+        if case .unrecorded? = type {
+            return nil
+        }
+        return type
     }
 
     private struct WrittenDeclaration: Hashable {
@@ -297,4 +358,37 @@ struct WrittenTypes {
         let kind: Declaration.Kind
         let type: TypeEvidence
     }
+}
+
+/// What the source shows of the declarations a member named where the store records nothing can belong to.
+enum MemberDeclarers: Equatable {
+    /// One of whose modules declares it: none for an element of a tuple.
+    case declarers(Set<SymbolID>)
+    /// The source does not show them, for this reason.
+    case unshown(UnshownDeclarers)
+
+    /// The declarers, where the source shows them.
+    var known: Set<SymbolID>? {
+        if case .declarers(let declarers) = self { declarers } else { nil }
+    }
+}
+
+/// Why the source does not show which declarations a member named where the store records nothing can belong to.
+enum UnshownDeclarers: Equatable {
+    /// After a `.` the store records a dynamic member subscript at.
+    case dynamicMember
+    /// After a `.`, on a value a declaration of which differs between the compilations of its file.
+    case differingDeclarations
+    /// After a `.`, on a name an `#if` block may rebind.
+    case rebound
+    /// After a `.`, on a value named where the store records nothing, as a local type's is.
+    case unrecordedBase
+    /// In a key path, on anything but a tuple type with an element of the name.
+    case keyPathComponent
+    /// On a class, or unqualified in one, whose superclasses the store does not show every one of.
+    case unreadClass
+    /// Unqualified, in a declaration the store shows no one struct, class, enum or actor at.
+    case unshownType
+    /// After a `.`, on a value whose type the source does not show as a struct, class, enum, actor or tuple.
+    case unwrittenType
 }

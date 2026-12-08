@@ -4,5 +4,5 @@ import Partner
 
 // swiffery:ignore - names a member the cross-import overlay declares
 func overlay() -> Int {
-    1.overlaid
+    1.overlaid // expect: unjudged 'overlaid' of 'PairOverlay', until the file imports 'PairOverlay'
 }

@@ -90,6 +90,9 @@ public struct Verdicts: Sendable, Equatable {
                 }
             }
         }
+        for blocker in blockers(of: reported.imports.values) {
+            findings.append(Finding(.unjudgedImports, at: blocker.place, subject: blocker.subject))
+        }
         let kept = publicKeywords.kept(
             whereUnused: Set(sections.lazy.filter { $0.value == .unused }.map(\.key)), given: compiledClauses)
         for (place, keyword) in publicKeywords.judged where !kept.keywords.contains(place) {
@@ -109,13 +112,26 @@ public struct Verdicts: Sendable, Equatable {
 
     /// Whether `raised` changes what the report lists of `needs`.
     private func changes(_ needs: Needs, raisedBy raised: Needs) -> Bool {
-        [(needs.parameters, raised.parameters), (needs.imports, raised.imports)].contains { needs, raised in
+        let changesSubjects = [(needs.parameters, raised.parameters), (needs.imports, raised.imports)].contains {
+            needs, raised in
             raised.contains { place, need in
                 let unraised = needs[place]
                 return unraised?.reportedSubject(given: compiledClauses)
                     != (unraised?.joined(with: need) ?? need).reportedSubject(given: compiledClauses)
             }
         }
+        guard !changesSubjects else {
+            return true
+        }
+        let unraised = blockers(of: needs.imports.lazy.filter { raised.imports[$0.key] == nil }.map(\.value))
+        let before = blockers(of: raised.imports.keys.compactMap { needs.imports[$0] })
+        let after = blockers(of: raised.imports.map { place, need in needs.imports[place]?.joined(with: need) ?? need })
+        return before.union(unraised) != after.union(unraised)
+    }
+
+    /// The code that keeps the report from listing the imports whose needs these are.
+    private func blockers(of needs: some Sequence<Need>) -> Set<Blocker> {
+        needs.reduce(into: []) { $0.formUnion($1.blockers(given: compiledClauses)) }
     }
 
     /// The report of one build, less the findings in files `excluded` matches.
@@ -480,10 +496,11 @@ struct DeclarationValues {
 enum Need: Joinable, Hashable, Sendable {
     /// Nothing the build compiled needs it: the report lists it, as its subject says, as `import of 'Library'`.
     case unneeded(String)
-    /// Only code in clauses the build did not compile, which start at `by`, may need it: until a build compiles them,
-    /// it is neither reported nor a veto. The build would list it as `subject` says but for that code; with no
-    /// subject, it has no other verdict on it.
-    case undecided(subject: String?, by: Set<PathPosition>)
+    /// Only code in clauses the build did not compile, which start at `by`, or code of an import's file the build
+    /// compiled and cannot show to need no import, `blockers`, may need it: until a build compiles those clauses, and
+    /// while any build cannot judge that code, it is neither reported nor a veto. The build would list it as `subject`
+    /// says but for that code; with no subject, it has no other verdict on it.
+    case undecided(subject: String?, by: Set<PathPosition>, blockers: Set<Blocker>)
     /// The code the build compiled shows that it cannot judge it.
     case notJudged
     case needed
@@ -499,11 +516,12 @@ enum Need: Joinable, Hashable, Sendable {
             return .notJudged
         case (.unneeded(let first), .unneeded(let second)):
             return .unneeded(min(first, second))
-        case (.unneeded(let first), .undecided(let second, let clauses)),
-            (.undecided(let second, let clauses), .unneeded(let first)):
-            return .undecided(subject: either(first, second), by: clauses)
-        case (.undecided(let first, let clauses), .undecided(let second, let others)):
-            return .undecided(subject: either(first, second), by: clauses.union(others))
+        case (.unneeded(let first), .undecided(let second, let clauses, let blockers)),
+            (.undecided(let second, let clauses, let blockers), .unneeded(let first)):
+            return .undecided(subject: either(first, second), by: clauses, blockers: blockers)
+        case (.undecided(let first, let clauses, let blockers), .undecided(let second, let others, let otherBlockers)):
+            return .undecided(
+                subject: either(first, second), by: clauses.union(others), blockers: blockers.union(otherBlockers))
         }
     }
 
@@ -511,10 +529,32 @@ enum Need: Joinable, Hashable, Sendable {
     func reportedSubject(given compiled: Set<PathPosition>) -> String? {
         switch self {
         case .unneeded(let subject): subject
-        case .undecided(let subject, let clauses): clauses.areCompiled(in: compiled) ? subject : nil
+        case .undecided(let subject, let clauses, let blockers):
+            blockers.isEmpty && clauses.areCompiled(in: compiled) ? subject : nil
         case .notJudged, .needed: nil
         }
     }
+
+    /// The code that keeps the report from listing it when the builds compiled the clauses `compiled` holds: what
+    /// `blockers` holds, and each clause no build compiled.
+    func blockers(given compiled: Set<PathPosition>) -> Set<Blocker> {
+        guard case .undecided(_, let clauses, let blockers) = self else {
+            return []
+        }
+        return blockers.union(
+            clauses.subtracting(compiled).map { clause in
+                Blocker(
+                    place: clause,
+                    subject: "clause no compilation compiled, until a build that compiles it is combined")
+            })
+    }
+}
+
+/// Code that leaves the imports of its file unjudged, as the finding that lists it: where it is written, and what it
+/// is with, where something would, what lets the scan judge them.
+struct Blocker: Hashable, Sendable {
+    let place: PathPosition
+    let subject: String
 }
 
 /// The `public` and `open` keywords on first-party declarations that builds judged, and what keeps them.
@@ -645,6 +685,9 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         case unusedParameter
         /// An import of a first-party module the file does not need.
         case unusedImport
+        /// Code that keeps the report from listing an import of its file the file may not need: the builds compiled it
+        /// and cannot show that it needs no import, or none of them compiled it.
+        case unjudgedImports
         /// A `public` or `open` that no build needs: written `internal` in its place, or deleted from an extension, it
         /// leaves every module of every build compiling.
         case redundantPublic
@@ -677,6 +720,7 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
                     ? "Swift files this build did not compile" : "Swift files none of the \(builds) builds compiled"
             case .unusedParameter: "Unused parameters"
             case .unusedImport: "Unused imports"
+            case .unjudgedImports: "Code that leaves its file's imports unjudged"
             case .redundantPublic: "Redundant public and open"
             case .superfluousIgnore: "Superfluous ignores"
             case .unattachedDirective: "Unattached directives"
@@ -693,7 +737,8 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         case file
         /// A line in a resource file, whose reader gives no column.
         case line(Int)
-        /// A declaration's or a parameter's name, an import's first token, an access keyword, or a directive's comment.
+        /// A declaration's or a parameter's name, an import's first token, code that leaves its file's imports
+        /// unjudged, an access keyword, or a directive's comment.
         case position(line: Int, column: Int)
     }
 
@@ -702,8 +747,10 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
     public let path: String
     public let place: Place
     /// What is there: a declaration's kind and name, as `instance method 'reset()'`, an import's module, as
-    /// `import of 'Foundation'`, an access keyword with the declaration it is written on, as `public struct 'Shelf'`, a
-    /// directive or a class name as written, or why a resource file cannot be read.
+    /// `import of 'Foundation'`, code that leaves its file's imports unjudged and, where something would, what lets
+    /// the scan judge them, as `member 'rawValue' of a value whose type is not written, until the type is written`, an
+    /// access keyword with the declaration it is written on, as `public struct 'Shelf'`, a directive or a class name as
+    /// written, or why a resource file cannot be read.
     public let subject: String
 
     public var description: String {

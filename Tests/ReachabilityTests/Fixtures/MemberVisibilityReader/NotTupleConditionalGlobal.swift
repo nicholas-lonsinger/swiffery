@@ -9,5 +9,5 @@ func conditionalGlobal() -> String {
     #if DEBUG
     let conditionalPair = favoriteGenre()
     #endif
-    return conditionalPair.rawValue
+    return conditionalPair.rawValue // expect: unjudged member 'rawValue' of a name an #if block may rebind
 }

@@ -13,13 +13,14 @@ import SourceFacts
 /// finding is at the name;
 /// for an unused parameter the marker is the finding's subject, `parameter 'name' of 'function(label:)'`, and the
 /// finding is at the parameter's name; for an import it is `unused-import`, followed by `import of` and the quoted
-/// module, and the finding is where the line's code starts; for a `public` or `open` nothing needs it is
-/// `redundant-public`, followed by the finding's subject, the keyword then the declaration's kind and quoted name, and
-/// the finding is at the line's first such keyword; for a directive it is `superfluous-ignore`,
-/// `unattached-directive` or `malformed-directive`, written in the directive's own comment and followed, for an
-/// `ignore:parameters` name it finds, by `parameter` and the quoted name, and the finding is the comment. A declaration
-/// without a marker is expected to be used, a parameter its body does not use exempt, an import used or not judged,
-/// and a `public` or `open` needed or not judged.
+/// module, and the finding is where the line's code starts; for code that leaves its file's imports unjudged it is
+/// `unjudged`, followed by the finding's subject, and the finding is where `unjudgedCode(_:in:)` finds that code; for a
+/// `public` or `open` nothing needs it is `redundant-public`, followed by the finding's subject, the keyword then the
+/// declaration's kind and quoted name, and the finding is at the line's first such keyword; for a directive it is
+/// `superfluous-ignore`, `unattached-directive` or `malformed-directive`, written in the directive's own comment and
+/// followed, for an `ignore:parameters` name it finds, by `parameter` and the quoted name, and the finding is the
+/// comment. A declaration without a marker is expected to be used, a parameter its body does not use exempt, an import
+/// used or not judged, no code to leave its file's imports unjudged, and a `public` or `open` needed or not judged.
 ///
 /// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
 /// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
@@ -104,6 +105,7 @@ struct ScanTests {
                     section("Swift files this build did not compile", .uncompiledFile),
                     section("Unused parameters", .unusedParameter),
                     section("Unused imports", .unusedImport),
+                    section("Code that leaves its file's imports unjudged", .unjudgedImports),
                     section("Redundant public and open", .redundantPublic),
                     section("Superfluous ignores", .superfluousIgnore),
                     section("Unattached directives", .unattachedDirective),
@@ -119,14 +121,91 @@ struct ScanTests {
         let tree = try SourceTree(root: fixture.root)
         let excluded = try fixture.scan.report(excluding: [
             try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree), try Glob("**/Stale.swift", in: tree),
+            try Glob("**/UnjudgedShorthand.swift", in: tree),
         ]).description
-        let kept = fixture.scan.findings.filter {
-            !$0.path.hasPrefix("Library/") && !["TestSupport/Fakes.swift", "Uncompiled/Stale.swift"].contains($0.path)
-        }
+        let excludedFiles = [
+            "TestSupport/Fakes.swift", "Uncompiled/Stale.swift", "MemberVisibilityReader/UnjudgedShorthand.swift",
+        ]
+        let kept = fixture.scan.findings.filter { !$0.path.hasPrefix("Library/") && !excludedFiles.contains($0.path) }
         let excludedKinds = Set(fixture.scan.findings.filter { !kept.contains($0) }.map(\.kind))
-        #expect(excludedKinds.isSuperset(of: [.unused, .uncompiledFile, .unreadableResource, .unresolvedClassName]))
+        #expect(
+            excludedKinds.isSuperset(of: [
+                .unused, .uncompiledFile, .unjudgedImports, .unreadableResource, .unresolvedClassName,
+            ]))
         #expect(excluded.split(separator: "\n").count == kept.count + Finding.Kind.allCases.count)
         #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
+    }
+
+    /// A file that lists code that leaves its imports unjudged, with what the line asks for, and the file where that is
+    /// done: the same file with the line's type or import written, which the same build's scan judges, or the same
+    /// file in the combined report of builds one of which compiles the clause the line lists.
+    struct ListedFix: Sendable, CustomTestStringConvertible {
+        let listed: String
+        let build: FixtureScan.Build
+        let fixed: String
+        /// The build whose scan judges `fixed`; `nil` for the left and right builds' combined report.
+        let fixedBuild: FixtureScan.Build?
+
+        var testDescription: String {
+            fixed == listed ? "\(listed), combined" : fixed
+        }
+
+        static let all: [ListedFix] = {
+            var fixes = [
+                ListedFix(
+                    listed: "MemberVisibilityReader/UnjudgedShorthand.swift", build: .debug,
+                    fixed: "MemberVisibilityReader/JudgedShorthand.swift", fixedBuild: .debug),
+                ListedFix(
+                    listed: "MemberVisibilityReader/UnjudgedGenericResult.swift", build: .debug,
+                    fixed: "MemberVisibilityReader/JudgedGenericResult.swift", fixedBuild: .debug),
+                ListedFix(
+                    listed: "PortableTool/LeftShorthand.swift", build: .left, fixed: "PortableTool/LeftTyped.swift",
+                    fixedBuild: .left),
+                ListedFix(
+                    listed: "PortableTool/LeftTyped.swift", build: .right, fixed: "PortableTool/LeftTyped.swift",
+                    fixedBuild: nil),
+            ]
+            #if canImport(Darwin)
+            fixes.append(
+                ListedFix(
+                    listed: "OverlayDirectReader/Overlay.swift", build: .debug,
+                    fixed: "OverlayDirectReader/OverlayImported.swift", fixedBuild: .debug))
+            #endif
+            return fixes
+        }()
+    }
+
+    /// Doing what a listed line asks for lets the scan judge the file's imports: the line asks for something, and where
+    /// it is done the file lists nothing that leaves them unjudged and an import is reported; the file it is done in
+    /// differs from the listed one only in one line of code.
+    @Test(arguments: ListedFix.all)
+    func doingWhatAListedLineAsksForLetsTheScanJudgeItsFile(fix: ListedFix) throws {
+        let listed = fixture.scans[fix.build]!.findings.filter { $0.path == fix.listed && $0.kind == .unjudgedImports }
+        #expect(listed.count == 1)
+        #expect(listed.allSatisfy { $0.subject.contains(", until ") })
+        let fixed = try (fix.fixedBuild.map { fixture.scans[$0]!.findings } ?? fixture.combined.findings).filter {
+            $0.path == fix.fixed
+        }
+        #expect(!fixed.contains { $0.kind == .unjudgedImports })
+        #expect(fixed.contains { $0.kind == .unusedImport })
+        guard fix.fixed != fix.listed else {
+            return
+        }
+        let (before, after) = (try code(of: fix.listed), try code(of: fix.fixed))
+        let kept = zip(before, after).prefix { $0 == $1 }.count
+        let keptAfter = zip(before.dropFirst(kept).reversed(), after.dropFirst(kept).reversed()).prefix { $0 == $1 }
+            .count
+        #expect(before.count - kept - keptAfter <= 1 && after.count - kept - keptAfter == 1)
+    }
+
+    /// The lines of a fixture file that hold code, without their comments and the spaces around it.
+    private func code(of path: String) throws -> [String] {
+        let source = try String(contentsOf: FixtureScan.fixtures.appendingPathComponent(path), encoding: .utf8)
+        return source.split(whereSeparator: \.isNewline).compactMap { line in
+            let code = (line.range(of: "//").map { line[..<$0.lowerBound] } ?? line).trimmingCharacters(
+                in: .whitespaces)
+            return code.isEmpty ? nil : code
+        }
     }
 
     /// What a build's scan reports can be done, all at once, and every fixture module of the build still compiles with
@@ -342,6 +421,7 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
             case "unreadable-resource": kind = .unreadableResource
             case "unresolved-class-name": kind = .unresolvedClassName
             case "unused-import": kind = .unusedImport
+            case "unjudged": kind = .unjudgedImports
             case "redundant-public": kind = .redundantPublic
             default:
                 Issue.record("a marker with an unknown section at \(location)")
@@ -360,6 +440,10 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
                     try #require(words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)"))
                 let keyword = subject.prefix { $0 != " " }
                 column = try #require(word(keyword, in: declaration), "no \(keyword) at \(location)")
+            case .unjudgedImports:
+                subject = String(
+                    try #require(words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)"))
+                column = try #require(unjudgedCode(subject, in: declaration), "no code at \(location)")
             case .unused, .usedOnlyByTestsOrDebugCode, .undecided:
                 let named = try #require(
                     words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)")
@@ -436,6 +520,30 @@ private func parameterName(_ name: Substring, in line: Substring) -> String.Inde
         start = found.upperBound
     }
     return nil
+}
+
+/// Where the code that leaves its file's imports unjudged, as `subject` says, is written in `line`: a clause at its
+/// `#`, an `@main` type at its attribute, a closure at its line's first `{`, a member at the first word of its name
+/// written after a `.`, or else the first, and anything else at the first word of the first name `subject` quotes.
+private func unjudgedCode(_ subject: String, in line: Substring) -> String.Index? {
+    if subject.hasPrefix("clause ") {
+        return line.firstIndex(of: "#")
+    }
+    if subject.hasPrefix("@main ") {
+        return line.range(of: "@main")?.lowerBound
+    }
+    if subject.hasPrefix("closure ") {
+        return line.firstIndex(of: "{")
+    }
+    guard let name = subject.split(separator: "'", omittingEmptySubsequences: false).dropFirst().first else {
+        return nil
+    }
+    if subject.hasPrefix("member "), let dot = line.range(of: ".\(name)"),
+        let named = word(name, in: line[dot.lowerBound...])
+    {
+        return named
+    }
+    return word(name, in: line)
 }
 
 /// Where `word` is first written in `line` as a word of its own.

@@ -3,6 +3,6 @@ import Pair
 import Partner
 
 // swiffery:ignore - names a declaration of the cross-import overlay only
-func directOverlay() -> Int {
-    overlayValue
+private func directOverlay() -> Int {
+    overlayValue // expect: unjudged 'overlayValue' of 'PairOverlay', until the file imports 'PairOverlay'
 }

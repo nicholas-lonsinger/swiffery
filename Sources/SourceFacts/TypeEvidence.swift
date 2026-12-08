@@ -24,6 +24,9 @@ public indirect enum TypeEvidence: Sendable, Hashable, Codable {
     case element(TypeEvidence)
     /// The type of this type, `T.Type`.
     case metatype(TypeEvidence)
+    /// The type of a name an `#if` block among statements may bind otherwise than the code before the block does,
+    /// under a configuration that compiles a clause binding it.
+    case rebound
     /// A type the source does not show.
     case unknown
 

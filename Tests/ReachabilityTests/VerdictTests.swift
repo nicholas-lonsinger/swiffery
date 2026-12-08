@@ -98,7 +98,7 @@ struct VerdictTests {
         case placeTwice
         case negativeLine
         case noteOfADeclarationsKind
-        case undecidedByNoClause
+        case undecidedByNothing
         case keywordAtNoPlace
         case twoRulesFromOneSet
         case ruleWaitingOnNothing
@@ -116,7 +116,7 @@ struct VerdictTests {
             // Foundation's own message, which says where on no platform.
             case .negativeLine: "of its format: at "
             case .noteOfADeclarationsKind: "no note is of the kind unused"
-            case .undecidedByNoClause: "at parameters.undecided.0.by: it lists nothing"
+            case .undecidedByNothing: "is held back by nothing"
             case .keywordAtNoPlace: "no place of the rules has the index"
             case .twoRulesFromOneSet: "two rules apply once"
             case .ruleWaitingOnNothing: "at publicKeywords.keeping.rules.0.0: it lists nothing"
@@ -152,9 +152,11 @@ struct VerdictTests {
                     (file["notes"] as! [Any]) + [
                         ["kind": "unused", "path": 0, "line": 1, "column": 1, "subject": "struct 'S'"]
                     ]
-            case .undecidedByNoClause:
+            case .undecidedByNothing:
                 var parameters = file["parameters"] as! [String: Any]
-                parameters["undecided"] = [["at": [0, 1, 1], "by": [Any](), "subject": "parameter 'a' of 'f(a:)'"]]
+                parameters["undecided"] = [
+                    ["at": [0, 1, 1], "by": [Any](), "blockers": [Any](), "subject": "parameter 'a' of 'f(a:)'"]
+                ]
                 file["parameters"] = parameters
             case .keywordAtNoPlace:
                 var keywords = file["publicKeywords"] as! [String: Any]
@@ -312,12 +314,14 @@ private struct GeneratedBuild {
 /// finding is defined: a declaration some build lists, in the section that what ships and what anything compiled keeps
 /// of it put it in — the most any build shows, raised by every build's directives and rules, undecided while a clause
 /// no build compiled may raise it — and left out for a type it is within only where every build that lists it is
-/// within that type; a parameter or an import every build's verdicts and directives together show unneeded; a keyword
-/// some build judged that is outside the least set every build's rules hold of, given what is unused and compiled and
-/// what ignores cover; an ignore on declarations some build judged that, were it the only directive, would change no
-/// section, parameter or import and keep no keyword some build judged; a directive on an import or a parameter's
-/// name some build judged that, with every build's ignores on declarations and no other directive, would change no
-/// parameter or import; and a Swift file some build found that no build compiled.
+/// within that type; a parameter or an import every build's verdicts and directives together show unneeded; the code
+/// that holds back an import none of them shows needed or not judged, which a build cannot judge or no build compiled;
+/// a keyword some build judged that is outside the least set every build's rules hold of, given what is unused and
+/// compiled and what ignores cover; an ignore on declarations some build judged that, were it the only directive, would
+/// change no section, parameter, import or code holding one back and keep no keyword some build judged; a directive on
+/// an import or a parameter's name some build judged that, with every build's ignores on declarations and no other
+/// directive, would change no parameter, import or code holding one back; and a Swift file some build found that no
+/// build compiled.
 private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     let compiled = builds.reduce(into: Set<PathPosition>()) { $0.formUnion($1.compiledClauses) }
     // How alive each place is in what ships and in everything compiled: no clause any build compiled leaves anything
@@ -441,15 +445,41 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     func reported(_ needs: [Need]) -> String? {
         var subjects: [String] = []
         var mayNeed = Set<PathPosition>()
+        var isHeldBack = false
         for case .unneeded(let subject) in needs {
             subjects.append(subject)
         }
-        for case .undecided(let subject, let clauses) in needs {
+        for case .undecided(let subject, let clauses, let blockers) in needs {
             subjects += subject.map { [$0] } ?? []
             mayNeed.formUnion(clauses)
+            isHeldBack = isHeldBack || !blockers.isEmpty
         }
         let isVetoed = needs.contains { $0 == .needed || $0 == .notJudged }
-        return !isVetoed && mayNeed.isSubset(of: compiled) ? subjects.min() : nil
+        return !isVetoed && !isHeldBack && mayNeed.isSubset(of: compiled) ? subjects.min() : nil
+    }
+    // What holds back the report of an import no build shows needed or not judged, from the needs every build shows
+    // of it: the code any build cannot judge, and each clause one may need it in that no build compiled.
+    func heldBack(_ needs: [Need]) -> Set<Blocker> {
+        guard !needs.contains(where: { $0 == .needed || $0 == .notJudged }) else {
+            return []
+        }
+        var blocking = Set<Blocker>()
+        for case .undecided(_, let clauses, let blockers) in needs {
+            blocking.formUnion(blockers)
+            for clause in clauses where !compiled.contains(clause) {
+                blocking.insert(
+                    Blocker(
+                        place: clause,
+                        subject: "clause no compilation compiled, until a build that compiles it is combined"))
+            }
+        }
+        return blocking
+    }
+    // What holds back the report of every import, when `raises` raise what the builds show.
+    func heldBack(raisedBy raises: [Needs]) -> Set<Blocker> {
+        Set((builds.map(\.needs) + raises).flatMap(\.imports.keys)).reduce(into: []) { blocking, place in
+            blocking.formUnion(heldBack(needs(at: place, \.imports, raisedBy: raises)))
+        }
     }
     let needKinds: [(Finding.Kind, KeyPath<Needs, [PathPosition: Need]>)] = [
         (.unusedParameter, \.parameters), (.unusedImport, \.imports),
@@ -460,14 +490,15 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     ) -> [Need] {
         (builds.map(\.needs) + raises).compactMap { $0[keyPath: kind][place] }
     }
-    // Whether `raises` change what the report lists of a parameter or an import that `base` raises.
+    // Whether `raises` change what the report lists of a parameter or an import that `base` raises, or of the code that
+    // holds back the report of an import.
     func changesNeeds(_ raises: [Needs], over base: [Needs]) -> Bool {
         needKinds.contains { _, kind in
             Set(raises.flatMap { $0[keyPath: kind].keys }).contains { place in
                 reported(needs(at: place, kind, raisedBy: base))
                     != reported(needs(at: place, kind, raisedBy: base + raises))
             }
-        }
+        } || heldBack(raisedBy: base) != heldBack(raisedBy: base + raises)
     }
 
     let reportedSections = sections(raisedBy: builds.map(\.directives))
@@ -484,6 +515,9 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
                 findings.append(Finding(kind, at: place, subject: subject))
             }
         }
+    }
+    for blocker in heldBack(raisedBy: everyDirective) {
+        findings.append(Finding(.unjudgedImports, at: blocker.place, subject: blocker.subject))
     }
     func closure(_ start: Set<PathPosition>) -> Set<PathPosition> {
         var kept = start
@@ -592,8 +626,21 @@ extension SeededGenerator {
             default:
                 .undecided(
                     subject: pick([nil, "parameter 'a' of 'f(a:)'", "import of 'M'"]),
-                    by: some(clauses, most: 2).union([pick(clauses)]))
+                    by: some(clauses, most: 2).union([pick(clauses)]), blockers: [])
             }
+        }
+        // An import's need, which code of its file the build cannot judge can hold back.
+        func importNeed(_ place: PathPosition) -> Need {
+            guard Bool.random(using: &self) else {
+                return need(place)
+            }
+            let blockers = (1...2).flatMap { line in
+                ["member 'm' of a value whose type is not written", "closure in code inlined into other modules"].map {
+                    Blocker(place: PathPosition(path: place.path, Position(line: 20 + line, column: 3)), subject: $0)
+                }
+            }
+            let held = Set((0..<Int.random(in: 1...3, using: &self)).map { _ in pick(blockers) })
+            return .undecided(subject: "import of 'M'", by: some(clauses, most: 2), blockers: held)
         }
         let subjects = ["class property 'p'", "static property 'p'", "struct 'S'"]
         // The places the report can list, one in each file it cannot, and two the compiler writes at one position.
@@ -614,7 +661,7 @@ extension SeededGenerator {
             pick([.alive, .undecided(by: some(clauses, most: 2).union([pick(clauses)]))])
         }
         func needs() -> Needs {
-            Needs(parameters: entries({ pick(declared) }, need), imports: entries({ pick(declared) }, need))
+            Needs(parameters: entries({ pick(declared) }, need), imports: entries({ pick(declared) }, importNeed))
         }
         func raises() -> Raises {
             Raises(shipping: entries({ pick(ruled) }, value), anywhere: entries({ pick(ruled) }, value), needs: needs())

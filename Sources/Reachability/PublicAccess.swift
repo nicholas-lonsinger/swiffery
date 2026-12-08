@@ -565,7 +565,7 @@ private struct References {
             guard let names = record.names else {
                 continue
             }
-            for symbol in names.related.union(names.unrelated.map(\.symbol)) {
+            for symbol in Set(names.related.keys).union(names.unrelated.map(\.symbol)) {
                 note(symbol, namedIn: recordID)
             }
         }

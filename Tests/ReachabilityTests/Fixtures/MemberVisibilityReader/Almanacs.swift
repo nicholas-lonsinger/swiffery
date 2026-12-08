@@ -43,3 +43,7 @@ func seasonHolderLens() -> Lens<SeasonHolder> {
 }
 
 typealias SeasonLens = Lens<Season>
+
+func identity<Value>(_ value: Value) -> Value {
+    value
+}

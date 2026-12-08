@@ -21,8 +21,9 @@ extension Verdicts {
                 .listed($0, mayUse: [place()], mayUseInTestsOrDebugCode: [place()], subject: "s", within: [place()])
             }
         let needs: [Need] = [
-            .unneeded("s"), .undecided(subject: "s", by: [place()]), .undecided(subject: nil, by: [place()]),
-            .notJudged, .needed,
+            .unneeded("s"), .undecided(subject: "s", by: [place()], blockers: []),
+            .undecided(subject: nil, by: [place()], blockers: []),
+            .undecided(subject: "s", by: [], blockers: [Blocker(place: place(), subject: "s")]), .notJudged, .needed,
         ]
         let keywords = [place(), place()]
         let publicKeywords = PublicKeywords(
@@ -310,9 +311,11 @@ private struct VerdictFile: Codable {
         var undecided: [Undecided] = []
     }
 
+    /// Held back by `by`, the clauses no compilation compiled, or `blockers`, the code the scan cannot judge, or both.
     struct Undecided: Codable {
         var at: At
-        var by: NonEmpty<At>
+        var by: Distinct<At>
+        var blockers: Distinct<Subject>
         var subject: String?
     }
 
@@ -411,9 +414,13 @@ private struct VerdictFile: Codable {
         var keep: NonEmpty<UInt32>
     }
 
-    struct Subject: Codable {
+    struct Subject: Codable, Hashable, Comparable {
         var at: At
         var subject: String
+
+        static func < (lhs: Subject, rhs: Subject) -> Bool {
+            (lhs.at, lhs.subject) < (rhs.at, rhs.subject)
+        }
     }
 
     /// A note, with its line and column where its place has them.
@@ -447,8 +454,8 @@ private struct VerdictFile: Codable {
         for needs in ([verdicts.needs] + raisedNeeds).flatMap({ [$0.parameters, $0.imports] }) {
             for (place, need) in needs {
                 named.insert(place.path)
-                if case .undecided(_, let clauses) = need {
-                    named.formUnion(clauses.map(\.path))
+                if case .undecided(_, let clauses, let blockers) = need {
+                    named.formUnion(clauses.map(\.path) + blockers.map(\.place.path))
                 }
             }
         }
@@ -487,8 +494,12 @@ private struct VerdictFile: Codable {
                 case .needed: result.needed.append(at(place))
                 case .notJudged: result.notJudged.append(at(place))
                 case .unneeded(let subject): result.unneeded.append(Subject(at: at(place), subject: subject))
-                case .undecided(let subject, let clauses):
-                    result.undecided.append(Undecided(at: at(place), by: NonEmpty(sorted(clauses))!, subject: subject))
+                case .undecided(let subject, let clauses, let blockers):
+                    result.undecided.append(
+                        Undecided(
+                            at: at(place), by: sorted(clauses),
+                            blockers: Distinct(Set(blockers.map { Subject(at: at($0.place), subject: $0.subject) })),
+                            subject: subject))
                 }
             }
             return result
@@ -582,7 +593,8 @@ private struct VerdictFile: Codable {
     /// - Throws: `MalformedVerdicts` when the table holds a path twice or a digest that is not one, a place names a
     ///   path the table does not hold, one thing has two verdicts, an index names no place of its rules, a place kept
     ///   whatever else is is among the other places of its rules, two rules start from one set or keep until one set
-    ///   is compiled, or a declaration's use or a note's kind or place is none a scan writes.
+    ///   is compiled, an undecided need is held back by nothing, or a declaration's use or a note's kind or place is
+    ///   none a scan writes.
     func verdicts() throws -> Verdicts {
         func path(_ index: UInt32) throws -> String {
             guard index < files.count else {
@@ -615,8 +627,16 @@ private struct VerdictFile: Codable {
                 try insert(.unneeded(unneeded.subject), at: try place(unneeded.at), into: &needs)
             }
             for undecided in written.undecided {
+                guard !undecided.by.elements.isEmpty || !undecided.blockers.elements.isEmpty else {
+                    throw MalformedVerdicts(reason: "the undecided need at \(undecided.at) is held back by nothing")
+                }
                 try insert(
-                    .undecided(subject: undecided.subject, by: try places(undecided.by.distinct)),
+                    .undecided(
+                        subject: undecided.subject, by: try places(undecided.by),
+                        blockers: Set(
+                            try undecided.blockers.elements.map {
+                                Blocker(place: try place($0.at), subject: $0.subject)
+                            })),
                     at: try place(undecided.at), into: &needs)
             }
             return needs

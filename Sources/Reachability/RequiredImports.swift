@@ -28,10 +28,10 @@ struct RequiredImports {
     /// For each first-party file, for each type or conformance it may need a module of, the modules one of which
     /// declares it: the file needs nothing of an import of none of them.
     let declaringModules: [Set<Set<ModuleID>>]
-    /// For each first-party file, whether it declares one of these whose type the store does not record: a property of
-    /// a local struct, a local variable or a closure in inlined code, or a variable whose USR spells no type the scan
-    /// reads, as an `@objc` one's does not.
-    let hasUnrecordedType: [Bool]
+    /// For each first-party file, what its compiled code declares of these whose type the store does not record: a
+    /// property of a local struct, a local variable or a closure in inlined code, or a variable whose USR spells no
+    /// type the scan reads, as an `@objc` one's does not.
+    let unrecordedTypes: [Set<Blocker>]
 
     init(_ codebase: Codebase) {
         let model = codebase.model
@@ -55,7 +55,15 @@ struct RequiredImports {
         let defaults = Self.associatedTypeDefaultConformances(codebase, conformances, &reading)
 
         var declaringModules = [Set<Set<ModuleID>>](repeating: [], count: codebase.files.count)
-        var hasUnrecordedType = [Bool](repeating: false, count: codebase.files.count)
+        var unrecordedTypes = [Set<Blocker>](repeating: [], count: codebase.files.count)
+        func unrecordedType(_ subject: String, at position: Position, in file: FileID) {
+            if codebase.isCompiled(at: position, in: file) {
+                unrecordedTypes[file].insert(
+                    Blocker(
+                        place: PathPosition(path: model.files[file].path, position),
+                        subject: "\(subject), whose type the store does not record"))
+            }
+        }
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             var modules: Set<Set<ModuleID>> = []
             if Self.requiresImports(of: id, codebase) {
@@ -73,8 +81,9 @@ struct RequiredImports {
                     }
                 }
                 if types == nil {
-                    for file in symbol.definitions.map(\.file) {
-                        hasUnrecordedType[file] = true
+                    for definition in symbol.definitions {
+                        unrecordedType(
+                            codebase.subject(of: id), at: definition.location.position, in: definition.file)
                     }
                 }
             }
@@ -127,13 +136,15 @@ struct RequiredImports {
                     declaringModules[file].formUnion(conformances.used(by: code))
                 }
             }
-            if Self.hasUnrecordedType(facts, inlined.code.values.flatMap(\.self), inlined.defaultArguments) {
-                hasUnrecordedType[file] = true
+            for (subject, position) in Self.unrecordedTypes(
+                facts, inlined.code.values.flatMap(\.self), inlined.defaultArguments)
+            {
+                unrecordedType(subject, at: position, in: file)
             }
             declaringModules[file].remove([])
         }
         self.declaringModules = declaringModules
-        self.hasUnrecordedType = hasUnrecordedType
+        self.unrecordedTypes = unrecordedTypes
     }
 
     /// Whether the compiler checks the conformances the interface of `symbol` uses: a type's, an extension's or a
@@ -329,30 +340,34 @@ struct RequiredImports {
         return (code, defaultArguments)
     }
 
-    /// Whether the file declares what the compiler requires its type's modules imported for where the store records
-    /// no type: a property of a struct declared in code, which the store records nothing of, and a local variable or a
-    /// closure in `inlinedCode`. A variable with neither an initial value nor accessors writes its type in full, and a
-    /// static property's type needs no import.
-    private static func hasUnrecordedType(
+    /// What the file declares that the compiler requires its type's modules imported for where the store records no
+    /// type, and where: a property of a struct declared in code, which the store records nothing of, and a local
+    /// variable or a closure in `inlinedCode`. A variable with neither an initial value nor accessors writes its type
+    /// in full, and a static property's type needs no import.
+    private static func unrecordedTypes(
         _ facts: FileFacts, _ inlinedCode: [Range<Position>], _ inlinedDefaultArguments: [Range<Position>]
-    ) -> Bool {
+    ) -> [(subject: String, position: Position)] {
         let declarations = facts.declarations
         func isInlined(_ position: Position) -> Bool {
             inlinedCode.contains { $0.contains(position) }
         }
         // A closure that is a default argument's whole value has the parameter's type, which the code writes.
-        return facts.closures.contains { isInlined($0.lowerBound) && !inlinedDefaultArguments.contains($0) }
-            || declarations.contains { declaration in
-                guard declaration.kind == .variable, !declaration.modifiers.contains(where: { $0.name == "static" }),
-                    declaration.untypedInitialValue != nil || !declaration.implementation.isEmpty
-                else {
-                    return false
-                }
-                if let parent = declaration.parent, declarations[parent].kind == .struct, declarations[parent].isLocal {
-                    return true
-                }
-                return declaration.isLocal && isInlined(declaration.namePosition)
+        let closures = facts.closures.filter { isInlined($0.lowerBound) && !inlinedDefaultArguments.contains($0) }
+        let variables = declarations.compactMap { declaration -> (subject: String, position: Position)? in
+            guard declaration.kind == .variable, !declaration.modifiers.contains(where: { $0.name == "static" }),
+                declaration.untypedInitialValue != nil || !declaration.implementation.isEmpty
+            else {
+                return nil
             }
+            if let parent = declaration.parent, declarations[parent].kind == .struct, declarations[parent].isLocal {
+                return ("property '\(declaration.name)' of a local struct", declaration.namePosition)
+            }
+            guard declaration.isLocal, isInlined(declaration.namePosition) else {
+                return nil
+            }
+            return ("local variable '\(declaration.name)' in code inlined into other modules", declaration.namePosition)
+        }
+        return closures.map { ("closure in code inlined into other modules", $0.lowerBound) } + variables
     }
 }
 
@@ -675,7 +690,7 @@ private struct FileCode {
         impliedTypes = facts.impliedTypes.sorted { $0.position < $1.position }
         let types = codebase.writtenTypes
         unrecordedMembers = facts.memberNames.filter { member in
-            !types.isRecorded(member.position, in: file) && types.declarers(of: member, in: file) != []
+            !types.isRecorded(member.position, in: file) && types.declarers(of: member, in: file) != .declarers([])
         }.map(\.position).sorted()
     }
 

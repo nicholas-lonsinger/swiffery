@@ -261,6 +261,7 @@ struct FixtureScan: Sendable {
             Module(
                 name: "Bridged", directory: "Bridged", role: .library, settings: [.bridgingHeader("Bridged/Bridge.h")]))
         modules.append(Module(name: "BridgedReader", directory: "BridgedReader", role: .library))
+        modules.append(Module(name: "ObjCReader", directory: "ObjCReader", role: .library))
         #endif
         #if canImport(Darwin)
         modules.append(

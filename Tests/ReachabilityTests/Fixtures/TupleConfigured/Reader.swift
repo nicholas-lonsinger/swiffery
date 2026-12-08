@@ -7,5 +7,5 @@ import Outside
 // swiffery:ignore - reads a member of `Catalog`'s type on a dependency's global in one of its compilations
 func configuredRawValue() -> String {
     takesGenre(favoriteGenre())
-    return configuredPair.rawValue
+    return configuredPair.rawValue // expect: unjudged member 'rawValue' of a value whose declaration differs between the compilations of its file
 }

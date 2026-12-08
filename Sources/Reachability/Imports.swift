@@ -25,12 +25,13 @@ struct ImportUse {
         case unused
         /// An `@_exported` import: part of the surface of the module that writes it.
         case reexport
-        /// The file holds code no compilation compiled, in these clauses, which could use the module; but for that
-        /// code, the import is unused.
-        case undecided(by: Set<ClauseID>)
+        /// The file holds code no compilation compiled, in these clauses, which could use the module, or code the store
+        /// cannot show needs no import, `blockers`; but for that code, the import is unused.
+        case undecided(by: Set<ClauseID>, blockers: Set<Blocker>)
         case notJudged(Reason)
     }
 
+    /// Why an import the file may need for nothing the store records is not judged, whatever the file's code.
     enum Reason: Hashable {
         /// A system, package or Clang module, or one compiled with a Clang module of its own name or a bridging
         /// header: the scan cannot read all it declares and re-exports.
@@ -41,20 +42,6 @@ struct ImportUse {
         case ownModule
         /// `@preconcurrency`, which can be needed for a diagnostic about a type the file uses without naming it.
         case preconcurrency
-        /// The file declares an `@main` type, whose `main()` can come from a protocol extension the store records
-        /// no use of.
-        case entryPoint
-        /// The file names a member where the store records no occurrence, as it records none of the members the
-        /// compiler synthesizes, on a value whose type the source does not write, on a type the store records nothing
-        /// of, or of a class the store does not show every superclass of: the store does not show which module the
-        /// member comes from.
-        case unrecordedMember
-        /// The file declares something whose type's modules the compiler requires it to import, and the store records
-        /// no type of it, as `RequiredImports` lists.
-        case unrecordedType
-        /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
-        /// cross-import overlay is: the store does not show which of the file's imports brings it.
-        case unseenLoad
         /// The module or one it re-exports defines a type inside an extension of a type it does not define, so the
         /// store attributes the type's synthesized members to the extended type's module.
         case nestedType
@@ -84,7 +71,7 @@ struct ImportUse {
 
         var verdicts: [Site: Verdict] = [:]
         for file in model.files.indices {
-            let reason = Self.fileReason(file, codebase, sources, uses, modules, loading)
+            let blockers = Self.blockers(in: file, codebase, sources, uses, modules, loading)
             let facts = codebase.files[file]
             let uncompiledCode = Set(
                 facts.clauses.indices.filter { clause in
@@ -92,14 +79,15 @@ struct ImportUse {
                 }.map { ClauseID(file: file, index: $0) })
             for (index, imported) in sources.facts[file].imports.enumerated() {
                 let verdict = modules.verdict(
-                    on: imported, loading: loading.importedModules[file][index], in: file, fileReason: reason, sources,
-                    uses)
+                    on: imported, loading: loading.importedModules[file][index], in: file, sources, uses)
                 verdicts[Site(file: file, index: index)] =
-                    verdict == .unused && !uncompiledCode.isEmpty ? .undecided(by: uncompiledCode) : verdict
+                    verdict == .unused && !(uncompiledCode.isEmpty && blockers.isEmpty)
+                    ? .undecided(by: uncompiledCode, blockers: blockers) : verdict
             }
         }
-        // The imports a scan reports go all at once, and those it would report but for uncompiled code go with them;
-        // marking against both sets at once would hold back a reported import for one that is not reported.
+        // The imports a scan reports go all at once, and those it would report but for code it did not compile or
+        // cannot judge go with them; marking against both sets at once would hold back a reported import for one that
+        // is not reported.
         var unused = Set(verdicts.filter { $0.value == .unused }.keys)
         for site in loading.loaders(toKeep: unused) {
             verdicts[site] = .notJudged(.keepsModuleLoaded)
@@ -115,35 +103,43 @@ struct ImportUse {
         self.verdicts = verdicts
     }
 
-    /// Why no first-party import of a file is reported, whatever it imports: what the file's compiled code writes that
-    /// the store records no use of could need any.
-    private static func fileReason(
-        _ file: FileID, _ codebase: Codebase, _ sources: Sources, _ uses: Uses, _ modules: Modules,
+    /// What the file's compiled code writes that could need any first-party import of it, and that the store does not
+    /// show to need none.
+    private static func blockers(
+        in file: FileID, _ codebase: Codebase, _ sources: Sources, _ uses: Uses, _ modules: Modules,
         _ loading: Loading
-    ) -> Reason? {
-        let facts = codebase.files[file]
-        if facts.declarations.contains(where: { $0.attributes.contains { $0.name == "main" } }) {
-            return .entryPoint
-        }
-        if uses.hasUnrecordedMember[file] {
-            return .unrecordedMember
-        }
-        if uses.hasUnrecordedType[file] {
-            return .unrecordedType
+    ) -> Set<Blocker> {
+        let path = codebase.model.files[file].path
+        var blockers = uses.unrecordedMembers[file].union(uses.unrecordedTypes[file])
+        for declaration in codebase.files[file].declarations {
+            for attribute in declaration.attributes
+            where attribute.name == "main" && codebase.isCompiled(at: attribute.position, in: file) {
+                blockers.insert(
+                    Blocker(
+                        place: PathPosition(path: path, attribute.range.lowerBound),
+                        subject: "@main type '\(declaration.name)', whose 'main()' the store does not show the "
+                            + "declarer of"))
+            }
         }
         // Without `MemberImportVisibility` a member is visible wherever its module is loaded; any other declaration is
         // visible only where an import provides it.
         let loadable = loading.loadable(by: file)
         let provided = Set(sources.modules[file].map { modules.model.modules[$0] })
             .union(loading.importedModules[file].joined().flatMap(modules.provided(byName:)))
-        if uses.used[file].contains(where: { use in
+        for (use, naming) in uses.used[file] where naming.isCompiled {
             let seen = use.isMember ? loadable : provided
-            return modules.read.isSuperset(of: use.definers)
-                && !use.definers.contains { seen.contains(modules.model.modules[$0]) }
-        }) {
-            return .unseenLoad
+            if modules.read.isSuperset(of: use.definers),
+                !use.definers.contains(where: { seen.contains(modules.model.modules[$0]) })
+            {
+                let declarers = use.definers.map { "'\(modules.model.modules[$0])'" }.sorted()
+                    .joined(separator: " or ")
+                blockers.insert(
+                    Blocker(
+                        place: PathPosition(path: path, naming.position),
+                        subject: "'\(naming.name)' of \(declarers), until the file imports \(declarers)"))
+            }
         }
-        return nil
+        return blockers
     }
 }
 
@@ -196,6 +192,18 @@ private struct Uses {
         let isMember: Bool
     }
 
+    /// Where a file names what it uses, and by what name.
+    struct Naming: Comparable {
+        /// Whether code this store compiled names it there, which orders such a naming first.
+        let isCompiled: Bool
+        let position: Position
+        let name: String
+
+        static func < (lhs: Naming, rhs: Naming) -> Bool {
+            (lhs.isCompiled ? 0 : 1, lhs.position, lhs.name) < (rhs.isCompiled ? 0 : 1, rhs.position, rhs.name)
+        }
+    }
+
     /// For each symbol, the modules whose records define it.
     ///
     /// A symbol the compiler synthesizes is defined nowhere, and is taken to be defined by the module its USR names
@@ -203,16 +211,16 @@ private struct Uses {
     let definers: [[ModuleID]]
     /// For each file, what its records' occurrences name, and relate them to, outside its imports, the members it
     /// names where they record nothing, and what the compiler looks up for its code by a name it does not write; none
-    /// that no module the store records defines.
-    let used: [Set<Use>]
+    /// that no module the store records defines. Each with its first naming.
+    let used: [[Use: Naming]]
     /// For each first-party file, the types and conformances `RequiredImports` lists, by the modules one of which may
     /// declare each.
     let requiredModules: [Set<Set<ModuleID>>]
-    /// For each first-party file, whether it names a member where none of its records holds an occurrence whose
-    /// declaring modules `WrittenTypes` does not show.
-    let hasUnrecordedMember: [Bool]
-    /// For each first-party file, whether it declares something whose type `RequiredImports` needs and does not read.
-    let hasUnrecordedType: [Bool]
+    /// For each first-party file, where its compiled code names a member where none of its records holds an
+    /// occurrence, whose declaring modules `WrittenTypes` does not show.
+    let unrecordedMembers: [Set<Blocker>]
+    /// For each first-party file, what its compiled code declares whose type `RequiredImports` needs and does not read.
+    let unrecordedTypes: [Set<Blocker>]
 
     init(_ codebase: Codebase, _ sources: Sources) {
         let model = codebase.model
@@ -231,44 +239,86 @@ private struct Uses {
             definers[symbol].isEmpty ? nil : Use(definers: Set(definers[symbol]), isMember: model.isMember(symbol))
         }
 
-        var used = [Set<Use>](repeating: [], count: sources.facts.count)
+        var used = [[Use: Naming]](repeating: [:], count: sources.facts.count)
+        func use(_ use: Use, in file: FileID, _ naming: Naming) {
+            if used[file][use].map({ naming < $0 }) ?? true {
+                used[file][use] = naming
+            }
+        }
+        func use(_ symbol: SymbolID, in file: FileID, at position: Position) {
+            if let symbolUse = symbolUses[symbol] {
+                // An accessor is named by its property's name.
+                let named = model.symbols[symbol].isAccessor ? model.symbols[symbol].parent ?? symbol : symbol
+                use(
+                    symbolUse, in: file,
+                    Naming(isCompiled: true, position: position, name: model.symbols[named].info.name))
+            }
+        }
         for (recordID, record) in model.records.enumerated() {
             guard let file = sources.fileOfRecord[recordID], let names = record.names else {
                 continue
             }
             let imports = sources.facts[file].imports
-            used[file].formUnion(names.related.lazy.compactMap { symbolUses[$0] })
+            for (symbol, position) in names.related {
+                use(symbol, in: file, at: position)
+            }
             for (symbol, position) in names.unrelated where !imports.contains(where: { $0.range.contains(position) }) {
-                if let use = symbolUses[symbol] {
-                    used[file].insert(use)
-                }
+                use(symbol, in: file, at: position)
             }
         }
         for reference in codebase.compilerLookups {
-            if let file = sources.fileOfRecord[reference.location.record], let use = symbolUses[reference.target] {
-                used[file].insert(use)
+            if let file = sources.fileOfRecord[reference.location.record] {
+                use(reference.target, in: file, at: reference.location.position)
             }
         }
 
         let types = codebase.writtenTypes
-        var hasUnrecordedMember = [Bool](repeating: false, count: codebase.files.count)
+        var unrecordedMembers = [Set<Blocker>](repeating: [], count: codebase.files.count)
         for file in codebase.files.indices {
             for member in codebase.files[file].memberNames where !types.isRecorded(member.position, in: file) {
-                guard let declarers = types.declarers(of: member, in: file) else {
-                    hasUnrecordedMember[file] = true
-                    continue
-                }
-                let modules = Set(declarers.flatMap { definers[$0] })
-                if !modules.isEmpty {
-                    used[file].insert(Use(definers: modules, isMember: true))
+                let isCompiled = codebase.isCompiled(at: member.position, in: file)
+                switch types.declarers(of: member, in: file) {
+                case .declarers(let declarers):
+                    let modules = Set(declarers.flatMap { definers[$0] })
+                    if !modules.isEmpty {
+                        use(
+                            Use(definers: modules, isMember: true), in: file,
+                            Naming(isCompiled: isCompiled, position: member.position, name: member.name))
+                    }
+                case .unshown(let reason) where isCompiled:
+                    unrecordedMembers[file].insert(
+                        Blocker(
+                            place: PathPosition(path: model.files[file].path, member.position),
+                            subject: reason.subject(ofMember: member.name)))
+                case .unshown:
+                    break
                 }
             }
         }
         let requiredImports = RequiredImports(codebase)
         self.used = used
         requiredModules = requiredImports.declaringModules
-        self.hasUnrecordedMember = hasUnrecordedMember
-        hasUnrecordedType = requiredImports.hasUnrecordedType
+        self.unrecordedMembers = unrecordedMembers
+        unrecordedTypes = requiredImports.unrecordedTypes
+    }
+}
+
+extension UnshownDeclarers {
+    /// What code that names `member`, where the store records nothing, for this reason, is, and what would let the
+    /// scan judge the imports of its file.
+    fileprivate func subject(ofMember member: String) -> String {
+        switch self {
+        case .dynamicMember: "member '\(member)' reached through a dynamic member subscript"
+        case .differingDeclarations:
+            "member '\(member)' of a value whose declaration differs between the compilations of its file"
+        case .rebound: "member '\(member)' of a name an #if block may rebind"
+        case .unrecordedBase: "member '\(member)' of a value named where the store records nothing"
+        case .keyPathComponent: "member '\(member)' in a key path, where a dynamic member subscript may reach it"
+        case .unreadClass: "member '\(member)' of a class the store does not show every superclass of"
+        case .unshownType:
+            "member '\(member)' named unqualified in a type the store shows no one struct, class, enum or actor at"
+        case .unwrittenType: "member '\(member)' of a value whose type is not written, until the type is written"
+        }
     }
 }
 
@@ -358,10 +408,11 @@ private struct Modules {
         return Set(provided(by: module).map { model.modules[$0] }).union(reexports[module].opaque)
     }
 
+    /// The verdict on an import whatever code of its file the store cannot judge, which only holds back an unused one.
+    ///
     /// - Parameter loading: The modules the store records the import to load; none if no record compiled it.
     func verdict(
-        on imported: Import, loading: Set<String>, in file: FileID, fileReason: ImportUse.Reason?, _ sources: Sources,
-        _ uses: Uses
+        on imported: Import, loading: Set<String>, in file: FileID, _ sources: Sources, _ uses: Uses
     ) -> ImportUse.Verdict {
         guard !loading.isEmpty else {
             return .notJudged(.notCompiled)
@@ -380,13 +431,10 @@ private struct Modules {
             return .notJudged(.preconcurrency)
         }
         let provided = modules.reduce(into: Set<ModuleID>()) { $0.formUnion(self.provided(by: $1)) }
-        if uses.used[file].contains(where: { !provided.isDisjoint(with: $0.definers) })
+        if uses.used[file].keys.contains(where: { !provided.isDisjoint(with: $0.definers) })
             || uses.requiredModules[file].contains(where: { !provided.isDisjoint(with: $0) })
         {
             return .used
-        }
-        if let fileReason {
-            return .notJudged(fileReason)
         }
         if !provided.isDisjoint(with: nestingTypes) {
             return .notJudged(.nestedType)

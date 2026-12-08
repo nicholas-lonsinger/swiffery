@@ -7,5 +7,5 @@ func conditionalLocal(pair: (rawValue: String, count: Int)) -> String {
     #if DEBUG
     let pair = favoriteGenre()
     #endif
-    return pair.rawValue
+    return pair.rawValue // expect: unjudged member 'rawValue' of a name an #if block may rebind
 }

@@ -204,7 +204,7 @@ struct Codebase {
                     continue
                 }
                 let targets =
-                    types.declarers(of: member, in: file).map { declarers in
+                    types.declarers(of: member, in: file).known.map { declarers in
                         let protocols = Set(declarers.flatMap(conformances.protocols(of:)))
                         return candidates.filter { model.symbols[$0].parent.map(protocols.contains) == true }
                     } ?? candidates
@@ -269,6 +269,11 @@ struct Codebase {
     /// Whether this store compiled the code written in `clause` of `file`, or outside every clause when it is `nil`.
     func isCompiled(_ clause: Int?, in file: FileID) -> Bool {
         clause.map { compiledClauses[file][$0] } ?? true
+    }
+
+    /// Whether this store compiled the code written at `position` in `file`.
+    func isCompiled(at position: Position, in file: FileID) -> Bool {
+        isCompiled(files[file].innermostClause(containing: position), in: file)
     }
 
     /// For each module, the names written in the clauses this store did not compile, of those `including` takes, in
