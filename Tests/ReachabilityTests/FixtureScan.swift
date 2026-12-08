@@ -261,6 +261,14 @@ struct FixtureScan: Sendable {
         modules.append(
             Module(
                 name: "ActorReader", directory: "ActorReader", role: .library, settings: [.memberImportVisibility]))
+        modules.append(Module(name: "ActorTool", directory: "ActorTool", role: .executable, builds: [.left, .right]))
+        modules.append(
+            Module(name: "ActorScopes", directory: "ActorScopes", role: .executable, builds: [.left, .right]))
+        modules.append(
+            Module(name: "ActorSystemAlias", directory: "ActorSystemAlias", role: .library, builds: [.left, .right]))
+        modules.append(Module(name: "ActorStage", directory: "ActorStage", role: .library, builds: [.left, .right]))
+        modules.append(
+            Module(name: "ActorClient", directory: "ActorClient", role: .executable, builds: [.left, .right]))
         #endif
         #if canImport(AppIntents)
         modules.append(Module(name: "Intents", directory: "Intents", role: .library))

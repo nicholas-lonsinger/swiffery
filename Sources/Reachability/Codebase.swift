@@ -47,6 +47,9 @@ struct Codebase {
     let definedAt: [[Int: SymbolID]]
     /// What the files write of the types members are named on.
     let writtenTypes: WrittenTypes
+    /// The `DefaultDistributedActorSystem` each distributed actor takes, at the actor; `uses` and
+    /// `unattributedReferences` hold each too.
+    let defaultActorSystems: [StoreModel.Reference]
 
     /// A class declared in a body, which holds no symbol, nor do its members.
     struct LocalSubclass {
@@ -123,6 +126,10 @@ struct Codebase {
         }
         for (target, location) in Self.typeWitnessNames(model, files, compiledClauses, writtenTypes) {
             add(target, at: location)
+        }
+        defaultActorSystems = Self.defaultActorSystems(model, files, declarations, definedAt, compiledClauses, loading)
+        for reference in defaultActorSystems {
+            add(reference.target, at: reference.location)
         }
         self.uses = uses
         self.unattributedReferences = unattributedReferences

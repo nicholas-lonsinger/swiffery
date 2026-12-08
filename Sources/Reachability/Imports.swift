@@ -7,8 +7,8 @@ import SourceFacts
 /// Only an import of a first-party Swift module is judged: the scan reads every source file of such a module, so it
 /// knows what the module re-exports. An import of module M is used when the file names something M defines, or
 /// something a module M re-exports with `@_exported import` defines, through first-party modules transitively, or one
-/// of the modules that may declare a type `TypeImports` lists for the file; an extension's members are defined by the
-/// module that writes the extension.
+/// of the modules that may declare a type `TypeImports` lists for the file, or the `DefaultDistributedActorSystem` a
+/// distributed actor it declares takes; an extension's members are defined by the module that writes the extension.
 struct ImportUse {
     /// An import, by file and by index in the file's facts.
     struct Site: Hashable {
@@ -200,8 +200,9 @@ private struct Uses {
     /// A symbol the compiler synthesizes is defined nowhere, and is taken to be defined by the module its USR names
     /// first, the module of the type it belongs to; a module is defined by itself.
     let definers: [[ModuleID]]
-    /// For each file, what its records' occurrences name, and relate them to, outside its imports, and the members it
-    /// names where they record nothing; none that no module the store records defines.
+    /// For each file, what its records' occurrences name, and relate them to, outside its imports, the members it
+    /// names where they record nothing, and the actor systems its distributed actors take; none that no module the
+    /// store records defines.
     let used: [Set<Use>]
     /// For each first-party file, the types `TypeImports` lists, by the modules one of which may declare each.
     let typeModules: [Set<Set<ModuleID>>]
@@ -239,6 +240,11 @@ private struct Uses {
                 if let use = symbolUses[symbol] {
                     used[file].insert(use)
                 }
+            }
+        }
+        for reference in codebase.defaultActorSystems {
+            if let file = sources.fileOfRecord[reference.location.record], let use = symbolUses[reference.target] {
+                used[file].insert(use)
             }
         }
 
