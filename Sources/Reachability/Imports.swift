@@ -6,8 +6,9 @@ import SourceFacts
 ///
 /// Only an import of a first-party Swift module is judged: the scan reads every source file of such a module, so it
 /// knows what the module re-exports. An import of module M is used when the file names something M defines, or
-/// something a module M re-exports with `@_exported import` defines, through first-party modules transitively; an
-/// extension's members are defined by the module that writes the extension.
+/// something a module M re-exports with `@_exported import` defines, through first-party modules transitively, or one
+/// of the modules that may declare a type `TypeImports` lists for the file; an extension's members are defined by the
+/// module that writes the extension.
 struct ImportUse {
     /// An import, by file and by index in the file's facts.
     struct Site: Hashable {
@@ -47,6 +48,9 @@ struct ImportUse {
         /// of, or of a class the store does not show every superclass of: the store does not show which module the
         /// member comes from.
         case unrecordedMember
+        /// The file declares something whose type's modules the compiler requires it to import, and the store records
+        /// no type of it, as `TypeImports` lists.
+        case unrecordedType
         /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
         /// cross-import overlay is: the store does not show which of the file's imports brings it.
         case unseenLoad
@@ -123,6 +127,9 @@ struct ImportUse {
         if uses.hasUnrecordedMember[file] {
             return .unrecordedMember
         }
+        if uses.hasUnrecordedType[file] {
+            return .unrecordedType
+        }
         // Without `MemberImportVisibility` a member is visible wherever its module is loaded; any other declaration is
         // visible only where an import provides it.
         let loadable = loading.loadable(by: file)
@@ -196,9 +203,13 @@ private struct Uses {
     /// For each file, what its records' occurrences name, and relate them to, outside its imports, and the members it
     /// names where they record nothing; none that no module the store records defines.
     let used: [Set<Use>]
+    /// For each first-party file, the types `TypeImports` lists, by the modules one of which may declare each.
+    let typeModules: [Set<Set<ModuleID>>]
     /// For each first-party file, whether it names a member where none of its records holds an occurrence whose
     /// declaring modules `WrittenTypes` does not show.
     let hasUnrecordedMember: [Bool]
+    /// For each first-party file, whether it declares something whose type `TypeImports` needs and does not read.
+    let hasUnrecordedType: [Bool]
 
     init(_ codebase: Codebase, _ sources: Sources) {
         let model = codebase.model
@@ -245,8 +256,11 @@ private struct Uses {
                 }
             }
         }
+        let typeImports = TypeImports(codebase)
         self.used = used
+        typeModules = typeImports.declaringModules
         self.hasUnrecordedMember = hasUnrecordedMember
+        hasUnrecordedType = typeImports.hasUnrecordedType
     }
 }
 
@@ -358,7 +372,9 @@ private struct Modules {
             return .notJudged(.preconcurrency)
         }
         let provided = modules.reduce(into: Set<ModuleID>()) { $0.formUnion(self.provided(by: $1)) }
-        if uses.used[file].contains(where: { !provided.isDisjoint(with: $0.definers) }) {
+        if uses.used[file].contains(where: { !provided.isDisjoint(with: $0.definers) })
+            || uses.typeModules[file].contains(where: { !provided.isDisjoint(with: $0) })
+        {
             return .used
         }
         if let fileReason {

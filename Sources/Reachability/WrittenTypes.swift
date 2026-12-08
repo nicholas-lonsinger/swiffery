@@ -88,6 +88,43 @@ struct WrittenTypes {
         }
     }
 
+    /// The structs, classes, enums and protocols the store records a reference to in the type the typealias `symbol`
+    /// names, and in that of each typealias it names, with the struct or enum `Self` names in one: every one a type the
+    /// typealias spells names, but the generic parameters it substitutes, a protocol's `Self`, and the types a
+    /// typealias outside the files the scan reads names.
+    func namedTypes(ofTypealias symbol: SymbolID) -> Set<SymbolID> {
+        var named: Set<SymbolID> = []
+        var aliases: Set<SymbolID> = [symbol]
+        var pending = [symbol]
+        while let alias = pending.popLast() {
+            let written = zip(model.symbols[alias].definitions.filter { !$0.isImplicit }, declarations[alias])
+            for (definition, declaration) in written {
+                guard let range = declaration.typeRange else {
+                    continue
+                }
+                if declaration.typeNames.contains("Self"), let parent = model.symbols[alias].parent {
+                    let type = model.symbols[parent].extendedType ?? parent
+                    if [.struct, .enum].contains(model.symbols[type].info.kind) {
+                        named.insert(type)
+                    }
+                }
+                for (position, targets) in referenced[definition.file] where range.contains(position) {
+                    for target in targets {
+                        switch model.symbols[target].info.kind {
+                        case .struct, .class, .enum, .protocol:
+                            named.insert(target)
+                        case .typealias where aliases.insert(target).inserted:
+                            pending.append(target)
+                        default:
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return named
+    }
+
     /// The struct, class, enum or actor the store defines, or defines an extension of, at `position` in `file`.
     private func declaredType(at position: Position, in file: FileID) -> SymbolID? {
         let symbols = model.symbols
