@@ -11,6 +11,7 @@ struct Swiffery: ParsableCommand {
             Exits 0 when the command ran and printed a report that lists nothing, or no report; 1 when it printed one \
             that lists something, in any section; 2 when it could not run.
             """,
+        version: Release.version,
         subcommands: [ScanCommand.self, CombineCommand.self])
 
     static func main() async {
@@ -162,8 +163,9 @@ extension Swiffery {
                 rules applied together would report the same; one on an import, or a name of an ignore:parameters \
                 directive, when with the directives on declarations and files and no other, every scan's verdicts \
                 would report the same without it. A Swift file is reported when a scan found it and none compiled \
-                it. Files of scans that read one path with different contents are refused, and so is a --test-module \
-                name given to a scan when none of the scans given it found a module of that name.
+                it. A file another version of swiffery wrote is refused, and so are files of scans that read one path \
+                with different contents, and a --test-module name given to a scan when none of the scans given it \
+                found a module of that name.
                 """)
 
         @Option(

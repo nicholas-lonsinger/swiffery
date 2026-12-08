@@ -1,6 +1,7 @@
 name: Release
 
-# A tag v* publishes a release of that tag's archives; a manual run builds the same files as artifacts only.
+# A tag v* publishes a release of that tag's archives, once the tag is v and the version the source states; a manual
+# run builds the same files as artifacts only.
 on:
   push:
     tags: ['v*']
@@ -13,8 +14,31 @@ env:
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
 
 jobs:
+  tag:
+    name: Tag names the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version
+        if: github.ref_type == 'tag'
+        run: |
+          source=Sources/Reachability/Release.swift
+          version=$(sed -n 's/^    public static let version = "\(.*\)"$/\1/p' "$source")
+          if [ -z "$version" ]; then
+            echo "$source states no version" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag $GITHUB_REF_NAME is not v$version, the version $source states" >&2
+            exit 1
+          fi
+
   macos:
     name: macOS universal
+    needs: tag
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -63,6 +87,7 @@ jobs:
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    needs: tag
     runs-on: ${{ matrix.runner }}
     container: swift:6.4.3-noble
     timeout-minutes: 30
