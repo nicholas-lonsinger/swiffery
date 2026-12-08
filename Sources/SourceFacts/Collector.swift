@@ -15,6 +15,7 @@ final class Collector: SyntaxVisitor {
     private(set) var hasTopLevelCode = false
     private(set) var sugaredTypeCalls: [SugaredTypeCall] = []
     private(set) var memberNames: [MemberName] = []
+    private(set) var closures: [Position] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
     private var enclosing: [Int] = []
@@ -495,6 +496,11 @@ final class Collector: SyntaxVisitor {
                 + node.additionalTrailingClosures.map { .labeled($0.label.boundName) }
             addSugaredTypeCall(callee.unparenthesized, sugar, wrapped, arguments: arguments)
         }
+        return .visitChildren
+    }
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+        closures.append(locations.position(of: node.leftBrace))
         return .visitChildren
     }
 

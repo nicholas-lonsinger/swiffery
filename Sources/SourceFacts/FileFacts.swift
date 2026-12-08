@@ -21,6 +21,8 @@ public struct FileFacts: Sendable, Equatable, Codable {
     /// `self` and a tuple element's index, which name no declaration; and each unqualified identifier or type name in a
     /// type's or an extension's body that may name a member of it.
     public let memberNames: [MemberName]
+    /// Where each closure starts: its `{`.
+    public let closures: [Position]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
