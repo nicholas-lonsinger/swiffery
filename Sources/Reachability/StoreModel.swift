@@ -117,6 +117,8 @@ struct StoreModel {
         /// records the witnessing: a conformance a superclass's member or a protocol extension's satisfies, or one an
         /// extension declares for members written elsewhere. `nil` where the witness's own definition records it.
         let conformer: SymbolID?
+        /// Where the store records the witnessing: the witness's definition, or the conformance's declaration.
+        let location: Location
     }
 
     private(set) var symbols: [Symbol] = []
@@ -264,7 +266,7 @@ struct StoreModel {
                         symbols[symbol].isAccessor = true
                     }
                     if relation.roles.contains(.overrideOf) {
-                        addWitness(Witness(witness: symbol, base: related, conformer: nil))
+                        addWitness(Witness(witness: symbol, base: related, conformer: nil, location: location))
                     }
                 }
             } else if occurrence.roles.contains(.reference) {
@@ -295,7 +297,8 @@ struct StoreModel {
                 // extension that declares the conformance.
                 let conformer = occurrence.relations.first { $0.roles.contains(.containedBy) }.map { ids[$0.symbol] }
                 for relation in occurrence.relations where relation.roles.contains(.overrideOf) {
-                    addWitness(Witness(witness: symbol, base: ids[relation.symbol], conformer: conformer))
+                    addWitness(
+                        Witness(witness: symbol, base: ids[relation.symbol], conformer: conformer, location: location))
                 }
             }
         }

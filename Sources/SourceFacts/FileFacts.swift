@@ -26,6 +26,9 @@ public struct FileFacts: Sendable, Equatable, Codable {
     /// Each literal the code writes that the compiler can give a default type, outside `#if` conditions, in source
     /// order.
     public let literals: [Literal]
+    /// Each type the code writes in sugar, or gives a value of without writing its name, outside `#if` conditions, in
+    /// source order.
+    public let impliedTypes: [ImpliedType]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
@@ -163,8 +166,8 @@ public struct Declaration: Sendable, Equatable, Codable {
     public let missingInitialValue: MissingInitialValue?
     /// The names of the generic parameters its own generic parameter clause declares, as `T` in `func f<T>()`.
     public let genericParameters: [String]
-    /// The type written for a variable bound by a lone name, a function's or subscript's result type, or the type a
-    /// typealias names.
+    /// The type written for a variable bound by a lone name, a function's or subscript's result type, the type a
+    /// typealias names, or an associated type's default.
     public let type: TypeEvidence
     /// Where that type is written.
     public let typeRange: Range<Position>?
@@ -456,5 +459,26 @@ public struct Literal: Sendable, Equatable, Codable {
         case color
         case image
         case fileReference
+    }
+}
+
+/// A type the code writes in sugar, or gives an expression whose type no name it writes spells.
+public struct ImpliedType: Sendable, Equatable, Codable {
+    public let kind: Kind
+    /// Where the type or the expression starts.
+    public let position: Position
+
+    public enum Kind: Sendable, Hashable, Codable {
+        /// `Array`'s: `[T]`, or an array literal.
+        case array
+        /// `Dictionary`'s: `[K: V]`, or a dictionary literal.
+        case dictionary
+        /// `Optional`'s: `T?` or `T!`, `nil`, optional chaining, `try?` or `as?`.
+        case optional
+        /// One of a module the standard library's or a platform's: a key path's, a regex literal's, `[n of T]`, or a
+        /// built-in expression macro's, as `#line`'s.
+        case standard
+        /// Any type: a freestanding macro's expansion's, which the file does not hold.
+        case macroExpansion
     }
 }

@@ -18,6 +18,7 @@ final class Collector: SyntaxVisitor {
     private(set) var memberNames: [MemberName] = []
     private(set) var closures: [Range<Position>] = []
     private(set) var literals: [Literal] = []
+    private(set) var impliedTypes: [ImpliedType] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
     private var enclosing: [Int] = []
@@ -69,7 +70,9 @@ final class Collector: SyntaxVisitor {
             }
         let resultType = node.as(FunctionDeclSyntax.self)?.signature.returnClause?.type
             ?? node.as(SubscriptDeclSyntax.self)?.returnClause.type
-        let type = writtenType ?? resultType ?? node.as(TypeAliasDeclSyntax.self)?.initializer.value
+        let type =
+            writtenType ?? resultType ?? node.as(TypeAliasDeclSyntax.self)?.initializer.value
+            ?? node.as(AssociatedTypeDeclSyntax.self)?.initializer?.value
         declarations.append(
             Declaration(
                 kind: kind,
@@ -568,22 +571,89 @@ final class Collector: SyntaxVisitor {
     }
 
     override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
-        guard let kind = Self.objectLiterals[node.macroName.text] else {
-            return .visitChildren
+        if let kind = Self.objectLiterals[node.macroName.text] {
+            return addLiteral(kind, node)
         }
-        return addLiteral(kind, node)
+        return addImpliedType(Self.builtInMacros.contains(node.macroName.text) ? .standard : .macroExpansion, node)
     }
 
     private static let objectLiterals: [String: Literal.Kind] = [
         "colorLiteral": .color, "imageLiteral": .image, "fileLiteral": .fileReference,
     ]
 
+    /// The expression macros the compiler expands itself, each to a value of a type of the standard library's or of a
+    /// platform's module.
+    private static let builtInMacros: Set<String> = [
+        "column", "dsohandle", "file", "fileID", "filePath", "function", "isolation", "keyPath", "line", "selector",
+    ]
+
     private func addLiteral(_ kind: Literal.Kind, _ node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
-        let isCondition = sequence(first: Syntax(node), next: \.parent).contains { syntax in
-            syntax.parent?.as(IfConfigClauseSyntax.self)?.condition?.id == syntax.id
-        }
-        if !isCondition {
+        if !node.isInCondition {
             literals.append(Literal(kind: kind, position: locations.position(node.positionAfterSkippingLeadingTrivia)))
+        }
+        return .visitChildren
+    }
+
+    // MARK: Implied types
+
+    override func visit(_ node: ArrayTypeSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.array, node)
+    }
+
+    override func visit(_ node: ArrayExprSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.array, node)
+    }
+
+    override func visit(_ node: DictionaryTypeSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.dictionary, node)
+    }
+
+    override func visit(_ node: DictionaryExprSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.dictionary, node)
+    }
+
+    override func visit(_ node: OptionalTypeSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.optional, node)
+    }
+
+    override func visit(_ node: ImplicitlyUnwrappedOptionalTypeSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.optional, node)
+    }
+
+    override func visit(_ node: NilLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.optional, node)
+    }
+
+    override func visit(_ node: OptionalChainingExprSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.optional, node)
+    }
+
+    override func visit(_ node: TryExprSyntax) -> SyntaxVisitorContinueKind {
+        node.questionOrExclamationMark?.tokenKind == .postfixQuestionMark
+            ? addImpliedType(.optional, node) : .visitChildren
+    }
+
+    override func visit(_ node: AsExprSyntax) -> SyntaxVisitorContinueKind {
+        node.questionOrExclamationMark?.tokenKind == .postfixQuestionMark
+            ? addImpliedType(.optional, node) : .visitChildren
+    }
+
+    override func visit(_ node: InlineArrayTypeSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.standard, node)
+    }
+
+    override func visit(_ node: KeyPathExprSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.standard, node)
+    }
+
+    override func visit(_ node: RegexLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        addImpliedType(.standard, node)
+    }
+
+    private func addImpliedType(_ kind: ImpliedType.Kind, _ node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
+        if !node.isInCondition {
+            impliedTypes.append(
+                ImpliedType(kind: kind, position: locations.position(node.positionAfterSkippingLeadingTrivia)))
         }
         return .visitChildren
     }
@@ -816,6 +886,13 @@ extension SyntaxProtocol {
         let last = lastToken(viewMode: .sourceAccurate)
         let beforeComma = last?.tokenKind == .comma ? last?.previousToken(viewMode: .sourceAccurate) : last
         return beforeComma?.endPositionBeforeTrailingTrivia ?? endPositionBeforeTrailingTrivia
+    }
+
+    /// Whether the node is written in an `#if` clause's condition.
+    fileprivate var isInCondition: Bool {
+        sequence(first: Syntax(self), next: \.parent).contains { syntax in
+            syntax.parent?.as(IfConfigClauseSyntax.self)?.condition?.id == syntax.id
+        }
     }
 }
 

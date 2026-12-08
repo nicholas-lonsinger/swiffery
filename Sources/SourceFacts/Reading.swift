@@ -18,6 +18,7 @@ extension FileFacts {
             sugaredTypeCalls: collector.sugaredTypeCalls,
             memberNames: collector.memberNames,
             closures: collector.closures,
-            literals: collector.literals)
+            literals: collector.literals,
+            impliedTypes: collector.impliedTypes)
     }
 }

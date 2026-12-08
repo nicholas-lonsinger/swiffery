@@ -13,10 +13,12 @@ struct WrittenTypes {
     private let declarations: [[Declaration]]
     /// For each file, the symbols the store records a reference to at each position.
     private let referenced: [[Position: [SymbolID]]]
+    /// For each file, the positions of `referenced`, sorted.
+    private let referencePositions: [[Position]]
     /// For each file, the types and extensions the store defines at each position.
     private let declaredTypes: [[Position: [SymbolID]]]
     /// For each type, the extensions of it that declare a conformance.
-    private let conformingExtensions: [SymbolID: [SymbolID]]
+    let conformingExtensions: [SymbolID: [SymbolID]]
 
     init(_ model: StoreModel, _ declarations: [[Declaration]]) {
         self.model = model
@@ -31,6 +33,7 @@ struct WrittenTypes {
             }
         }
         self.referenced = referenced
+        referencePositions = referenced.map { $0.keys.sorted() }
         var declaredTypes = [[Position: [SymbolID]]](repeating: [:], count: model.files.count)
         for (id, symbol) in model.symbols.enumerated()
         where [SymbolKind.struct, .class, .enum, .protocol, .extension].contains(symbol.info.kind) {
@@ -51,6 +54,24 @@ struct WrittenTypes {
     /// Whether the store records a reference at `position` in `file`.
     func isRecorded(_ position: Position, in file: FileID) -> Bool {
         referenced[file][position] != nil
+    }
+
+    /// The symbols the store records a reference to in `ranges` of `file`, by position.
+    func references(in ranges: [Range<Position>], of file: FileID) -> [(position: Position, targets: [SymbolID])] {
+        let positions = referencePositions[file]
+        return ranges.flatMap { range in
+            var low = 0
+            var high = positions.count
+            while low < high {
+                let middle = (low + high) / 2
+                if positions[middle] < range.lowerBound {
+                    low = middle + 1
+                } else {
+                    high = middle
+                }
+            }
+            return positions[low...].prefix { $0 < range.upperBound }.map { ($0, referenced[file][$0]!) }
+        }
     }
 
     /// The declarations one of whose modules declares `member`, named in `file` where the store records nothing; `nil`
@@ -108,16 +129,14 @@ struct WrittenTypes {
                         named.insert(type)
                     }
                 }
-                for (position, targets) in referenced[definition.file] where range.contains(position) {
-                    for target in targets {
-                        switch model.symbols[target].info.kind {
-                        case .struct, .class, .enum, .protocol:
-                            named.insert(target)
-                        case .typealias where aliases.insert(target).inserted:
-                            pending.append(target)
-                        default:
-                            break
-                        }
+                for target in references(in: [range], of: definition.file).flatMap(\.targets) {
+                    switch model.symbols[target].info.kind {
+                    case .struct, .class, .enum, .protocol:
+                        named.insert(target)
+                    case .typealias where aliases.insert(target).inserted:
+                        pending.append(target)
+                    default:
+                        break
                     }
                 }
             }
