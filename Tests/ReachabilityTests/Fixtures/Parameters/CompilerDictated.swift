@@ -138,7 +138,7 @@ final class Settings {
 protocol Lookup {}
 
 extension Lookup {
-    subscript(dynamicMember member: String) -> Int { // expect: unused subscript 'subscript(dynamicMember:)'
+    subscript(dynamicMember member: String) -> Int {
         member.count
     }
 }
@@ -155,7 +155,7 @@ struct Spot {
 
 @dynamicMemberLookup
 class Marker {
-    subscript(dynamicMember member: String) -> Int { // expect: unused subscript 'subscript(dynamicMember:)'
+    subscript(dynamicMember member: String) -> Int {
         member.count
     }
 }

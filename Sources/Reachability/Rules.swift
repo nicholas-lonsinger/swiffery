@@ -354,46 +354,176 @@ enum Rules {
         }
     }
 
-    /// The members the compiler calls by name on a type that carries an attribute, where the store records none of
-    /// the calls, each by its name as the store spells it, under the attribute.
+    /// The members an attribute requires the type that carries it to have, one at least, or makes the compiler call on
+    /// it by name where the store records none of the calls, each by its name as the store spells it, or by how that
+    /// begins where the entry ends in `(`, under the attribute.
     ///
     /// The store records the compiler's calls of a result builder's methods, of a wrapper's `init(wrappedValue:)` and
     /// of `subscript(dynamicMember:)`, each as an implicit reference.
-    private static let unrecordedAttributeCalls: [String: Set<String>] = [
-        // A wrapped property's accessors read `wrappedValue`, or the enclosing-instance subscript in its stead, and
-        // its `$` name `projectedValue`, or the projected enclosing-instance subscript; a wrapped parameter's `$`
-        // argument passes through `init(projectedValue:)`.
+    private static let attributeMemberNames: [String: [String]] = [
+        // A wrapped property's accessors read `wrappedValue`, which the wrapper must have, or the enclosing-instance
+        // subscript in its stead, and its `$` name `projectedValue`, or the projected enclosing-instance subscript; a
+        // wrapped parameter's `$` argument passes through `init(projectedValue:)`.
         "propertyWrapper": [
             "wrappedValue", "projectedValue", "subscript(_enclosingInstance:wrapped:storage:)",
             "subscript(_enclosingInstance:projected:storage:)", "init(projectedValue:)",
         ],
-        // Calling a value of the type calls one of these.
+        // Calling a value of the type calls one of these, and the type must have one whether code calls it or not.
         "dynamicCallable": ["dynamicallyCall(withArguments:)", "dynamicallyCall(withKeywordArguments:)"],
+        // The type must have one whether code reads a dynamic member or not.
+        "dynamicMemberLookup": ["subscript(dynamicMember:)"],
+        // The builder must have a `buildBlock` method, or both `buildPartialBlock` ones, whether code applies it or
+        // not.
+        "resultBuilder": ["buildBlock(", "buildPartialBlock("],
     ]
 
-    /// The type whose attribute makes the compiler call `symbol`, a member of it or of an extension of it, by name
-    /// where the store records none of the calls.
-    static func unrecordedAttributeCaller(of symbol: SymbolID, _ codebase: Codebase) -> SymbolID? {
+    /// For each symbol, the types whose attribute requires it as a member, or makes the compiler call it by name where
+    /// the store records none of the calls: a member of the type, of an extension of it, of a superclass, or of a
+    /// protocol it or a superclass conforms to, or an extension of one, which is where the compiler looks a member up.
+    /// The store records none of the superclasses and protocols of a type outside the analyzed code, through which
+    /// lookup goes on, so a member of an extension of such a type may be any attributed type's.
+    static func attributeTypes(_ codebase: Codebase) -> [[SymbolID]] {
         let model = codebase.model
-        guard let parent = model.symbols[symbol].parent,
-            [.class, .struct, .enum, .protocol, .extension].contains(model.symbols[parent].info.kind),
-            let type = model.enclosingType(of: symbol)
-        else {
-            return nil
+        let conformances = Conformances(model)
+        // Each attributed type with the names it takes, and for each type or protocol whose members it takes, those.
+        var attributed: [(type: SymbolID, names: [String])] = []
+        var takers: [SymbolID: [(type: SymbolID, names: [String])]] = [:]
+        for (type, declarations) in codebase.declarations.enumerated() {
+            let names = declarations.flatMap(\.attributes).flatMap { attributeMemberNames[$0.name, default: []] }
+            guard !names.isEmpty else {
+                continue
+            }
+            attributed.append((type, names))
+            for declaring in sequence(first: type, next: model.superclass(of:)) {
+                for holder in [declaring] + conformances.protocols(of: declaring) {
+                    takers[holder, default: []].append((type, names))
+                }
+            }
         }
-        let name = model.symbols[symbol].info.name
-        let isCalled = codebase.declarations[type].flatMap(\.attributes).contains { attribute in
-            unrecordedAttributeCalls[attribute.name]?.contains(name) == true
+        var types = [[SymbolID]](repeating: [], count: model.symbols.count)
+        for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
+            guard let parent = symbol.parent,
+                [.class, .struct, .enum, .protocol, .extension].contains(model.symbols[parent].info.kind),
+                let holder = model.enclosingType(of: id)
+            else {
+                continue
+            }
+            let name = symbol.info.name
+            let holderTakers = model.symbols[holder].isDefined ? takers[holder, default: []] : attributed
+            for (type, names) in holderTakers where !types[id].contains(type) {
+                if names.contains(where: { $0.hasSuffix("(") ? name.hasPrefix($0) : name == $0 }) {
+                    types[id].append(type)
+                }
+            }
         }
-        return isCalled ? type : nil
+        return types
     }
 
-    /// A type keeps alive the members the compiler calls on it by name for an attribute it carries, where the store
-    /// records none of the calls.
-    static func attributeCalledMembers(_ codebase: Codebase, into graph: inout RetentionGraph) {
-        for (id, symbol) in codebase.model.symbols.enumerated() where symbol.isDefined {
-            if let type = unrecordedAttributeCaller(of: id, codebase) {
-                graph.keep(id, aliveWith: type, for: .compiling)
+    /// A type keeps alive the members an attribute it carries requires it to have, or makes the compiler call on it by
+    /// name where the store records none of the calls. Of the members an attribute requires, any one compiles the type,
+    /// and a rule that keeps one only while no other is alive would not be monotone: each is kept.
+    static func attributeMembers(_ codebase: Codebase, into graph: inout RetentionGraph) {
+        for (member, types) in attributeTypes(codebase).enumerated() {
+            for type in types {
+                graph.keep(member, aliveWith: type, for: .compiling)
+            }
+        }
+    }
+
+    /// Whether `initializer` is `init()`, or each parameter one of its declarations writes has a default value: of a
+    /// wrapper's own initializers, the one that gives a variable it wraps, written without an initial value or
+    /// attribute arguments, its first value, which the compiler requires to be as accessible as the wrapper (`swiftc`
+    /// 6.4.2).
+    static func takesNoArgument(_ initializer: SymbolID, _ codebase: Codebase) -> Bool {
+        codebase.model.symbols[initializer].info.name == "init()"
+            || codebase.declarations[initializer].contains { declaration in
+                declaration.parameters.allSatisfy { $0.arity == .oneOrNone }
+            }
+    }
+
+    /// A stored variable written with no initial value takes its first value from an initializer of its type, which a
+    /// class or an actor does not compile without; or from its wrapper's own initializer that takes no argument, where
+    /// the wrapping attribute writes no arguments; or, a `var` whose type is written `T?` or `T!` and that nothing
+    /// wraps, as `nil` (`swiftc` 6.4.2). Whether a wrapper gives one is its declaration's to say, which can be outside
+    /// the analyzed code, and a macro attached to the type can wrap the variable, which the store records at the
+    /// macro's attribute, outside the variable's declaration. The store records at a wrapping attribute an implicit
+    /// call of the wrapper's `init(wrappedValue:)` where it has one, whichever initializer gives the value.
+    ///
+    /// Each compilation of such a variable keeps alive, while the variable is alive, each initializer that takes no
+    /// argument of the wrapper whose initializer the store records a call of at an attribute that writes no arguments;
+    /// and, for a class or an actor, unless the variable starts as `nil` with nothing the store records of it outside
+    /// its declaration, one designated initializer of the type that compilation writes: the first, and the first that
+    /// a build without `DEBUG` compiles, where it is another; none where one lives with the type, overriding or
+    /// witnessing a declaration outside the analyzed code. Any designated initializer compiles the type, and the first
+    /// written is the one a reader can tell.
+    static func firstValues(_ codebase: Codebase, into graph: inout RetentionGraph) {
+        let model = codebase.model
+        // Each type's initializers written in it, not in an extension of it.
+        var initializers: [SymbolID: [SymbolID]] = [:]
+        for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .constructor {
+            if let type = symbol.parent {
+                initializers[type, default: []].append(id)
+            }
+        }
+        var uses: [SymbolID: [StoreModel.Use]] = [:]
+        for use in codebase.uses
+        where codebase.declarations[use.user].contains(where: { $0.missingInitialValue != nil }) {
+            uses[use.user, default: []].append(use)
+        }
+        func designatedInitializers(of type: SymbolID, in record: RecordID) -> [SymbolID] {
+            let isActor = codebase.writtenDefinitions(of: type).contains { definition, declaration in
+                definition.location.record == record && declaration.kind == .actor
+            }
+            var written: [(position: Position, initializer: SymbolID, ships: Bool, lives: Bool)] = []
+            for initializer in initializers[type, default: []] {
+                let lives = model.symbols[initializer].bases.contains { !model.symbols[$0].isDefined }
+                for (definition, declaration) in codebase.writtenDefinitions(of: initializer)
+                where definition.location.record == record && !(isActor && declaration.delegates)
+                    && !declaration.modifiers.contains(where: { $0.name == "convenience" })
+                {
+                    written.append(
+                        (definition.location.position, initializer, codebase.ships(at: definition.location), lives))
+                }
+            }
+            written.sort { $0.position < $1.position }
+            var kept: [SymbolID] = []
+            for candidates in [written, written.filter(\.ships)] where !candidates.contains(where: \.lives) {
+                if let first = candidates.first?.initializer, !kept.contains(first) {
+                    kept.append(first)
+                }
+            }
+            return kept
+        }
+
+        for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
+            for (definition, declaration) in codebase.writtenDefinitions(of: id) {
+                guard let missing = declaration.missingInitialValue else {
+                    continue
+                }
+                let record = definition.location.record
+                let recorded = uses[id, default: []].filter { $0.location.record == record }
+                for attribute in declaration.attributes where attribute.arguments == nil {
+                    for use in recorded
+                    where use.location.position == attribute.position
+                        && model.symbols[use.target].info.kind == .constructor
+                    {
+                        let wrapper = model.enclosingType(of: use.target)
+                        for initializer in wrapper.flatMap({ initializers[$0] }) ?? []
+                        where takesNoArgument(initializer, codebase) {
+                            graph.keep(initializer, aliveWith: id, for: .compiling)
+                        }
+                    }
+                }
+                let startsAsNil =
+                    missing == .startsAsNil && recorded.allSatisfy { declaration.range.contains($0.location.position) }
+                guard !startsAsNil, symbol.info.kind == .instanceProperty, let type = symbol.parent,
+                    model.symbols[type].info.kind == .class
+                else {
+                    continue
+                }
+                for initializer in designatedInitializers(of: type, in: record) {
+                    graph.keep(initializer, aliveWith: id, for: .compiling)
+                }
             }
         }
     }

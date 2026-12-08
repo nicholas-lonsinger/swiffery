@@ -155,6 +155,9 @@ public struct Declaration: Sendable, Equatable, Codable {
     public let implementation: [Range<Position>]
     /// For a variable whose type is not written, its initial value, whose type is the variable's.
     public let untypedInitialValue: Range<Position>?
+    /// For a variable that stores its value and is written with no initial value: what it holds before an initializer
+    /// gives it one, as its declaration writes it. `nil` for any other declaration.
+    public let missingInitialValue: MissingInitialValue?
     /// The names of the generic parameters its own generic parameter clause declares, as `T` in `func f<T>()`.
     public let genericParameters: [String]
     /// The type written for a variable bound by a lone name, a function's or subscript's result type, or the type a
@@ -183,6 +186,14 @@ public struct Declaration: Sendable, Equatable, Codable {
         case inCode
         /// A function declared as a statement of code.
         case localFunction(LocalFunctionUse)
+    }
+
+    /// What a stored variable written with no initial value holds before an initializer gives it one.
+    public enum MissingInitialValue: Sendable, Equatable, Codable {
+        /// `nil`: it is a `var` bound by a lone name, whose type is written `T?` or `T!`, with no attribute.
+        case startsAsNil
+        /// Nothing its declaration writes: what an attribute's wrapper gives it is the wrapper's declaration's to say.
+        case unset
     }
 
     /// How code that runs refers to a local function: code outside every local function, or a local function such

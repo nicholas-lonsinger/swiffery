@@ -116,7 +116,7 @@ class Base { // expect left: undecided class 'Base'
     let base: Int
 
     #if LEFT
-    init() { // expect left: unused initializer 'init()'
+    init() {
         base = 1
     }
     #else

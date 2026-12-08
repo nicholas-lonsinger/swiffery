@@ -28,9 +28,12 @@ Panel().stack()
 _ = Lookup()
 _ = Joined.self
 _ = Caller()(1, 2)
+_ = InheritedLookup()
+_ = InheritedCaller()(1, 2)
 PackageBox().open()
 await staged()
 _ = await Pooled()
+print(ClientLookup(), ClientCaller(), ClientBuilder.self, ClientPin(), CountedBox().count)
 #if os(FreeBSD)
 onlyFreeBSD()
 #endif
@@ -38,3 +41,22 @@ onlyFreeBSD()
 public func clientHelper() {} // expect: redundant-public public function 'clientHelper()'
 
 clientHelper()
+
+// Types that take the members their attributes require from Access, and nothing else: the compiler looks the members
+// up from here.
+@dynamicMemberLookup
+struct ClientLookup: ClientLooksUp {}
+
+@dynamicCallable
+struct ClientCaller: ClientCalls {}
+
+@resultBuilder
+enum ClientBuilder: ClientBuilds {}
+
+@dynamicMemberLookup
+final class ClientPin: ClientMarker {}
+
+// Its property, written without a value, takes its first value from the wrapper's `init()`.
+final class CountedBox {
+    @Counted var count: Int
+}

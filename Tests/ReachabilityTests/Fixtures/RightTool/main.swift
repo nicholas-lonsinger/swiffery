@@ -38,6 +38,8 @@ _ = Iterated.allCases
 _ = InheritsPair()
 constructsInheritedPair()
 _ = resizing(Resizer())
+_ = SplitLookup()
+_ = readSplitStorage(nil)
 
 #if NEITHER
 _ = undecidedOnTheRight()

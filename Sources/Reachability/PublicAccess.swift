@@ -101,7 +101,8 @@ struct PublicAccess {
             symbols.flatMap { chains[$0].keywords }
         }
 
-        let references = References(codebase, imports)
+        let requiredMembers = Self.requiredMembers(codebase)
+        let references = References(codebase, imports, requiredMembers: requiredMembers)
         let calledFromOtherModules = entryPoints.filter { root in
             !Set(model.symbols[root.symbol].definingModules).isSuperset(of: model.records[root.location.record].modules)
         }
@@ -125,7 +126,6 @@ struct PublicAccess {
             }
             return demanded
         }
-        let requiredMembers = Self.requiredMembers(codebase)
         let demandingChain = Self.exportedByName.union(Self.publicThroughout)
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined {
             let declarations = codebase.declarations[id]
@@ -390,32 +390,24 @@ extension PublicAccess {
         }
     }
 
-    /// The members whose access each attribute requires to be at least its type's besides those the compiler calls
-    /// where the store records no call, by their names as the store spells them, or how those begin: what `swiftc`
-    /// 6.4.2 reports an error or a warning for when it is less.
-    private static let requiredMemberNames: [String: [String]] = [
-        "propertyWrapper": ["init(wrappedValue:"],
-        "dynamicMemberLookup": ["subscript(dynamicMember:"],
-        "resultBuilder": ["buildBlock(", "buildPartialBlock("],
-    ]
-
-    /// For each type, the members the compiler requires to be as accessible as it is for an attribute it carries, and
-    /// those it calls for an attribute where the store records no call, which code in another module may make.
+    /// For each type, the members the compiler requires it to have, or to be as accessible as it is, for an attribute
+    /// it carries, and those it calls for an attribute where the store records no call, which code in another module
+    /// may make: those `Rules.attributeTypes` gives, and a wrapper's own `init(wrappedValue:)` and initializer that
+    /// takes no argument (`swiftc` 6.4.2).
     private static func requiredMembers(_ codebase: Codebase) -> [SymbolID: [SymbolID]] {
         let model = codebase.model
+        let attributeTypes = Rules.attributeTypes(codebase)
         var members: [SymbolID: [SymbolID]] = [:]
         for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && !symbol.isImplicit {
-            if let type = Rules.unrecordedAttributeCaller(of: id, codebase) {
+            for type in attributeTypes[id] {
                 members[type, default: []].append(id)
-                continue
             }
-            guard let type = model.enclosingType(of: id) else {
-                continue
-            }
-            let names = codebase.declarations[type].flatMap(\.attributes).flatMap {
-                requiredMemberNames[$0.name, default: []]
-            }
-            if names.contains(where: symbol.info.name.hasPrefix) {
+            if symbol.info.kind == .constructor, let type = symbol.parent,
+                codebase.declarations[type].contains(where: { declaration in
+                    declaration.attributes.contains { $0.name == "propertyWrapper" }
+                }),
+                symbol.info.name.hasPrefix("init(wrappedValue:") || Rules.takesNoArgument(id, codebase)
+            {
                 members[type, default: []].append(id)
             }
         }
@@ -436,9 +428,9 @@ private struct References {
     /// The targets of the references in the interface of a `@usableFromInline` declaration, which code the compiler
     /// inlines into another module can call.
     private(set) var inABIInterfaces: [SymbolID] = []
-    /// The declarations a record names, or code in it refers to, that a module other than theirs compiles, where the
-    /// record compiled no `@testable` import of their module, or that a file in another language or outside the
-    /// first-party ones names.
+    /// The declarations a record names, or code in it refers to, or the compiler requires of a type it defines for an
+    /// attribute, that a module other than theirs compiles, where the record compiled no `@testable` import of their
+    /// module, or that a file in another language or outside the first-party ones names.
     private(set) var fromOtherModules: [SymbolID] = []
 
     private static let inlinable: Set<String> = ["inlinable", "_alwaysEmitIntoClient", "_transparent", "frozen"]
@@ -449,7 +441,8 @@ private struct References {
         .class, .struct, .enum, .protocol, .initializer, .subscript,
     ]
 
-    init(_ codebase: Codebase, _ imports: ImportUse) {
+    /// - Parameter requiredMembers: For each type, the members the compiler requires of it for an attribute it carries.
+    init(_ codebase: Codebase, _ imports: ImportUse, requiredMembers: [SymbolID: [SymbolID]]) {
         let model = codebase.model
         var inlinable: [FileID: [Bool]] = [:]
         // The references in inheritance entries, until what each entry names is known: a protocol a type conforms to
@@ -581,6 +574,11 @@ private struct References {
         }
         for reference in codebase.unattributedReferences {
             note(reference.target, namedIn: reference.location.record)
+        }
+        for (type, members) in requiredMembers {
+            for definition in model.symbols[type].definitions {
+                members.forEach { note($0, namedIn: definition.location.record) }
+            }
         }
     }
 }
