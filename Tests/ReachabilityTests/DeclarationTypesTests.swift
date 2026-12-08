@@ -2,8 +2,9 @@ import Testing
 
 @testable import Reachability
 
-/// USRs `swiftc` 6.4.2 wrote for variables, functions, initializers, subscripts and enum cases, each with the modules of
-/// every nominal type in its type as `swift-demangle -tree-only` reads them, its demangled form beside it.
+/// USRs `swiftc` 6.4.2 wrote for variables, functions, initializers, subscripts and enum cases, each with the modules
+/// of every nominal type in its type and in its conformances as `swift-demangle -tree-only` reads them, its demangled
+/// form beside it.
 struct DeclarationTypesTests {
     @Test(
         arguments: [
@@ -114,10 +115,62 @@ struct DeclarationTypesTests {
             ("s:1C1EO1xyAC1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_GcACmF", [["A"], ["C"], ["P"]]),
             // (extension in C):P.Box< where A == A.Prefs>.ext() -> ()
             ("s:1P3BoxV1C1A5PrefsVRszrlE3extyyF", []),
+            // C.S.café : A.Prefs, its name in Punycode
+            ("s:1C1SV007caf_dma1A5PrefsVvp", [["A"]]),
         ])
     func readsTheModulesOfEachNominalType(usr: String, modules: [[String]]) {
-        let read = DeclarationTypes.nominalTypes(ofDeclaration: usr)
-        #expect(read.map { Set($0.map(\.modules)) } == Set(modules.map(Set.init)))
+        let read = DeclarationTypes.declarationType(usr)
+        #expect(read.map { Set($0.types.union($0.conformingTypes).map(\.modules)) } == Set(modules.map(Set.init)))
+    }
+
+    /// USRs whose conformances name a type their type does not, each with the names of the types of the conformances,
+    /// as `swift-demangle -tree-only` reads them.
+    @Test(
+        arguments: [
+            // C.take(P.Box<A.Wrapper<A.Outer>>) -> (), `D` declaring `Wrapper`'s conformance where `T.Inner`
+            // conforms, and `D2` that of `A.Outer.Inner`, `A.Prefs`
+            (
+                "s:1C4takeyy1P3BoxVy1A7WrapperVyAF5OuterVGAkC6Tagged1DAjF8HasInnerHPyHC_AF5PrefsVAcL2D2yHCHCg_GF",
+                ["Outer", "Prefs", "Wrapper"]
+            ),
+            // C.open(P.HBox<A.Outer>) -> (), `D2` declaring the conformance of `A.Outer.Inner`, `A.Prefs`
+            ("s:1C4openyy1P4HBoxVy1A5OuterVAF5PrefsVAC6Tagged2D2yHCg0_GF", ["Prefs"]),
+            // C.sub(P.Box<A.Sub>) -> (), `D` declaring the conformance `A.Sub` inherits from its superclass
+            ("s:1C3subyy1P3BoxVy1A3SubCAhC6Tagged1DyHCg_GF", ["Sub"]),
+        ])
+    func readsTheTypesOfTheConformancesItSpells(usr: String, types: [String]) throws {
+        let read = try #require(DeclarationTypes.declarationType(usr))
+        #expect(Set(read.conformingTypes.map(\.name)) == Set(types))
+    }
+
+    @Test func readsAClassAsOne() throws {
+        // C.sub(P.Box<A.Sub>) -> ()
+        let read = try #require(DeclarationTypes.declarationType("s:1C3subyy1P3BoxVy1A3SubCAhC6Tagged1DyHCg_GF"))
+        #expect(read.classes == [NominalType(name: "Sub", modules: ["A"])])
+    }
+
+    @Test func readsWhatADeclarationIsDeclaredIn() throws {
+        // static (extension in C):A.Gen<τ_0_0 where τ_0_0 == Swift.Int>.shared : A.Prefs
+        let read = try #require(DeclarationTypes.declarationType("s:1A3GenV1CSiRszlE6sharedAA5PrefsVvpZ"))
+        #expect(read.context == [NominalType(name: "Gen", modules: ["A"]), NominalType(name: "Si", modules: ["Swift"])])
+        #expect(read.types == [NominalType(name: "Prefs", modules: ["A"])])
+    }
+
+    @Test(
+        arguments: [
+            // C.first<A where A: Swift.Sequence>(of: A) -> A.Element?
+            ("s:1C5first2of7ElementQzSgx_tSTRzlF", true, false),
+            // C.Labeling.label() -> A.Label
+            ("s:1C8LabelingP5label5LabelQzyF", true, true),
+            // C.sub(P.Box<A.Sub>) -> ()
+            ("s:1C3subyy1P3BoxVy1A3SubCAhC6Tagged1DyHCg_GF", false, false),
+        ])
+    func readsWhetherItNamesAnAssociatedTypeAndIsARequirement(
+        usr: String, namesAssociatedType: Bool, isRequirement: Bool
+    ) throws {
+        let read = try #require(DeclarationTypes.declarationType(usr))
+        #expect(read.namesAssociatedType == namesAssociatedType)
+        #expect(read.isRequirement == isRequirement)
     }
 
     @Test(
@@ -130,8 +183,6 @@ struct DeclarationTypesTests {
             "s:1C4takeyy1P3BoxVy1A5PrefsVAhC6Tagged1DyHCg_GF3boxL_AKvp",
             // C.S, a type
             "s:1C1SV",
-            // C.S.café : A.Prefs, its name in Punycode
-            "s:1C1SV007caf_dma1A5PrefsVvp",
             // An `@objc` property's
             "c:@M@C@objc(cs)K(py)name",
             // `Swift.Int` repeated 2,049 times after the first, which `swift-demangle` does not read
@@ -140,46 +191,63 @@ struct DeclarationTypesTests {
             "s:1A1SV1pAA5PrefsV_A2049Ftvp",
         ])
     func readsNoTypeOfAnotherSymbolOrOfANameItDoesNotRead(usr: String) {
-        #expect(DeclarationTypes.nominalTypes(ofDeclaration: usr) == nil)
+        #expect(DeclarationTypes.declarationType(usr) == nil)
     }
 
-    /// The USR of a type and that of a variable of a type naming it, as the index store holds them.
+    /// The USR and the name of a type and the USR of a variable of a type naming it, as the index store holds them.
     @Test(
         arguments: [
             // A.Prefs; C.S.p : A.Prefs
-            ("s:1A5PrefsV", "s:1C1SV1p1A5PrefsVvp"),
+            ("s:1A5PrefsV", "Prefs", "s:1C1SV1p1A5PrefsVvp"),
             // Swift.Int; C.S.n : Swift.Int
-            ("s:Si", "s:1C1SV1nSivp"),
+            ("s:Si", "Int", "s:1C1SV1nSivp"),
             // A.Outer.Inner; C.S.i : A.Outer<Swift.Int>.Inner
-            ("s:1A5OuterV5InnerV", "s:1C1SV1i1A5OuterV5InnerVySi_Gvp"),
+            ("s:1A5OuterV5InnerV", "Inner", "s:1C1SV1i1A5OuterV5InnerVySi_Gvp"),
             // A.Outer; C.S.i : A.Outer<Swift.Int>.Inner
-            ("s:1A5OuterV", "s:1C1SV1i1A5OuterV5InnerVySi_Gvp"),
+            ("s:1A5OuterV", "Outer", "s:1C1SV1i1A5OuterV5InnerVySi_Gvp"),
             // (extension in K):A.Outer.Added; C.S.a : (extension in K):A.Outer<Swift.Int>.Added
-            ("s:1A5OuterV1KE5AddedV", "s:1C1SV1a1A5OuterV1KE5AddedVySi_Gvp"),
+            ("s:1A5OuterV1KE5AddedV", "Added", "s:1C1SV1a1A5OuterV1KE5AddedVySi_Gvp"),
             // A.Plotted; C.S.e : any A.Plotted
-            ("s:1A7PlottedP", "s:1C1SV1e1A7Plotted_pvp"),
+            ("s:1A7PlottedP", "Plotted", "s:1C1SV1e1A7Plotted_pvp"),
             // NSCopying; O.S.a : any NSCopying & NSSecureCoding & NSObjectProtocol
-            ("c:objc(pl)NSCopying", "s:1O1SV1aSo9NSCopying_So14NSSecureCodingSo8NSObjectpvp"),
+            ("c:objc(pl)NSCopying", "NSCopying", "s:1O1SV1aSo9NSCopying_So14NSSecureCodingSo8NSObjectpvp"),
             // NSNotificationCenter; O.S.c : NotificationCenter
-            ("c:objc(cs)NSNotificationCenter", "s:1O1SV1cSo20NSNotificationCenterCvp"),
+            ("c:objc(cs)NSNotificationCenter", "NotificationCenter", "s:1O1SV1cSo20NSNotificationCenterCvp"),
+            // CGPoint; C.S.point : CGPoint
+            ("c:@S@CGPoint", "CGPoint", "s:1C1SV5pointSo7CGPointVvp"),
+            // A.Café; C.S.cafe : A.Café, its name in Punycode
+            ("s:1A007Caf_dmaV", "Café", "s:1C1SV4cafe1A007Caf_dmaVvp"),
+            // A.Kept, declared in Swift, whose `@objc` attribute names it `K`; C.S.kept : A.Kept
+            ("c:@M@A@objc(cs)K", "Kept", "s:1C1SV4kept1A4KeptCvp"),
         ])
-    func namesATypeAsTheTypeOfAVariableNamesIt(type: String, variable: String) throws {
-        let named = try #require(DeclarationTypes.nominalType(type))
-        #expect(DeclarationTypes.nominalTypes(ofDeclaration: variable)?.contains(named) == true)
+    func namesATypeAsTheTypeOfAVariableNamesIt(type: String, name: String, variable: String) throws {
+        let named = try #require(DeclarationTypes.nominalType(usr: type, name: name))
+        #expect(DeclarationTypes.declarationType(variable)?.types.contains(named) == true)
         // C.S.o : Swift.AnyObject?
-        #expect(DeclarationTypes.nominalTypes(ofDeclaration: "s:1C1SV1oyXlSgvp")?.contains(named) == false)
+        #expect(DeclarationTypes.declarationType("s:1C1SV1oyXlSgvp")?.types.contains(named) == false)
     }
 
     @Test(
         arguments: [
             // C.S.p : A.Prefs
             "s:1C1SV1p1A5PrefsVvp",
-            // A class declared in Swift whose `@objc` attribute names it `K`
-            "c:@M@C@objc(cs)K",
             // An `@objc` property's
             "c:objc(cs)K(py)name",
+            // A C struct nested in another
+            "c:@S@Outer@S@Inner",
         ])
     func readsNoNominalTypeOfAnotherSymbol(usr: String) {
-        #expect(DeclarationTypes.nominalType(usr) == nil)
+        #expect(DeclarationTypes.nominalType(usr: usr, name: "name") == nil)
+    }
+
+    @Test(
+        arguments: [
+            // A.Items.Element, a typealias the compiler inferred as a type witness
+            ("s:1A5ItemsV7Elementa", true),
+            // Swift.Float64
+            ("s:s7Float64a", false),
+        ])
+    func tellsATypeMember(usr: String, isMember: Bool) {
+        #expect(DeclarationTypes.isTypeMember(usr) == isMember)
     }
 }

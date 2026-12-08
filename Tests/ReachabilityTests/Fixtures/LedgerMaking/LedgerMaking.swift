@@ -1,10 +1,11 @@
 import Ledger
 import LedgerConformances
 import LedgerIndexing
+import LedgerOutliers
 import LedgerProtocols
 
-// What `LedgerReader` uses `Ledger`'s types through, and whose compilations load `LedgerConformances` and
-// `LedgerIndexing` through this module.
+// What `LedgerReader` uses `Ledger`'s types through, and whose compilations load `LedgerConformances`,
+// `LedgerIndexing` and `LedgerOutliers` through this module.
 
 public func makeEntry() -> Entry {
     Entry()
@@ -37,4 +38,37 @@ public protocol Labeling {
 
     // swiffery:ignore - a conformance witnesses it
     func label() -> Label
+}
+
+public protocol Refiled: Filed {}
+
+// swiffery:ignore - uses the conformance its argument inherits from its superclass
+@inlinable public func labelLeaf(_ leaf: Leaf) {
+    useLabeled(leaf)
+}
+
+public struct Binder: Holding {
+    public typealias Held = Stamp
+}
+
+public struct Entries: Sequence {
+    public init() {}
+
+    public func makeIterator() -> EntryIterator {
+        EntryIterator()
+    }
+}
+
+public struct EntryIterator: IteratorProtocol {
+    public mutating func next() -> Entry? {
+        nil
+    }
+}
+
+public protocol Making {
+    // swiffery:ignore - a conformance's witness infers it
+    associatedtype Made
+
+    // swiffery:ignore - a conformance witnesses it
+    func make() -> Made
 }

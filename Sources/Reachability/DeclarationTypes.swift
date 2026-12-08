@@ -1,5 +1,5 @@
-/// What the USR of a Swift variable, function, initializer, subscript or enum case shows of its type, and that of a
-/// Swift type shows of it.
+/// What the USR of a Swift variable, function, initializer, subscript or enum case shows of its type and of what it is
+/// declared in, and what the USR of a type shows of it.
 ///
 /// A Swift declaration's USR is its mangled name with `s:` in place of `$s`, and one of these spells its type in full,
 /// as the compiler inferred it where the code does not write it, its Swift typealiases resolved, with each retroactive
@@ -8,33 +8,82 @@
 /// an operator it does not read, as a pack expansion's or an operator function's, it reads nothing of, nor one that
 /// repeats a node more than `swift-demangle` 6.4.2 does.
 enum DeclarationTypes {
-    /// The structs, classes, enums, protocols and typealiases the type of the variable, function, initializer,
-    /// subscript or enum case whose USR is `usr` names; `nil` for a USR of another symbol, or that spells what the
-    /// reader does not read.
-    static func nominalTypes(ofDeclaration usr: String) -> Set<NominalType>? {
+    /// What the USR of the variable, function, initializer, subscript or enum case `usr` spells; `nil` for a USR of
+    /// another symbol, or that spells what the reader does not read.
+    static func declarationType(_ usr: String) -> DeclarationType? {
         guard usr.hasPrefix("s:") else {
             return nil
         }
         var reader = Reader(Array(usr.utf8.dropFirst(2)))
-        return reader.declarationType()?.nominals
+        return reader.declarationType()
     }
 
-    /// The struct, class, enum, protocol or typealias whose USR is `usr`, as the type of a variable names it; `nil` for
-    /// a USR that is neither a Swift nominal type's nor an Objective-C class's or protocol's, or that spells what the
-    /// reader does not read.
-    ///
-    /// A mangling names an Objective-C class or protocol as its Clang USR does, in the module `__C`.
-    static func nominalType(_ usr: String) -> NominalType? {
-        for prefix in ["c:objc(cs)", "c:objc(pl)"] where usr.hasPrefix(prefix) {
-            let name = usr.dropFirst(prefix.count)
-            return name.contains("(") ? nil : NominalType(name: String(name), modules: ["__C"])
-        }
+    /// Whether `usr` is that of a Swift struct, class, enum, protocol or typealias declared in a type or in an
+    /// extension of one.
+    static func isTypeMember(_ usr: String) -> Bool {
         guard usr.hasPrefix("s:") else {
-            return nil
+            return false
         }
         var reader = Reader(Array(usr.utf8.dropFirst(2)))
-        return reader.nominalType()
+        return reader.nominalTypeContext().map { !$0.isEmpty } ?? false
     }
+
+    /// The struct, class, enum, protocol or typealias whose USR is `usr` and whose name is `name`, as the type of a
+    /// declaration names it; `nil` for a USR of another symbol, or that spells what the reader does not read.
+    ///
+    /// A mangling names a Clang type by the name its USR gives it, in the module `__C`, and a Swift type that has a
+    /// Clang USR, as an `@objc` class does, by its Swift name in the module the USR gives.
+    static func nominalType(usr: String, name: String) -> NominalType? {
+        if usr.hasPrefix("s:") {
+            var reader = Reader(Array(usr.utf8.dropFirst(2)))
+            return reader.nominalType()
+        }
+        guard usr.hasPrefix("c:") else {
+            return nil
+        }
+        var rest = usr.dropFirst(2)
+        var module = "__C"
+        if rest.hasPrefix("@M@") {
+            let path = rest.dropFirst(3)
+            guard let end = path.firstIndex(of: "@") else {
+                return nil
+            }
+            module = String(path[..<end])
+            rest = path[end...]
+            if rest.hasPrefix("@objc(") {
+                rest = rest.dropFirst()
+            }
+        }
+        for prefix in ["objc(cs)", "objc(pl)", "@S@", "@U@", "@E@", "@SA@", "@UA@", "@EA@", "@T@"]
+        where rest.hasPrefix(prefix) {
+            let clangName = rest.dropFirst(prefix.count)
+            guard !clangName.isEmpty, !clangName.contains(where: { "@#$()<>:".contains($0) }) else {
+                return nil
+            }
+            return NominalType(name: module == "__C" ? String(clangName) : name, modules: [module])
+        }
+        return nil
+    }
+}
+
+/// What a declaration's USR spells.
+struct DeclarationType {
+    /// The structs, classes, enums, protocols and typealiases its type names, its own generic requirements included.
+    let types: Set<NominalType>
+    /// The types of the conformances it spells: those its generic arguments meet their parameters' requirements with
+    /// where a module that declares neither the type nor the protocol declares the conformance, and those such a
+    /// conformance's conditional requirements are met with.
+    let conformingTypes: Set<NominalType>
+    /// The types it is declared in, as a member's type, and those the requirements of an extension it is a member of
+    /// name.
+    let context: Set<NominalType>
+    /// The classes among all of these.
+    let classes: Set<NominalType>
+    /// Whether it names a member of a generic parameter, as `Element` in `func first<S: Sequence>(of: S) ->
+    /// S.Element`, which a concrete type's conformance gives one of its type witnesses for.
+    let namesAssociatedType: Bool
+    /// Whether it is a protocol's requirement.
+    let isRequirement: Bool
 }
 
 /// A struct, class, enum, protocol or typealias as a mangled name spells it.
@@ -50,22 +99,51 @@ struct NominalType: Hashable {
 /// A type as far as the reader keeps it.
 private struct ReadType {
     /// The nominal types it names, those it is nested in included.
-    var nominals: Set<NominalType>
+    var nominals: Set<NominalType> = []
+    /// The types of the conformances it spells.
+    var conforming: Set<NominalType> = []
+    /// The classes among the types it names and those of its conformances.
+    var classes: Set<NominalType> = []
+    var namesAssociatedType = false
     /// For a nominal type itself, which can be a context: itself.
     var nominal: NominalType?
     var isProtocol = false
 
-    static let empty = ReadType(nominals: [])
+    static let empty = ReadType()
 
-    static func named(_ name: String, in context: Context, isProtocol: Bool) -> ReadType {
+    static func named(_ name: String, in context: Context, kind: NominalKind) -> ReadType {
         let nominal = NominalType(name: name, modules: context.modules)
-        return ReadType(nominals: context.nominals.union([nominal]), nominal: nominal, isProtocol: isProtocol)
+        return ReadType(
+            nominals: context.nominals.union([nominal]),
+            classes: context.classes.union(kind == .class ? [nominal] : []), nominal: nominal,
+            isProtocol: kind == .protocol)
     }
 
     /// A type built of `parts`, which is not itself a nominal type.
     static func of(_ parts: [ReadType]) -> ReadType {
-        ReadType(nominals: parts.reduce(into: []) { $0.formUnion($1.nominals) })
+        parts.reduce(into: ReadType()) { whole, part in
+            whole.nominals.formUnion(part.nominals)
+            whole.conforming.formUnion(part.conforming)
+            whole.classes.formUnion(part.classes)
+            whole.namesAssociatedType = whole.namesAssociatedType || part.namesAssociatedType
+        }
     }
+
+    /// What a conformance of this type spells: the types this one names, as conforming types.
+    var asConforming: ReadType {
+        var conformance = self
+        conformance.conforming.formUnion(nominals)
+        conformance.nominals = []
+        conformance.nominal = nil
+        conformance.isProtocol = false
+        return conformance
+    }
+}
+
+private enum NominalKind {
+    case `class`
+    case `protocol`
+    case other
 }
 
 /// What a declaration is nested in, as far as the reader keeps it: a module, a nominal type or an extension.
@@ -74,6 +152,11 @@ private struct Context {
     let modules: Set<String>
     /// The nominal types it is or is nested in.
     let nominals: Set<NominalType>
+    /// The classes among them.
+    var classes: Set<NominalType> = []
+    /// What the requirements of the extension it is name.
+    var requirements = ReadType.empty
+    var isProtocol = false
 
     /// The standard library, which declares the types standard substitutions stand for.
     static let swift = Context(modules: ["Swift"], nominals: [])
@@ -96,19 +179,19 @@ private enum Node {
     case requirement(ReadType)
     /// A generic signature, with the types its requirements name.
     case genericSignature(ReadType)
-    /// A conformance, which names no type the reader keeps but those it spells elsewhere.
-    case conformance
+    /// A conformance, with what it spells.
+    case conformance(ReadType)
     /// The protocol of a conformance declared in the conforming type's module or the protocol's.
     case conformanceReference
     /// A conformance a generic argument meets its parameter's requirement with, declared in a module that declares
     /// neither the argument nor the protocol.
-    case retroactiveConformance
-    /// A variable, function, initializer, subscript or enum case, with its type.
-    case declaration(ReadType)
+    case retroactiveConformance(ReadType)
+    /// A variable, function, initializer, subscript or enum case, with its type and its context.
+    case declaration(ReadType, Context)
 }
 
-/// A demangler of the operators a declaration's USR spells, as the Swift runtime's own reads them: a stack of nodes, each
-/// operator popping its operands, and the nodes it remembers for later operators to refer to.
+/// A demangler of the operators a declaration's USR spells, as the Swift runtime's own reads them: a stack of nodes,
+/// each operator popping its operands, and the nodes it remembers for later operators to refer to.
 private struct Reader {
     private let text: [UInt8]
     private var position = 0
@@ -124,12 +207,17 @@ private struct Reader {
         self.text = text
     }
 
-    /// The type of the variable, function, initializer, subscript or enum case the text spells, which may be static.
-    mutating func declarationType() -> ReadType? {
-        guard readAll(), stack.count == 1, case .declaration(let type) = stack[0] else {
+    /// What the variable, function, initializer, subscript or enum case the text spells, which may be static, shows.
+    mutating func declarationType() -> DeclarationType? {
+        guard readAll(), stack.count == 1, case .declaration(let type, let context) = stack[0] else {
             return nil
         }
-        return type
+        let contextTypes = context.nominals.union(context.requirements.nominals).union(context.requirements.conforming)
+        return DeclarationType(
+            types: type.nominals, conformingTypes: type.conforming.union(context.requirements.conforming),
+            context: contextTypes, classes: type.classes.union(context.classes).union(context.requirements.classes),
+            namesAssociatedType: type.namesAssociatedType || context.requirements.namesAssociatedType,
+            isRequirement: context.isProtocol)
     }
 
     /// The nominal type the text spells.
@@ -138,6 +226,14 @@ private struct Reader {
             return nil
         }
         return type.nominal
+    }
+
+    /// The nominal types the nominal type the text spells is nested in.
+    mutating func nominalTypeContext() -> Set<NominalType>? {
+        guard readAll(), stack.count == 1, case .type(let type) = stack[0], let nominal = type.nominal else {
+            return nil
+        }
+        return type.nominals.subtracting([nominal])
     }
 
     /// Whether every operator of the text reads.
@@ -179,15 +275,15 @@ private struct Reader {
             position -= 1
             return identifier()
         case "A": return multiSubstitution()
-        case "C": return nominal(isProtocol: false)
+        case "C": return nominal(.class)
         case "E": return extensionContext()
         case "F": return function()
         case "G": return boundGeneric()
         case "H": return conformance()
         case "K": return .functionAttribute(.empty)
         case "L": return localName()
-        case "O", "V", "a": return nominal(isProtocol: false)
-        case "P": return nominal(isProtocol: true)
+        case "O", "V", "a": return nominal(.other)
+        case "P": return nominal(.protocol)
         case "Q": return archetype()
         case "R": return requirement()
         case "S": return standardSubstitution()
@@ -245,14 +341,17 @@ private struct Reader {
         return number + 1
     }
 
-    /// A length-prefixed identifier, which can repeat words of earlier ones; one in Punycode is not read.
+    /// A length-prefixed identifier, which can repeat words of earlier ones, or, after `00`, one in Punycode, which
+    /// gives none to later ones.
     private mutating func identifier() -> Node? {
         var repeatsWords = false
+        var isPunycode = false
         if take("0") {
-            guard next != UInt8(ascii: "0") else {
-                return nil
+            if take("0") {
+                isPunycode = true
+            } else {
+                repeatsWords = true
             }
-            repeatsWords = true
         }
         var identifier: [UInt8] = []
         repeat {
@@ -273,13 +372,27 @@ private struct Reader {
             if take("0") {
                 break
             }
-            guard let count = natural(), count > 0, position + count <= text.count else {
+            guard let count = natural(), count > 0 else {
+                return nil
+            }
+            // An encoding that starts with a digit or `_` is written after a `_`.
+            if isPunycode {
+                _ = take("_")
+            }
+            guard position + count <= text.count else {
                 return nil
             }
             let slice = Array(text[position..<position + count])
             position += count
-            identifier += slice
-            remember(wordsOf: slice)
+            if isPunycode {
+                guard let decoded = Punycode.decoded(slice) else {
+                    return nil
+                }
+                identifier += decoded
+            } else {
+                identifier += slice
+                remember(wordsOf: slice)
+            }
         } while repeatsWords
         guard !identifier.isEmpty else {
             return nil
@@ -380,7 +493,8 @@ private struct Reader {
                 return nil
             }
             stack.removeLast()
-            return Context(modules: nominal.modules, nominals: type.nominals)
+            return Context(
+                modules: nominal.modules, nominals: type.nominals, classes: type.classes, isProtocol: type.isProtocol)
         case .extension(let context)?:
             stack.removeLast()
             return context
@@ -389,11 +503,11 @@ private struct Reader {
         }
     }
 
-    private mutating func nominal(isProtocol: Bool) -> Node? {
+    private mutating func nominal(_ kind: NominalKind) -> Node? {
         guard let name = popDeclarationName(), let context = popContext() else {
             return nil
         }
-        let node = Node.type(.named(name, in: context, isProtocol: isProtocol))
+        let node = Node.type(.named(name, in: context, kind: kind))
         substitutions.append(node)
         return node
     }
@@ -406,13 +520,15 @@ private struct Reader {
         guard let name = popDeclarationName(), let context = popContext() else {
             return nil
         }
-        return .named(name, in: context, isProtocol: true)
+        return .named(name, in: context, kind: .protocol)
     }
 
     /// The extended type, the extension's module, and any generic signature, then `E`.
     private mutating func extensionContext() -> Node? {
-        if case .genericSignature? = stack.last {
+        var requirements = ReadType.empty
+        if case .genericSignature(let named)? = stack.last {
             stack.removeLast()
+            requirements = named
         }
         let module: String
         switch stack.last {
@@ -425,7 +541,10 @@ private struct Reader {
         guard let extended = popType(), let nominal = extended.nominal else {
             return nil
         }
-        return .extension(Context(modules: nominal.modules.union([module]), nominals: extended.nominals))
+        return .extension(
+            Context(
+                modules: nominal.modules.union([module]), nominals: extended.nominals, classes: extended.classes,
+                requirements: requirements))
     }
 
     /// `LL` for a private declaration's name and discriminator, `Ll` for a discriminator alone, or an index for a
@@ -460,7 +579,7 @@ private struct Reader {
             guard let wrapped = popType() else {
                 return nil
             }
-            let node = Node.type(.of([.named("Sq", in: .swift, isProtocol: false), wrapped]))
+            let node = Node.type(.of([.named("Sq", in: .swift, kind: .other), wrapped]))
             substitutions.append(node)
             return node
         }
@@ -471,7 +590,7 @@ private struct Reader {
         }
         let protocols = concurrency ? Self.concurrencyProtocols : Self.standardProtocols
         let name = (concurrency ? "Sc" : "S") + String(UnicodeScalar(letter))
-        let node = Node.type(.named(name, in: .swift, isProtocol: protocols.contains(letter)))
+        let node = Node.type(.named(name, in: .swift, kind: protocols.contains(letter) ? .protocol : .other))
         for _ in 0..<max(count - 1, 0) {
             stack.append(node)
         }
@@ -485,8 +604,10 @@ private struct Reader {
     /// The type, its generic arguments, each list but the last followed by `_`, and the retroactive conformances they
     /// meet their parameters' requirements with, then `G`.
     private mutating func boundGeneric() -> Node? {
-        while case .retroactiveConformance? = stack.last {
+        var conformances: [ReadType] = []
+        while case .retroactiveConformance(let conformance)? = stack.last {
             stack.removeLast()
+            conformances.append(conformance)
         }
         var arguments: [ReadType] = []
         while true {
@@ -505,7 +626,7 @@ private struct Reader {
         guard let base = popType(), base.nominal != nil else {
             return nil
         }
-        let node = Node.type(.of([base] + arguments))
+        let node = Node.type(.of([base] + arguments + conformances))
         substitutions.append(node)
         return node
     }
@@ -696,7 +817,9 @@ private struct Reader {
             }
             parts.append(base)
         }
-        return .of(parts)
+        var member = ReadType.of(parts)
+        member.namesAssociatedType = true
+        return member
     }
 
     /// An associated type's name, and the protocol before it if one is written.
@@ -851,7 +974,7 @@ private struct Reader {
         }
         switch Character(UnicodeScalar(character)) {
         case "C":
-            guard conformanceList() else {
+            guard let conditional = conformanceList() else {
                 return nil
             }
             switch stack.last {
@@ -865,54 +988,71 @@ private struct Reader {
             default:
                 return nil
             }
-            return popType() == nil ? nil : .conformance
+            guard let type = popType() else {
+                return nil
+            }
+            return .conformance(.of(conditional + [type.asConforming]))
         case "P", "p":
             return popProtocol() == nil ? nil : .conformanceReference
         case "D":
-            return index() != nil && popProtocol() != nil && popType() != nil ? .conformance : nil
+            guard index() != nil, popProtocol() != nil, let type = popType() else {
+                return nil
+            }
+            return .conformance(type.asConforming)
         case "I":
-            return index() != nil && popProtocol() != nil && popConformance() ? .conformance : nil
+            guard index() != nil, popProtocol() != nil, let inherited = popConformance() else {
+                return nil
+            }
+            return .conformance(inherited)
         case "A":
-            return index() != nil && popProtocol() != nil && popType() != nil && popConformance() ? .conformance : nil
+            guard index() != nil, popProtocol() != nil, let type = popType(), let root = popConformance() else {
+                return nil
+            }
+            return .conformance(.of([type.asConforming, root]))
         case "X":
-            return conformanceList() ? .conformance : nil
+            return conformanceList().map { .conformance(.of($0)) }
         default:
             return nil
         }
     }
 
-    private mutating func popConformance() -> Bool {
-        guard case .conformance? = stack.last else {
-            return false
+    private mutating func popConformance() -> ReadType? {
+        guard case .conformance(let spelled)? = stack.last else {
+            return nil
         }
         stack.removeLast()
-        return true
+        return spelled
     }
 
-    /// Whether the conformances of a list, the first followed by `_`, or none, are on top of the stack, which it pops.
-    private mutating func conformanceList() -> Bool {
+    /// The conformances of a list, the first followed by `_`, or none, on top of the stack, which it pops.
+    private mutating func conformanceList() -> [ReadType]? {
         if case .emptyList? = stack.last {
             stack.removeLast()
-            return true
+            return []
         }
+        var conformances: [ReadType] = []
         while true {
             var isFirst = false
             if case .firstElementMarker? = stack.last {
                 stack.removeLast()
                 isFirst = true
             }
-            guard popConformance() else {
-                return false
+            guard let conformance = popConformance() else {
+                return nil
             }
+            conformances.append(conformance)
             if isFirst {
-                return true
+                return conformances
             }
         }
     }
 
     /// The conformance and `g`, then the index of the requirement it meets.
     private mutating func retroactiveConformance() -> Node? {
-        popConformance() && index() != nil ? .retroactiveConformance : nil
+        guard let conformance = popConformance(), index() != nil else {
+            return nil
+        }
+        return .retroactiveConformance(conformance)
     }
 
     // MARK: The declaration
@@ -989,10 +1129,10 @@ private struct Reader {
             return nil
         }
         stack.removeLast(labels.count)
-        guard !named || popDeclarationName() != nil, popContext() != nil, stack.isEmpty else {
+        guard !named || popDeclarationName() != nil, let context = popContext(), stack.isEmpty else {
             return nil
         }
-        return .declaration(type)
+        return .declaration(type, context)
     }
 
     // MARK: The variable
@@ -1006,10 +1146,96 @@ private struct Reader {
         if case .emptyList? = stack.last {
             stack.removeLast()
         }
-        guard popDeclarationName() != nil, popContext() != nil else {
+        guard popDeclarationName() != nil, let context = popContext() else {
             return nil
         }
-        return .declaration(type)
+        return .declaration(type, context)
+    }
+}
+
+/// The Punycode `Mangling.rst` writes an identifier with a character outside ASCII in: RFC 3492's, with `_` for its
+/// delimiter, `a` to `z` and then `A` to `J` for its digits, and each ASCII character an identifier cannot hold moved
+/// to `U+D800` plus its value.
+private enum Punycode {
+    private static let base = 36
+    private static let minimumThreshold = 1
+    private static let maximumThreshold = 26
+
+    /// The UTF-8 of the identifier `encoded` spells; `nil` for text that is not such an encoding.
+    static func decoded(_ encoded: [UInt8]) -> [UInt8]? {
+        var output: [UInt32] = []
+        var input = encoded[...]
+        if let delimiter = input.lastIndex(of: UInt8(ascii: "_")) {
+            for character in input[..<delimiter] {
+                guard character < 0x80 else {
+                    return nil
+                }
+                output.append(UInt32(character))
+            }
+            input = input[(delimiter + 1)...]
+        }
+        var codePoint = 0x80
+        var index = 0
+        var bias = 72
+        while !input.isEmpty {
+            let start = index
+            var weight = 1
+            var k = base
+            while true {
+                guard let character = input.popFirst(), let digit = digit(character),
+                    digit <= (Int(Int32.max) - index) / weight
+                else {
+                    return nil
+                }
+                index += digit * weight
+                let threshold = min(max(k - bias, minimumThreshold), maximumThreshold)
+                if digit < threshold {
+                    break
+                }
+                guard weight <= Int(Int32.max) / (base - threshold) else {
+                    return nil
+                }
+                weight *= base - threshold
+                k += base
+            }
+            bias = adapted(index - start, count: output.count + 1, isFirst: start == 0)
+            codePoint += index / (output.count + 1)
+            index %= output.count + 1
+            guard (0x80...0x10FFFF).contains(codePoint) else {
+                return nil
+            }
+            output.insert(UInt32(codePoint), at: index)
+            index += 1
+        }
+        var decoded = ""
+        for value in output {
+            guard let scalar = Unicode.Scalar((0xD800..<0xD880).contains(value) ? value - 0xD800 : value) else {
+                return nil
+            }
+            decoded.unicodeScalars.append(scalar)
+        }
+        return Array(decoded.utf8)
+    }
+
+    private static func digit(_ character: UInt8) -> Int? {
+        if character.isLowercase {
+            return Int(character - UInt8(ascii: "a"))
+        }
+        if (UInt8(ascii: "A")...UInt8(ascii: "J")).contains(character) {
+            return Int(character - UInt8(ascii: "A")) + 26
+        }
+        return nil
+    }
+
+    private static func adapted(_ delta: Int, count: Int, isFirst: Bool) -> Int {
+        var delta = isFirst ? delta / 700 : delta / 2
+        delta += delta / count
+        var k = 0
+        while delta > ((base - minimumThreshold) * maximumThreshold) / 2 {
+            delta /= base - minimumThreshold
+            k += base
+        }
+        return k + (base - minimumThreshold + 1) * delta / (delta + 38)
     }
 }
 

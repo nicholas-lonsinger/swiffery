@@ -166,8 +166,15 @@ struct FixtureScan: Sendable {
             Module(name: "Ledger", directory: "Ledger", role: .library),
             Module(name: "LedgerConformances", directory: "LedgerConformances", role: .library),
             Module(name: "LedgerIndexing", directory: "LedgerIndexing", role: .library),
-            Module(name: "LedgerMaking", directory: "LedgerMaking", role: .library),
-            Module(name: "LedgerReader", directory: "LedgerReader", role: .library),
+            Module(
+                name: "LedgerOutliers", directory: "LedgerOutliers", role: .library,
+                settings: [.clangModules(in: "LedgerC")]),
+            Module(
+                name: "LedgerMaking", directory: "LedgerMaking", role: .library,
+                settings: [.clangModules(in: "LedgerC")]),
+            Module(
+                name: "LedgerReader", directory: "LedgerReader", role: .library,
+                settings: [.clangModules(in: "LedgerC")]),
             Module(name: "Reader", directory: "Reader", role: .library),
             Module(name: "ConformanceReader", directory: "ConformanceReader", role: .library),
             Module(name: "MemberReader", directory: "MemberReader", role: .library),

@@ -1,7 +1,7 @@
 import LedgerProtocols
 
-// Types whose conformances other modules use without naming this module. `Stamp`'s conformance is declared in an
-// extension, which a file using it in inlined code must import this module for.
+// Types whose conformances other modules use without naming this module. `Stamp`'s and `Serial`'s conformances are
+// declared in extensions, which a file using one where the compiler checks it must import this module for.
 
 public struct Entry {
     public init() {}
@@ -12,3 +12,17 @@ public struct Stamp {
 }
 
 extension Stamp: Labeled {}
+
+public struct Café {}
+
+open class Page {}
+
+public final class Leaf: Page {}
+
+public struct Folder: Holding {
+    public typealias Held = Entry
+}
+
+public struct Serial {}
+
+extension Serial: Hashable {}
