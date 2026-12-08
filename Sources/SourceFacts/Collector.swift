@@ -15,7 +15,7 @@ final class Collector: SyntaxVisitor {
     private(set) var hasTopLevelCode = false
     private(set) var sugaredTypeCalls: [SugaredTypeCall] = []
     private(set) var memberNames: [MemberName] = []
-    private(set) var closures: [Position] = []
+    private(set) var closures: [Range<Position>] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
     private var enclosing: [Int] = []
@@ -88,8 +88,9 @@ final class Collector: SyntaxVisitor {
                 untypedInitialValue: untypedInitialValue,
                 genericParameters: node.asProtocol(WithGenericParametersSyntax.self)?.genericParameterClause?
                     .parameters.map(\.name.name) ?? [],
-                resultTypeNames: resultType?.names ?? [],
                 type: type?.evidence(locations) ?? .unknown,
+                typeRange: type.map(locations.range(of:)),
+                typeNames: type?.names ?? [],
                 body: body,
                 delegates: delegates,
                 parameters: parameters))
@@ -299,7 +300,8 @@ final class Collector: SyntaxVisitor {
                     typeNames: [],
                     specifiers: [],
                     isWrapped: false,
-                    arity: .one)
+                    isVariadic: false,
+                    defaultValue: nil)
             ]
         }
         return open(
@@ -444,8 +446,9 @@ final class Collector: SyntaxVisitor {
                 typeNames: parameter.type.names,
                 specifiers: parameter.type.specifiers,
                 isWrapped: !parameter.attributes.isEmpty,
-                arity: parameter.ellipsis != nil || parameter.type.withoutSpecifiers.is(PackExpansionTypeSyntax.self)
-                    ? .any : parameter.defaultValue != nil ? .oneOrNone : .one)
+                isVariadic: parameter.ellipsis != nil
+                    || parameter.type.withoutSpecifiers.is(PackExpansionTypeSyntax.self),
+                defaultValue: parameter.defaultValue.map { locations.range(of: $0.value) })
         }
     }
 
@@ -463,7 +466,8 @@ final class Collector: SyntaxVisitor {
                 typeNames: parameter.type.names,
                 specifiers: parameter.type.specifiers,
                 isWrapped: false,
-                arity: parameter.defaultValue != nil ? .oneOrNone : .one)
+                isVariadic: false,
+                defaultValue: parameter.defaultValue.map { locations.range(of: $0.value) })
         }
     }
 
@@ -500,7 +504,7 @@ final class Collector: SyntaxVisitor {
     }
 
     override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
-        closures.append(locations.position(of: node.leftBrace))
+        closures.append(locations.range(of: node))
         return .visitChildren
     }
 

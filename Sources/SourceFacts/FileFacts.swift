@@ -21,8 +21,8 @@ public struct FileFacts: Sendable, Equatable, Codable {
     /// `self` and a tuple element's index, which name no declaration; and each unqualified identifier or type name in a
     /// type's or an extension's body that may name a member of it.
     public let memberNames: [MemberName]
-    /// Where each closure starts: its `{`.
-    public let closures: [Position]
+    /// Each closure expression, from its `{` to its `}`.
+    public let closures: [Range<Position>]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
@@ -157,12 +157,13 @@ public struct Declaration: Sendable, Equatable, Codable {
     public let untypedInitialValue: Range<Position>?
     /// The names of the generic parameters its own generic parameter clause declares, as `T` in `func f<T>()`.
     public let genericParameters: [String]
-    /// For a function or subscript, the names its result type writes unqualified, as `Element` in `[Element]` or in
-    /// `Element.Index`.
-    public let resultTypeNames: [String]
     /// The type written for a variable bound by a lone name, a function's or subscript's result type, or the type a
     /// typealias names.
     public let type: TypeEvidence
+    /// Where that type is written.
+    public let typeRange: Range<Position>?
+    /// The names that type writes unqualified, as `Element` in `[Element]` or in `Element.Index`.
+    public let typeNames: [String]
     public let body: Body
     /// Whether the declaration is an initializer whose body calls `super.init` or `self.init`, other than in a
     /// declaration written inside it.
@@ -254,8 +255,15 @@ public struct Parameter: Sendable, Equatable, Codable {
     public let specifiers: [String]
     /// Whether an attribute is written on the parameter, which makes it a property wrapper's.
     public let isWrapped: Bool
+    /// Whether a call passes it any number of arguments: it is variadic, or a parameter pack.
+    public let isVariadic: Bool
+    /// Its default value's expression; `nil` without one.
+    public let defaultValue: Range<Position>?
+
     /// How many arguments a call passes it.
-    public let arity: Arity
+    public var arity: Arity {
+        isVariadic ? .any : defaultValue == nil ? .one : .oneOrNone
+    }
 
     public enum Arity: Sendable, Equatable, Codable {
         case one

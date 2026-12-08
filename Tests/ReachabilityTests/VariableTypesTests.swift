@@ -48,17 +48,29 @@ struct VariableTypesTests {
             // static (extension in C):A.Gen<τ_0_0 where τ_0_0 == Swift.Int>.shared : A.Prefs
             ("s:1A3GenV1CSiRszlE6sharedAA5PrefsVvpZ", [["A"]]),
             // PrefsKitClient.S.b : (extension in KitPrefs):PrefsKit.Outer<Swift.Int>.Added
-            ("s:14PrefsKitClient1SV1b0aB05OuterV0bA0E5AddedVySi_Gvp", [["KitPrefs", "PrefsKit"], ["Swift"]]),
+            (
+                "s:14PrefsKitClient1SV1b0aB05OuterV0bA0E5AddedVySi_Gvp",
+                [["KitPrefs", "PrefsKit"], ["PrefsKit"], ["Swift"]]
+            ),
             // Wide.Wide.wide : (Many.KindAa, …, Many.KindPp, Many.KindPp)?, the last a 36th node repeated
             (
                 "s:4WideAAV4wide4Many6KindAaV_AD0D2BbVAD0D2CcVAD0D2DdVAD0D2EeVAD0D2FfVAD0D2GgVAD0D2HhVAD0D2IiV"
                     + "AD0D2JjVAD0D2KkVAD0D2LlVAD0D2MmVAD0D2NnVAD0D2OoVAD0D2PpVA8_tSgvp",
                 [["Many"], ["Swift"]]
             ),
+            // A.q : Swift.InlineArray<2, Swift.Int>
+            ("s:1A1qs11InlineArrayVy$1_SiGvp", [["Swift"]]),
+            // C.S.p : (Swift.Int, …), `Swift.Int` repeated 2,048 times after the first, the most `swift-demangle` reads
+            ("s:1C1SV1pSi_S2048itvp", [["Swift"]]),
+            // A.S.p : (A.Prefs, …), a remembered node repeated 2,048 times after the first
+            ("s:1A1SV1pAA5PrefsV_A2048Ftvp", [["A"]]),
+            // C.S.p : ([(Swift.Int, …)], [([(Swift.Int, …)], …)]), written by hand: the second element 2,048 times the
+            // first, whose tuple is 2,048 `Swift.Int`s
+            ("s:1C1SV1pSaySi_S2047itG_SayAE_A2047EtGtvp", [["Swift"]]),
         ])
     func readsTheModulesOfEachNominalType(usr: String, modules: [[String]]) {
-        let read = VariableTypes.declaringModules(ofVariable: usr)
-        #expect(read.map { Set($0) } == Set(modules.map(Set.init)))
+        let read = VariableTypes.nominalTypes(ofVariable: usr)
+        #expect(read.map { Set($0.map(\.modules)) } == Set(modules.map(Set.init)))
     }
 
     @Test(
@@ -71,8 +83,52 @@ struct VariableTypesTests {
             "s:1C1SV007caf_dma1A5PrefsVvp",
             // An `@objc` property's
             "c:@M@C@objc(cs)K(py)name",
+            // `Swift.Int` repeated 2,049 times after the first, which `swift-demangle` does not read
+            "s:1C1SV1pSi_S2049itvp",
+            // A remembered node repeated 2,049 times after the first
+            "s:1A1SV1pAA5PrefsV_A2049Ftvp",
         ])
     func readsNoTypeOfAnotherSymbolOrOfANameItDoesNotRead(usr: String) {
-        #expect(VariableTypes.declaringModules(ofVariable: usr) == nil)
+        #expect(VariableTypes.nominalTypes(ofVariable: usr) == nil)
+    }
+
+    /// The USR of a type and that of a variable of a type naming it, as the index store holds them.
+    @Test(
+        arguments: [
+            // A.Prefs; C.S.p : A.Prefs
+            ("s:1A5PrefsV", "s:1C1SV1p1A5PrefsVvp"),
+            // Swift.Int; C.S.n : Swift.Int
+            ("s:Si", "s:1C1SV1nSivp"),
+            // A.Outer.Inner; C.S.i : A.Outer<Swift.Int>.Inner
+            ("s:1A5OuterV5InnerV", "s:1C1SV1i1A5OuterV5InnerVySi_Gvp"),
+            // A.Outer; C.S.i : A.Outer<Swift.Int>.Inner
+            ("s:1A5OuterV", "s:1C1SV1i1A5OuterV5InnerVySi_Gvp"),
+            // (extension in K):A.Outer.Added; C.S.a : (extension in K):A.Outer<Swift.Int>.Added
+            ("s:1A5OuterV1KE5AddedV", "s:1C1SV1a1A5OuterV1KE5AddedVySi_Gvp"),
+            // A.Plotted; C.S.e : any A.Plotted
+            ("s:1A7PlottedP", "s:1C1SV1e1A7Plotted_pvp"),
+            // NSCopying; O.S.a : any NSCopying & NSSecureCoding & NSObjectProtocol
+            ("c:objc(pl)NSCopying", "s:1O1SV1aSo9NSCopying_So14NSSecureCodingSo8NSObjectpvp"),
+            // NSNotificationCenter; O.S.c : NotificationCenter
+            ("c:objc(cs)NSNotificationCenter", "s:1O1SV1cSo20NSNotificationCenterCvp"),
+        ])
+    func namesATypeAsTheTypeOfAVariableNamesIt(type: String, variable: String) throws {
+        let named = try #require(VariableTypes.nominalType(type))
+        #expect(VariableTypes.nominalTypes(ofVariable: variable)?.contains(named) == true)
+        // C.S.o : Swift.AnyObject?
+        #expect(VariableTypes.nominalTypes(ofVariable: "s:1C1SV1oyXlSgvp")?.contains(named) == false)
+    }
+
+    @Test(
+        arguments: [
+            // C.S.p : A.Prefs
+            "s:1C1SV1p1A5PrefsVvp",
+            // A class declared in Swift whose `@objc` attribute names it `K`
+            "c:@M@C@objc(cs)K",
+            // An `@objc` property's
+            "c:objc(cs)K(py)name",
+        ])
+    func readsNoNominalTypeOfAnotherSymbol(usr: String) {
+        #expect(VariableTypes.nominalType(usr) == nil)
     }
 }

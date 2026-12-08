@@ -95,7 +95,7 @@ struct ParameterTests {
                     init() {}
                 }
                 """)
-        #expect(facts.declarations.map(\.resultTypeNames) == [[], ["Key", "Value"], ["Element"], [], [], []])
+        #expect(facts.declarations.map(\.typeNames) == [[], ["Key", "Value"], ["Element"], [], [], []])
     }
 
     @Test func aParameterOfADeclarationWithoutABodyHasNoUsage() {

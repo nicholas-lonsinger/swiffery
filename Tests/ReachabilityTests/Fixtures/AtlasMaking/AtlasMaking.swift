@@ -1,6 +1,8 @@
 import Atlas
+import AtlasNaming
 
-// Values of `Atlas`'s types, for `AtlasReader`, whose compilations load `Atlas` through this module.
+// Values of `Atlas`'s types, some spelled through `AtlasNaming`'s typealiases, for `AtlasReader`, whose compilations
+// load `Atlas` through this module.
 
 public func makeRoute() -> Route {
     Route()
@@ -24,6 +26,22 @@ public func makeBearing() -> Bearing {
 
 public func makePlotted() -> any Plotted {
     Route()
+}
+
+public func makePath() -> Path {
+    Route()
+}
+
+public func makeCourse() -> Course {
+    Route()
+}
+
+public func makeCount() -> Count {
+    0
+}
+
+public func makeStops() -> Stops<Route> {
+    []
 }
 
 public struct Leg<Stop> {}

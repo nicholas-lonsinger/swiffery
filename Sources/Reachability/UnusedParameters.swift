@@ -179,7 +179,7 @@ struct UnusedParameters {
         _ parameter: Parameter, of declaration: Declaration, typeParameters: [String]
     ) -> Bool {
         let elsewhere = Set(
-            declaration.resultTypeNames
+            declaration.typeNames
                 + declaration.parameters.filter { $0.position != parameter.position }.flatMap(\.typeNames))
         return parameter.typeNames.contains { declaration.genericParameters.contains($0) && !elsewhere.contains($0) }
             || typeParameters.contains { parameter.type == "\($0).Type" && !elsewhere.contains($0) }
