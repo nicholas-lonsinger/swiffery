@@ -125,8 +125,8 @@ final class StoredPerBuild {
     }
 }
 
-// One overriding or witnessing a declaration outside the analyzed code lives with the type, as the `init(from:)` the
-// compiler writes for `Decodable` does: the first written is still listed.
+// One overriding or witnessing a declaration outside the analyzed code lives with the type: the first written is
+// still listed.
 final class StoredLiteral: ExpressibleByIntegerLiteral {
     let count: Int
 
@@ -139,44 +139,99 @@ final class StoredLiteral: ExpressibleByIntegerLiteral {
     }
 }
 
-final class StoredDecoded: Decodable {
+// The compiler writes `init(from:)` for a `Decodable` class only where the class takes none: not where it writes a
+// convenience one, in its declaration or in an extension, or a protocol extension gives one.
+final class StoredDecodedConvenience: Decodable {
     let count: Int
 
-    init(count: Int) { // expect: unused initializer 'init(count:)'
+    init(count: Int) {
+        self.count = count
+    }
+
+    convenience init(from decoder: any Decoder) throws {
+        fatalError("decoded by no one")
+    }
+}
+
+final class StoredDecodedInExtension {
+    let count: Int
+
+    init(count: Int) {
         self.count = count
     }
 }
 
-// Each property starts with a value, so the class's initializer is still listed; and a structure, which has its
-// memberwise initializer once its own are deleted.
+extension StoredDecodedInExtension: Decodable {
+    convenience init(from decoder: any Decoder) throws {
+        fatalError("decoded by no one")
+    }
+}
+
+struct StoredUndecodable {}
+
+protocol StoredDecodedModel: Decodable {}
+
+extension StoredDecodedModel {
+    init(from decoder: any Decoder) throws {
+        fatalError("decoded by no one")
+    }
+}
+
+final class StoredDecodedByProtocol: StoredDecodedModel {
+    let part: StoredUndecodable
+
+    init(part: StoredUndecodable) {
+        self.part = part
+    }
+}
+
+// What a wrapper gives a property written without a value is the wrapper's to say: this one gives it none, though the
+// property is optional and other code constructs the wrapper, and an initializer in an extension never gives one.
 @propertyWrapper
-struct ArgumentWrapper {
-    var wrappedValue: Int
+struct StartedWrapper {
+    var wrappedValue: Int?
 
     init(start: Int) {
         wrappedValue = start
     }
 }
 
-@propertyWrapper
-struct DefaultingWrapper {
-    var wrappedValue: Int
+final class StoredWrappedOptional {
+    @StartedWrapper var count: Int?
 
-    init(start: Int = 0) {
-        wrappedValue = start
+    init() {
+        _count = StartedWrapper(start: 1)
     }
 }
 
+@propertyWrapper
+struct GenericWrapper<Value> {
+    var wrappedValue: Value
+}
+
+extension GenericWrapper where Value: ExpressibleByNilLiteral {
+    init() { // expect: unused initializer 'init()'
+        self.init(wrappedValue: nil)
+    }
+}
+
+final class StoredGenericWrapped {
+    @GenericWrapper var count: Int
+
+    init(count: Int) {
+        self.count = count
+    }
+}
+
+// Each property starts with a value, so the class's initializer is still listed; and a structure, which has its
+// memberwise initializer once its own are deleted.
 final class StoredWithValues {
     var count = 0
     var label: String?
     var mark: Int!
+    var parenthesized: (Int)?
     lazy var doubled = count * 2
     weak var owner: StoredBase?
-    @DefaultedWrapper var defaulted: Int
-    @DefaultingWrapper var defaulting: Int
-    @ArgumentWrapper(start: 1) var started: Int
-    @PlainWrapper var maybe: Int?
     var computed: Int {
         count
     }
@@ -184,8 +239,7 @@ final class StoredWithValues {
     init() {} // expect: unused initializer 'init()'
 
     func total() -> Int {
-        count + (label?.count ?? 0) + mark + doubled + (owner?.value() ?? 0) + defaulted + defaulting + started
-            + (maybe ?? 0) + computed
+        count + (label?.count ?? 0) + mark + (parenthesized ?? 0) + doubled + (owner?.value() ?? 0) + computed
     }
 }
 
@@ -203,6 +257,9 @@ func storedValues() -> [Int?] {
         (nil as StoredSpelledOptional?)?.count, (nil as StoredObserved?)?.count, (nil as StoredPair?)?.second,
         (nil as StoredUnowned?)?.owner.value(), (nil as StoredWrapped?)?.count, (nil as StoredActor?)?.count,
         (nil as StoredChild?)?.child, (nil as StoredPerBuild?)?.count, (nil as StoredLiteral?)?.count,
-        (nil as StoredDecoded?)?.count, (nil as StoredWithValues?)?.total(), (nil as StoredValue?)?.count,
+        (nil as StoredDecodedConvenience?)?.count, (nil as StoredDecodedInExtension?)?.count,
+        (nil as StoredDecodedByProtocol?)?.part == nil ? 0 : 1, (nil as StoredWrappedOptional?)?.count ?? 0,
+        StartedWrapper(start: 0).wrappedValue, (nil as StoredGenericWrapped?)?.count,
+        (nil as StoredWithValues?)?.total(), (nil as StoredValue?)?.count,
     ]
 }

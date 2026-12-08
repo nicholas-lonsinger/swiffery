@@ -1,3 +1,5 @@
+import Foundation
+
 // Members an attribute of a type the program keeps requires the type to have, which nothing calls: the type does not
 // compile without them, whether code reads a dynamic member, calls a value or applies a builder or not.
 
@@ -104,6 +106,33 @@ extension CallablePlain {
 @dynamicCallable
 struct CallableThroughPlain: CallablePlain {}
 
+// Extensions of types outside the analyzed code, whose members attributed types take through other such types: the
+// store records neither that `Hashable` refines `Equatable` nor that `NSKeyedArchiver`'s superclass is `NSCoder`.
+extension Equatable {
+    subscript(dynamicMember member: String) -> Int {
+        member.count
+    }
+
+    func dynamicallyCall(withArguments arguments: [Int]) -> Int {
+        arguments.count
+    }
+}
+
+@dynamicMemberLookup
+struct LookupThroughHashable: Hashable {}
+
+@dynamicCallable
+struct CallableThroughHashable: Hashable {}
+
+extension NSCoder {
+    subscript(dynamicMember member: String) -> Int {
+        member.count
+    }
+}
+
+@dynamicMemberLookup
+final class LookupThroughArchiver: NSKeyedArchiver {}
+
 // A builder nothing applies.
 @resultBuilder
 enum UnappliedBuilder {
@@ -159,4 +188,5 @@ func typesWithAttributeMembers() {
     print(LookupMarker(), LookupRecord(), LookupChoice.only, LookupActor(), LookupDerived(), LookupThroughPlain())
     print(LookupForms(), CallableDerived()(1, 2), CallableThroughPlain(), UnappliedBuilder.self, UnappliedWrapper.self)
     print(DefaultedHolder().count, StagedCounter.self)
+    print(LookupThroughHashable(), CallableThroughHashable(), LookupThroughArchiver.self)
 }

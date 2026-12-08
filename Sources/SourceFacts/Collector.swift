@@ -340,7 +340,7 @@ final class Collector: SyntaxVisitor {
             let value = binding.initializer.map { locations.range(of: $0.value) }
             let typedValue = binding.typeAnnotation == nil ? nil : value
             let implementation = [binding.accessorBlock.map(locations.range(of:)), typedValue].compactMap(\.self)
-            let missing = missingInitialValue(of: binding, in: node, lazy: modifiers.contains { $0.name == "lazy" })
+            let missing = missingInitialValue(of: binding, in: node)
             var first: Int?
             for name in binding.pattern.nameTokens {
                 let index = add(
@@ -370,10 +370,9 @@ final class Collector: SyntaxVisitor {
     }
 
     /// What the names a binding declares hold before an initializer gives them a value, when they store one the
-    /// binding writes none for: a binding with no accessor, or only `willSet` and `didSet`, stores its value; a `lazy`
-    /// one is always written with its initial value.
+    /// binding writes none for: a binding with no accessor, or only `willSet` and `didSet`, stores its value.
     private func missingInitialValue(
-        of binding: PatternBindingSyntax, in node: VariableDeclSyntax, lazy: Bool
+        of binding: PatternBindingSyntax, in node: VariableDeclSyntax
     ) -> Declaration.MissingInitialValue? {
         let isStored =
             switch binding.accessorBlock?.accessors {
@@ -384,14 +383,16 @@ final class Collector: SyntaxVisitor {
                     [.keyword(.willSet), .keyword(.didSet)].contains(accessor.accessorSpecifier.tokenKind)
                 }
             }
-        guard isStored, binding.initializer == nil, !lazy else {
+        guard isStored, binding.initializer == nil else {
             return nil
         }
         let type = binding.typeAnnotation?.type
         let isOptional =
             type?.is(OptionalTypeSyntax.self) == true || type?.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) == true
-        let isVariable = node.bindingSpecifier.tokenKind == .keyword(.var)
-        return isVariable && binding.pattern.is(IdentifierPatternSyntax.self) && isOptional ? .startsAsNil : .unset
+        let startsAsNil =
+            node.attributes.isEmpty && node.bindingSpecifier.tokenKind == .keyword(.var)
+            && binding.pattern.is(IdentifierPatternSyntax.self) && isOptional
+        return startsAsNil ? .startsAsNil : .unset
     }
 
     /// Each element of a `case` is a declaration; the first holds what the elements share.

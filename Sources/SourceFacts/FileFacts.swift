@@ -190,9 +190,9 @@ public struct Declaration: Sendable, Equatable, Codable {
 
     /// What a stored variable written with no initial value holds before an initializer gives it one.
     public enum MissingInitialValue: Sendable, Equatable, Codable {
-        /// `nil`: it is a `var` whose type is written `T?` or `T!`.
+        /// `nil`: it is a `var` bound by a lone name, whose type is written `T?` or `T!`, with no attribute.
         case startsAsNil
-        /// Nothing.
+        /// Nothing its declaration writes: what an attribute's wrapper gives it is the wrapper's declaration's to say.
         case unset
     }
 

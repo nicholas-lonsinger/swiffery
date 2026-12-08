@@ -241,6 +241,11 @@ struct Codebase {
         }
     }
 
+    /// Each definition of `symbol` a file writes, with the declaration it is written as.
+    func writtenDefinitions(of symbol: SymbolID) -> Zip2Sequence<[StoreModel.Definition], [Declaration]> {
+        zip(model.symbols[symbol].definitions.filter { !$0.isImplicit }, declarations[symbol])
+    }
+
     /// Whether a build without `debugFlag` may compile the code at `location`.
     func ships(at location: StoreModel.Location) -> Bool {
         Self.ships(at: location, files, model)
