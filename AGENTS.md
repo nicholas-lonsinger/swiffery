@@ -2,7 +2,7 @@
 
 ## A report is a proof
 
-Everything a report lists is something the index store and the source prove, to the contract [README.md](README.md) states for its section. What they do not settle is left unjudged, never guessed: a rule that is usually right does not go in.
+Everything a report lists is something the index store and the source prove, to the contract [docs/reference.md](docs/reference.md) states for its section. What they do not settle is left unjudged, never guessed: a rule that is usually right does not go in.
 
 A false report is a defect at any rate of occurrence. A finding swiffery could prove and does not report is a gap, recorded as an issue.
 
