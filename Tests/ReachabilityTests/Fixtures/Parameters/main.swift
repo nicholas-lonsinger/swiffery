@@ -1,5 +1,3 @@
-import TwinA
-
 let handlers: [any Handler] = [LoggingHandler(), LateHandler()]
 for handler in handlers {
     handler.handle(event: 1, context: "")
@@ -25,7 +23,6 @@ print(privileged(Capability()), Grid()[1, 2], Event.moved(x: 1, y: 2), adding())
 withLocalType()
 var gauge = Gauge()
 gauge.level = 1
-print(twinTakes(1))
 var defaulted = Defaulted(wrappedValue: 1)
 defaulted.reset(to: 2)
 let account = Account()

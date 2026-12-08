@@ -8,9 +8,11 @@ import SourceFacts
 /// the report deletes the two together. One only the compiler writes is named by its position and the digest of its
 /// USR, as the compiler writes several at one position, such as the initializers a subclass inherits.
 ///
-/// Several declarations can be written at one place, as a file's in two modules: a view shows the place as alive as
-/// the most alive of them. A listed place shows the declarations the compiler writes at its position too, which the
-/// report deletes with it.
+/// Several declarations can be written at one place — a file's in each module that compiles it, or one whose USR
+/// differs between two compilations of its module — and the code of each is compiled while the place is kept: a view
+/// shows the place as alive as the most alive of them, and the rules keep what any of them needs to compile while
+/// this build or another keeps the place. A listed place shows the declarations the compiler writes at its position
+/// too, which the report deletes with it.
 struct Placing {
     /// A declaration as its place and its verdict need it.
     struct Declaration {
@@ -53,9 +55,6 @@ struct Placing {
         var rules: DeclarationRules
         var directives: Raises
         var ignored: [IgnoreSite: Raises]
-        /// What the build's traversals keep alive with no directive, and with every ignore directive.
-        let withoutDirectives: Liveness
-        let withDirectives: Liveness
     }
 
     private let declarations: [Declaration]
@@ -137,12 +136,10 @@ struct Placing {
     /// - Parameter subject: What a finding calls a declaration.
     /// - Parameter enclosingType: The type a declaration is a member of, directly.
     /// - Parameter clausePlace: Where a clause starts.
-    /// - Parameter alongside: Called with each ignore's index in `ignores` and what the build keeps alive with that
-    ///   ignore alone.
     func judge(
         _ traversals: Traversals, roots: [Traversals.Root], ignores: [(site: IgnoreSite, roots: [Traversals.Root])],
         subject: (SymbolID) -> String, enclosingType: (SymbolID) -> SymbolID?,
-        clausePlace: (ClauseID) -> PathPosition, alongside: (Int, Liveness) -> Void = { _, _ in }
+        clausePlace: (ClauseID) -> PathPosition
     ) -> Judged {
         var without = traversals.liveness(from: roots)
         let with = traversals.liveness(from: roots + ignores.flatMap(\.roots))
@@ -152,24 +149,25 @@ struct Placing {
             verdicts[pathPosition(Place(position: position, compilerWritten: nil))] = verdict(
                 of: position, without, subject: subject, enclosingType: enclosingType, clausePlace: clausePlace)
         }
-        let rules = rules(
-            traversals.graph.rules(for: .compiling), without: without, with: with, clausePlace: clausePlace)
+        let rules = rules(traversals.graph.rules(for: .compiling), without: without, clausePlace: clausePlace)
         let directives = raises(
             at: listed.keys.map { Place(position: $0, compilerWritten: nil) } + unlisted.keys,
             from: { values(of: $0, without) }, to: { values(of: $0, with) }, clausePlace: clausePlace)
         var ignored: [IgnoreSite: Raises] = [:]
-        for (index, ignore) in ignores.enumerated() {
+        for ignore in ignores {
             let marks = traversals.keepAlive(from: ignore.roots, in: &without)
             let marked = Set((marks.shipping + marks.anywhere).compactMap { places[$0.symbol] })
             let raised = Dictionary(uniqueKeysWithValues: marked.map { ($0, values(of: $0, without)) })
-            alongside(index, without)
             without.unmark(marks)
             ignored[ignore.site] = raises(
                 at: marked, from: { values(of: $0, without) }, to: { raised[$0]! }, clausePlace: clausePlace)
         }
-        return Judged(
-            verdicts: verdicts, rules: rules, directives: directives, ignored: ignored, withoutDirectives: without,
-            withDirectives: with)
+        return Judged(verdicts: verdicts, rules: rules, directives: directives, ignored: ignored)
+    }
+
+    /// Where a declaration is named, as a verdict file names it; `nil` outside the analyzed code, which is all alive.
+    func place(of symbol: SymbolID) -> PathPosition? {
+        places[symbol].map(pathPosition)
     }
 
     /// How alive `view` shows the declarations a place names to be together: the most any of them is.
@@ -244,23 +242,22 @@ struct Placing {
 
     /// Each of `rules` whose kept declaration `without` does not keep alive, over the places of its declarations, in
     /// each view, with each place the report cannot list that `without` keeps alive, or keeps until clauses are
-    /// compiled: whatever another build's verdicts keep alive, the code that makes the rule stays, and this build
-    /// compiles it.
+    /// compiled: whatever keeps a keeper's place alive — another build's verdicts, or another declaration at the place
+    /// — the code that makes the rule stays, and this build compiles it.
     ///
-    /// A keeper alive is left out of a rule. A rule is carried only where each keeper's place holds what the keeper
-    /// itself does, with and without the ignore directives: a declaration more alive at one place keeps nothing for
-    /// another there. In what ships, a rule holds only where this build ships its keepers' code: a keeper in a test
+    /// A keeper whose place is alive is left out of a rule, and a rule whose kept place is alive or is a keeper's is
+    /// not carried. In what ships, a rule holds only where this build ships its keepers' code: a keeper in a test
     /// module, or debug-only, leaves it out, as another build that ships the same declaration gives the rules of the
     /// code it ships. A declaration only the compiler writes at a listed place keeps the place, which shows it.
     private func rules(
-        _ rules: [RetentionGraph.Rule], without: Liveness, with: Liveness, clausePlace: (ClauseID) -> PathPosition
+        _ rules: [RetentionGraph.Rule], without: Liveness, clausePlace: (ClauseID) -> PathPosition
     ) -> DeclarationRules {
-        var held: [Place: [(shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)]] = [:]
-        func holds(_ place: Place) -> [(shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)] {
+        var held: [Place: (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>)] = [:]
+        func holds(_ place: Place) -> (shipping: Aliveness<ClauseID>, anywhere: Aliveness<ClauseID>) {
             if let values = held[place] {
                 return values
             }
-            let values = [values(of: place, without), values(of: place, with)]
+            let values = values(of: place, without)
             held[place] = values
             return values
         }
@@ -271,34 +268,31 @@ struct Placing {
             guard let kept = places[rule.kept] else {
                 continue
             }
-            // The places of the keepers the view does not keep alive, if the rule is carried there.
+            // The places of the keepers that are not alive, if the rule is carried in the view.
             func keepers(
-                _ views: [AlivenessView], _ value: (Place) -> [Aliveness<ClauseID>], onlyShipped: Bool
+                _ view: AlivenessView, _ value: (Place) -> Aliveness<ClauseID>, onlyShipped: Bool
             ) -> Set<Place>? {
-                guard !views[0].isKeptAlive(rule.kept), value(kept)[0] != .alive else {
+                guard !view.isKeptAlive(rule.kept), value(kept) != .alive else {
                     return nil
                 }
                 var keepers = Set<Place>()
-                for keeper in rule.keepers where !views[0].isKeptAlive(keeper) {
-                    // Every declaration outside the analyzed code, the only kind with no place, is alive.
-                    let place = places[keeper]!
-                    guard value(place) == views.map({ $0[keeper] }),
-                        !onlyShipped || declarations[keeper].ships && !declarations[keeper].isInTestModules
-                    else {
+                for keeper in rule.keepers where !view.isKeptAlive(keeper) {
+                    guard !onlyShipped || declarations[keeper].ships && !declarations[keeper].isInTestModules else {
                         return nil
                     }
-                    keepers.insert(place)
+                    // Every declaration outside the analyzed code, the only kind with no place, is alive.
+                    let place = places[keeper]!
+                    if value(place) != .alive {
+                        keepers.insert(place)
+                    }
                 }
                 return keepers.contains(kept) ? nil : keepers
             }
-            if let keepers = keepers(
-                [without.anywhere, with.anywhere], { holds($0).map(\.anywhere) }, onlyShipped: false)
-            {
+            if let keepers = keepers(without.anywhere, { holds($0).anywhere }, onlyShipped: false) {
                 anywhere[keepers, default: []].insert(kept)
             }
             if rule.ships, declarations[rule.kept].ships,
-                let keepers = keepers(
-                    [without.shipping, with.shipping], { holds($0).map(\.shipping) }, onlyShipped: true)
+                let keepers = keepers(without.shipping, { holds($0).shipping }, onlyShipped: true)
             {
                 shipping[keepers, default: []].insert(kept)
             }
@@ -331,7 +325,9 @@ struct Placing {
                     untilCompiled[Set(clauses.map(clausePlace)), default: []].insert(pathPosition(place))
                 }
             }
-            return KeepRules(rules: carried, untilCompiled: untilCompiled)
+            // A rule left with no keeper keeps a place whatever else is kept, which can be another rule's keeper: a
+            // verdict file holds those places apart from the others.
+            return KeepRules(rules: carried, untilCompiled: untilCompiled).simplified()
         }
         return DeclarationRules(
             shipping: keepRules(shipping) { values(of: $0, without).shipping },

@@ -123,14 +123,18 @@ struct ScanTests {
             builds: FixtureScan.Build.allCases, with: try await importsAndKeywordsEdited(by: edited))
     }
 
-    /// What the left and the right builds' combined report lists as unused can be deleted, all at once, and every
-    /// fixture module of both builds still compiles with no warning it did not give before: each declaration whole,
-    /// with what is written inside it, and each extension that it leaves holding no member and whose type or a
-    /// protocol it declares, where a build's store defines them, is deleted.
-    @Test func deletingWhatTheCombinedReportListsUnusedLeavesEveryBuildCompiling() async throws {
-        let unused = try fixture.combined.findings.filter { $0.kind == .unused }
-        let facts = try await Self.facts(of: Set(unused.map(\.path)).union(FixtureScan.sourcePaths(.left)).union(
-            FixtureScan.sourcePaths(.right)))
+    /// What a report lists as unused can be deleted, all at once, and every fixture module of each build it reports on
+    /// still compiles with no warning it did not give before — the twins build's own report, and the left and the
+    /// right builds' combined: each declaration whole, with what is written inside it, and each extension that it
+    /// leaves holding no member and whose type or a protocol it declares, where a build's store defines them, is
+    /// deleted.
+    @Test(arguments: [[FixtureScan.Build.twins], [.left, .right]])
+    func deletingWhatAReportListsUnusedLeavesItsBuildsCompiling(builds: [FixtureScan.Build]) async throws {
+        let report = try builds.dropFirst().reduce(fixture.scans[builds[0]]!) {
+            try $0.combined(with: fixture.scans[$1]!)
+        }
+        let unused = report.findings.filter { $0.kind == .unused }
+        let facts = try await Self.facts(of: Set(unused.map(\.path)).union(builds.flatMap(FixtureScan.sourcePaths)))
         var deleted: [String: [Range<Position>]] = [:]
         var deletedPlaces = Set<PathPosition>()
         for finding in unused {
@@ -147,7 +151,7 @@ struct ScanTests {
         // Where each extension a build compiled is, and where the declarations its header names are.
         var namedByExtension: [PathPosition: Set<PathPosition>] = [:]
         let tree = try SourceTree(root: fixture.root)
-        for build in [FixtureScan.Build.left, .right] {
+        for build in builds {
             let model = try StoreModel(store: fixture.contents[build]!, tree: tree)
             func places(_ symbol: SymbolID) -> [PathPosition] {
                 model.symbols[symbol].definitions.filter { !$0.isImplicit }.map { definition in
@@ -178,7 +182,7 @@ struct ScanTests {
                 (range: $0, replacement: "")
             }
         }
-        try await expectCompiling(builds: [.left, .right], with: edits)
+        try await expectCompiling(builds: builds, with: edits)
     }
 
     /// The facts of each fixture file at `paths`, relative to the fixtures.

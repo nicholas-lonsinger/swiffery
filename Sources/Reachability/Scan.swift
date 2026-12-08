@@ -53,33 +53,37 @@ extension Verdicts {
         let publicAccess = PublicAccess(
             codebase, namedInUncompiledCode: listing.namedAnywhere, entryPoints: entryPointTypes, imports: imports)
         let judgedIgnores = zip(ignores, ignoredRoots).filter(\.0.coversCompiledCode)
-        var parametersWithIgnore: [[PathPosition: Need]] = []
-        let judged = Placing(listing.declarations, paths: model.files.map(\.path)).judge(
+        let placing = Placing(listing.declarations, paths: model.files.map(\.path))
+        let judged = placing.judge(
             traversals, roots: roots.map(listing.root),
             ignores: judgedIgnores.map { (listing.site(of: $0.directive, in: $0.file), $1.map(listing.root)) },
-            subject: codebase.subject(of:), enclosingType: model.enclosingType(of:), clausePlace: codebase.place(of:),
-            alongside: { index, liveness in
-                parametersWithIgnore.append(
-                    parameters.verdicts(reached: liveness.anywhere, ignores: [judgedIgnores[index].0]))
-            })
-        let parametersWithoutDirectives = parameters.verdicts(reached: judged.withoutDirectives.anywhere, ignores: [])
+            subject: codebase.subject(of:), enclosingType: model.enclosingType(of:), clausePlace: codebase.place(of:))
+        // A function is used while its place is kept: what keeps another declaration there alive, as another module's
+        // copy of its file's, keeps its code compiled.
+        let values = DeclarationValues(judged.verdicts, rules: judged.rules, given: codebase.compiledClausePlaces)
+        func used(raisedBy raises: Raises) -> (SymbolID) -> Bool {
+            let isAlive = values.isAliveAnywhere(raisedBy: raises)
+            return { placing.place(of: $0).map(isAlive) ?? true }
+        }
+        let parametersWithoutDirectives = parameters.verdicts(used: used(raisedBy: Raises()), ignores: [])
         let importsWithoutDirectives = listing.importVerdicts(imports.verdicts, ignores: [])
         var ignored = judged.ignored
-        for ((ignore, _), parameters) in zip(judgedIgnores, parametersWithIgnore) {
+        for (ignore, _) in judgedIgnores {
+            let site = listing.site(of: ignore.directive, in: ignore.file)
+            let parameters = parameters.verdicts(used: used(raisedBy: judged.ignored[site]!), ignores: [ignore])
             let imports = listing.importVerdicts(imports.verdicts, ignores: [ignore])
-            ignored[listing.site(of: ignore.directive, in: ignore.file)]!.needs = Needs(
+            ignored[site]!.needs = Needs(
                 parameters: parameters.raised(over: parametersWithoutDirectives),
                 imports: imports.raised(over: importsWithoutDirectives))
         }
-        let parametersWithIgnores = parameters.verdicts(reached: judged.withDirectives.anywhere, ignores: ignores)
+        let usedWithDirectives = used(raisedBy: judged.directives)
+        let parametersWithIgnores = parameters.verdicts(used: usedWithDirectives, ignores: ignores)
         let importsWithIgnores = listing.importVerdicts(imports.verdicts, ignores: ignores)
         var directives = judged.directives
         directives.needs = Needs(
             parameters: parametersWithIgnores.raised(over: parametersWithoutDirectives),
             imports: importsWithIgnores.raised(over: importsWithoutDirectives))
-        var exempted = parameters.nameRaises(reached: judged.withDirectives.anywhere).mapValues {
-            Needs(parameters: $0)
-        }
+        var exempted = parameters.nameRaises(used: usedWithDirectives).mapValues { Needs(parameters: $0) }
         for (site, raised) in listing.importDirectiveRaises(imports.verdicts) {
             exempted[site] = Needs(imports: raised)
         }

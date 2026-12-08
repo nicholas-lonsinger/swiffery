@@ -55,14 +55,6 @@ struct VerdictTests {
         }
     }
 
-    /// A scan's report is what its own traversal shows: the rules it carries for other builds raise nothing in it.
-    @Test(arguments: FixtureScan.Build.allCases)
-    func aScansRulesChangeNothingInItsOwnReport(build: FixtureScan.Build) {
-        var withoutRules = fixture.scans[build]!
-        withoutRules.declarationRules = DeclarationRules(shipping: KeepRules(), anywhere: KeepRules())
-        #expect(fixture.scans[build]!.findings == withoutRules.findings)
-    }
-
     @Test func twoScansOfAStoreWriteTheSameBytes() async throws {
         let again = try await Verdicts(
             scanning: fixture.contents[.left]!, tree: SourceTree(root: fixture.root))

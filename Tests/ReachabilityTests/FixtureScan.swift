@@ -25,11 +25,14 @@ struct FixtureScan: Sendable {
         case left
         /// With `-D DEBUG -D RIGHT`, as another platform's.
         case right
+        /// With `-D DEBUG`, as `debug`: the modules that compile a file more than once, into several modules or twice
+        /// into one, apart, so that deleting what its own report lists unused recompiles only them.
+        case twins
 
         /// The compilation flags every module of the build sets.
         var flags: [String] {
             switch self {
-            case .debug: ["DEBUG"]
+            case .debug, .twins: ["DEBUG"]
             case .release: []
             case .left: ["DEBUG", "LEFT"]
             case .right: ["DEBUG", "RIGHT"]
@@ -123,8 +126,6 @@ struct FixtureScan: Sendable {
         var modules = [
             Module(name: "Dependency", directory: "SourcePackages/checkouts/Dependency", role: .library),
             Module(name: "Library", directory: "Library", role: .library, alsoCompiling: ["DerivedSources.noindex"]),
-            Module(name: "TwinA", directory: "Twin", role: .library),
-            Module(name: "TwinB", directory: "Twin", role: .library, alsoCompiling: ["TwinB"], flags: ["TWIN_B"]),
             Module(name: "TestSupport", directory: "TestSupport", role: .library),
             Module(name: "Tool", directory: "Tool", role: .executable),
             Module(name: "TestHost", directory: "TestHost", role: .executable),
@@ -216,6 +217,19 @@ struct FixtureScan: Sendable {
                 name: "AccessTwice", directory: "AccessTwice", role: .executable, flags: ["TESTING"],
                 configuration: "Testing"),
             Module(name: "AccessTwice", directory: "AccessTwice", role: .executable, configuration: "Plain"),
+            Module(name: "TwinSupport", directory: "TwinSupport", role: .library, builds: [.twins]),
+            Module(name: "TwinA", directory: "Twin", role: .library, builds: [.twins]),
+            Module(
+                name: "TwinB", directory: "Twin", role: .library, alsoCompiling: ["TwinB"], flags: ["TWIN_B"],
+                builds: [.twins]),
+            Module(
+                name: "TwinTests", directory: "TwinTests", role: .tests, alsoCompiling: ["Twin"],
+                flags: ["TWIN_TESTS"], builds: [.twins]),
+            Module(name: "TwinTool", directory: "TwinTool", role: .executable, builds: [.twins]),
+            Module(
+                name: "Twice", directory: "Twice", role: .library, flags: ["TWICE_A"], builds: [.twins],
+                configuration: "A"),
+            Module(name: "Twice", directory: "Twice", role: .library, builds: [.twins], configuration: "B"),
         ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
