@@ -16,7 +16,7 @@ struct WrittenTypes {
     /// For each file, the types and extensions the store defines at each position.
     private let declaredTypes: [[Position: [SymbolID]]]
     /// For each type, the extensions of it that declare a conformance.
-    private let conformingExtensions: [SymbolID: [SymbolID]]
+    let conformingExtensions: [SymbolID: [SymbolID]]
 
     init(_ model: StoreModel, _ declarations: [[Declaration]]) {
         self.model = model
@@ -89,32 +89,52 @@ struct WrittenTypes {
     }
 
     /// The structs, classes, enums and protocols the store records a reference to in the type the typealias `symbol`
-    /// names, and in that of each typealias it names, with the struct or enum `Self` names in one: every one a type the
-    /// typealias spells names, but the generic parameters it substitutes, a protocol's `Self`, and the types a
-    /// typealias outside the files the scan reads names.
-    func namedTypes(ofTypealias symbol: SymbolID) -> Set<SymbolID> {
+    /// names, or the associated type `symbol` defaults to, and in that of each typealias it names, with the struct or
+    /// enum `Self` names in one: every one a type the typealias spells names, but the generic parameters it
+    /// substitutes, a protocol's `Self`, and the types a typealias outside the files the scan reads names; and those
+    /// typealiases, `symbol` among them.
+    func namedTypes(ofTypealias symbol: SymbolID) -> NamedTypes {
+        namedTypes(in: [], aliases: [symbol])
+    }
+
+    /// The structs, classes, enums and protocols the store records a reference to in `ranges` of `file`, and in the
+    /// type each typealias it records one to there names, as `namedTypes(ofTypealias:)` reads it; and those
+    /// typealiases.
+    func namedTypes(in ranges: [Range<Position>], of file: FileID) -> NamedTypes {
+        namedTypes(in: [(file, ranges)], aliases: [])
+    }
+
+    private func namedTypes(
+        in written: [(file: FileID, ranges: [Range<Position>])], aliases pendingAliases: [SymbolID]
+    ) -> NamedTypes {
         var named: Set<SymbolID> = []
-        var aliases: Set<SymbolID> = [symbol]
-        var pending = [symbol]
-        while let alias = pending.popLast() {
-            let written = zip(model.symbols[alias].definitions.filter { !$0.isImplicit }, declarations[alias])
-            for (definition, declaration) in written {
-                guard let range = declaration.typeRange else {
-                    continue
-                }
-                if declaration.typeNames.contains("Self"), let parent = model.symbols[alias].parent {
-                    let type = model.symbols[parent].extendedType ?? parent
-                    if [.struct, .enum].contains(model.symbols[type].info.kind) {
-                        named.insert(type)
+        var aliases = Set(pendingAliases)
+        var pendingAliases = pendingAliases
+        var written = written
+        while !written.isEmpty || !pendingAliases.isEmpty {
+            if let alias = pendingAliases.popLast() {
+                let definitions = model.symbols[alias].definitions.filter { !$0.isImplicit }
+                for (definition, declaration) in zip(definitions, declarations[alias]) {
+                    guard let range = declaration.typeRange else {
+                        continue
                     }
+                    if declaration.typeNames.contains("Self"), let parent = model.symbols[alias].parent {
+                        let type = model.symbols[parent].extendedType ?? parent
+                        if [.struct, .enum].contains(model.symbols[type].info.kind) {
+                            named.insert(type)
+                        }
+                    }
+                    written.append((definition.file, [range]))
                 }
-                for (position, targets) in referenced[definition.file] where range.contains(position) {
+            }
+            while let (file, ranges) = written.popLast() {
+                for (position, targets) in referenced[file] where ranges.contains(where: { $0.contains(position) }) {
                     for target in targets {
                         switch model.symbols[target].info.kind {
                         case .struct, .class, .enum, .protocol:
                             named.insert(target)
                         case .typealias where aliases.insert(target).inserted:
-                            pending.append(target)
+                            pendingAliases.append(target)
                         default:
                             break
                         }
@@ -122,7 +142,12 @@ struct WrittenTypes {
                 }
             }
         }
-        return named
+        return NamedTypes(types: named, typealiases: aliases)
+    }
+
+    struct NamedTypes {
+        let types: Set<SymbolID>
+        let typealiases: Set<SymbolID>
     }
 
     /// The struct, class, enum or actor the store defines, or defines an extension of, at `position` in `file`.

@@ -2,9 +2,9 @@ import Testing
 
 @testable import Reachability
 
-/// USRs `swiftc` 6.4.2 wrote for variables, each with the modules of every nominal type in its type as
-/// `swift-demangle -tree-only` reads them, its demangled form beside it.
-struct VariableTypesTests {
+/// USRs `swiftc` 6.4.2 wrote for variables, functions, initializers, subscripts and enum cases, each with the modules of
+/// every nominal type in its type as `swift-demangle -tree-only` reads them, its demangled form beside it.
+struct DeclarationTypesTests {
     @Test(
         arguments: [
             // C.S.p : A.Prefs
@@ -67,9 +67,56 @@ struct VariableTypesTests {
             // C.S.p : ([(Swift.Int, …)], [([(Swift.Int, …)], …)]), written by hand: the second element 2,048 times the
             // first, whose tuple is 2,048 `Swift.Int`s
             ("s:1C1SV1pSaySi_S2047itG_SayAE_A2047EtGtvp", [["Swift"]]),
+            // C.S.b : P.Box<A.Prefs>, `A.Prefs` conforming to `P.Tagged` as `D` declares
+            ("s:1C1SV1b1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_Gvp", [["A"], ["P"]]),
+            // C.take(P.Box<A.Prefs>) -> ()
+            ("s:1C4takeyy1P3BoxVy1A5PrefsVAhC6Tagged1DyHCg_GF", [["A"], ["P"]]),
+            // C.take(Swift.Set<A.Prefs>, Swift.Dictionary<A.Prefs, P.Box<A.Prefs>>) -> ()
+            (
+                "s:1C4takeyyShy1A5PrefsVAESH1DyHCg_G_SDyAE1P3BoxVyA2eH6TaggedAFyHCg_GAESHAFyHCg_GtF",
+                [["A"], ["P"], ["Swift"]]
+            ),
+            // C.conditional(P.Box<A.Prefs?>) -> (), `D2` declaring `Optional`'s conformance where `Wrapped` conforms
+            ("s:1C11conditionalyy1P3BoxVy1A5PrefsVSgAiC6Tagged2D2AhcJ1DyHC_HCg_GF", [["A"], ["P"], ["Swift"]]),
+            // C.dependent<A where A: P.Tagged>(P.Box<A?>) -> ()
+            ("s:1C9dependentyy1P3BoxVyxSgAfC6Tagged2D2xAcGHD1__HCg_GAcGRzlF", [["P"], ["Swift"]]),
+            // C.nonRetroactiveRoot(P2.Box2<[A.Prefs]>) -> (), `P2` declaring `Array`'s conformance
+            (
+                "s:1C18nonRetroactiveRootyy2P24Box2VySay1A5PrefsVGAiC7Tagged2HpAhcJ2D3yHC_HCg_GF",
+                [["A"], ["P2"], ["Swift"]]
+            ),
+            // C.elements<A where A: Swift.Sequence, A.Element == P.Box<A.Prefs>>(A) -> ()
+            ("s:1C8elementsyyxSTRz1P3BoxVy1A5PrefsVAhC6Tagged1DyHCg_G7ElementRtzlF", [["A"], ["P"], ["Swift"]]),
+            // static C.S.st(P.Box<A.Prefs>) throws -> Swift.Int
+            ("s:1C1SV2stySi1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_GKFZ", [["A"], ["P"], ["Swift"]]),
+            // C.S.gen<A where A: P.Tagged, A: Swift.Hashable>(_: A, b: P.Box<A.Prefs>) async -> A
+            ("s:1C1SV3gen_1bxx_1P3BoxVy1A5PrefsVAkF6Tagged1DyHCg_GtYaAfLRzSHRzlF", [["A"], ["P"], ["Swift"]]),
+            // static C.S.== infix(C.S, P.Box<A.Prefs>) -> Swift.Bool
+            ("s:1C1SV2eeoiySbAC_1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_GtFZ", [["A"], ["C"], ["P"], ["Swift"]]),
+            // static C.S.- prefix(C.S) -> P.Box<A.Prefs>
+            ("s:1C1SV1sopy1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_GACFZ", [["A"], ["C"], ["P"]]),
+            // C.S.init(P.Box<A.Prefs>) -> C.S
+            ("s:1C1SVyAC1P3BoxVy1A5PrefsVAiD6Tagged1DyHCg_Gcfc", [["A"], ["C"], ["P"]]),
+            // C.S.(in _F0FAAAFF1C3E95CEF0422325B0F9BB71).init(_: P.Box<A.Prefs>, flag: Swift.Bool) -> C.S
+            (
+                "s:1C1SV_4flagAC1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_G_Sbtc33_F0FAAAFF1C3E95CEF0422325B0F9BB71Llfc",
+                [["A"], ["C"], ["P"], ["Swift"]]
+            ),
+            // C.K.init(P.Box<A.Prefs>) -> C.K
+            ("s:1C1KCyAC1P3BoxVy1A5PrefsVAiD6Tagged1DyHCg_Gcfc", [["A"], ["C"], ["P"]]),
+            // C.K.deinit
+            ("s:1C1KCfd", []),
+            // C.K.subscript(Swift.Int) -> A.Prefs
+            ("s:1C1KVy1A5PrefsVSicip", [["A"], ["Swift"]]),
+            // C.S.subscript(key: Swift.Int) -> P.Box<A.Prefs>
+            ("s:1C1SV3key1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_GSi_tcip", [["A"], ["P"], ["Swift"]]),
+            // C.E.x(C.E.Type) -> (P.Box<A.Prefs>) -> C.E
+            ("s:1C1EO1xyAC1P3BoxVy1A5PrefsVAjE6Tagged1DyHCg_GcACmF", [["A"], ["C"], ["P"]]),
+            // (extension in C):P.Box< where A == A.Prefs>.ext() -> ()
+            ("s:1P3BoxV1C1A5PrefsVRszrlE3extyyF", []),
         ])
     func readsTheModulesOfEachNominalType(usr: String, modules: [[String]]) {
-        let read = VariableTypes.nominalTypes(ofVariable: usr)
+        let read = DeclarationTypes.nominalTypes(ofDeclaration: usr)
         #expect(read.map { Set($0.map(\.modules)) } == Set(modules.map(Set.init)))
     }
 
@@ -77,8 +124,12 @@ struct VariableTypesTests {
         arguments: [
             // C.S.p.getter : A.Prefs
             "s:1C1SV1p1A5PrefsVvg",
-            // C.K.subscript(Swift.Int) -> A.Prefs
-            "s:1C1KVy1A5PrefsVSicip",
+            // C.S.subscript.getter : (P.Box<A.Prefs>) -> Swift.Int
+            "s:1C1SVySi1P3BoxVy1A5PrefsVAiD6Tagged1DyHCg_Gcig",
+            // box #1 : P.Box<A.Prefs> in C.take(P.Box<A.Prefs>) -> (), a parameter
+            "s:1C4takeyy1P3BoxVy1A5PrefsVAhC6Tagged1DyHCg_GF3boxL_AKvp",
+            // C.S, a type
+            "s:1C1SV",
             // C.S.café : A.Prefs, its name in Punycode
             "s:1C1SV007caf_dma1A5PrefsVvp",
             // An `@objc` property's
@@ -89,7 +140,7 @@ struct VariableTypesTests {
             "s:1A1SV1pAA5PrefsV_A2049Ftvp",
         ])
     func readsNoTypeOfAnotherSymbolOrOfANameItDoesNotRead(usr: String) {
-        #expect(VariableTypes.nominalTypes(ofVariable: usr) == nil)
+        #expect(DeclarationTypes.nominalTypes(ofDeclaration: usr) == nil)
     }
 
     /// The USR of a type and that of a variable of a type naming it, as the index store holds them.
@@ -113,10 +164,10 @@ struct VariableTypesTests {
             ("c:objc(cs)NSNotificationCenter", "s:1O1SV1cSo20NSNotificationCenterCvp"),
         ])
     func namesATypeAsTheTypeOfAVariableNamesIt(type: String, variable: String) throws {
-        let named = try #require(VariableTypes.nominalType(type))
-        #expect(VariableTypes.nominalTypes(ofVariable: variable)?.contains(named) == true)
+        let named = try #require(DeclarationTypes.nominalType(type))
+        #expect(DeclarationTypes.nominalTypes(ofDeclaration: variable)?.contains(named) == true)
         // C.S.o : Swift.AnyObject?
-        #expect(VariableTypes.nominalTypes(ofVariable: "s:1C1SV1oyXlSgvp")?.contains(named) == false)
+        #expect(DeclarationTypes.nominalTypes(ofDeclaration: "s:1C1SV1oyXlSgvp")?.contains(named) == false)
     }
 
     @Test(
@@ -129,6 +180,6 @@ struct VariableTypesTests {
             "c:objc(cs)K(py)name",
         ])
     func readsNoNominalTypeOfAnotherSymbol(usr: String) {
-        #expect(VariableTypes.nominalType(usr) == nil)
+        #expect(DeclarationTypes.nominalType(usr) == nil)
     }
 }

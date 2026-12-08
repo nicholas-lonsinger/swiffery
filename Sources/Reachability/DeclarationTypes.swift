@@ -1,19 +1,22 @@
-/// What the USR of a Swift variable shows of its type, and that of a Swift type shows of it.
+/// What the USR of a Swift variable, function, initializer, subscript or enum case shows of its type, and that of a
+/// Swift type shows of it.
 ///
-/// A Swift declaration's USR is its mangled name with `s:` in place of `$s`, and a variable's spells its type in full,
-/// as the compiler inferred it where the code does not write it, its Swift typealiases resolved. The reader follows
-/// the grammar of the Swift ABI's `Mangling.rst` for a variable of a module, a type or an extension, and for a nominal
-/// type; a USR with an operator it does not read, as a pack expansion's, it reads nothing of, nor one that repeats a
-/// node more than `swift-demangle` 6.4.2 does.
-enum VariableTypes {
-    /// The structs, classes, enums, protocols and typealiases the type of the variable whose USR is `usr` names; `nil`
-    /// for a USR that is not a Swift variable's, or that spells what the reader does not read.
-    static func nominalTypes(ofVariable usr: String) -> Set<NominalType>? {
+/// A Swift declaration's USR is its mangled name with `s:` in place of `$s`, and one of these spells its type in full,
+/// as the compiler inferred it where the code does not write it, its Swift typealiases resolved, with each retroactive
+/// conformance a generic argument meets its parameter's requirements with. The reader follows the grammar of the Swift
+/// ABI's `Mangling.rst` for such a declaration of a module, a type or an extension, and for a nominal type; a USR with
+/// an operator it does not read, as a pack expansion's or an operator function's, it reads nothing of, nor one that
+/// repeats a node more than `swift-demangle` 6.4.2 does.
+enum DeclarationTypes {
+    /// The structs, classes, enums, protocols and typealiases the type of the variable, function, initializer,
+    /// subscript or enum case whose USR is `usr` names; `nil` for a USR of another symbol, or that spells what the
+    /// reader does not read.
+    static func nominalTypes(ofDeclaration usr: String) -> Set<NominalType>? {
         guard usr.hasPrefix("s:") else {
             return nil
         }
         var reader = Reader(Array(usr.utf8.dropFirst(2)))
-        return reader.variableType()?.nominals
+        return reader.declarationType()?.nominals
     }
 
     /// The struct, class, enum, protocol or typealias whose USR is `usr`, as the type of a variable names it; `nil` for
@@ -91,11 +94,20 @@ private enum Node {
     case functionAttribute(ReadType)
     /// A generic requirement, with the types it names.
     case requirement(ReadType)
-    case genericSignature
-    case variable(ReadType)
+    /// A generic signature, with the types its requirements name.
+    case genericSignature(ReadType)
+    /// A conformance, which names no type the reader keeps but those it spells elsewhere.
+    case conformance
+    /// The protocol of a conformance declared in the conforming type's module or the protocol's.
+    case conformanceReference
+    /// A conformance a generic argument meets its parameter's requirement with, declared in a module that declares
+    /// neither the argument nor the protocol.
+    case retroactiveConformance
+    /// A variable, function, initializer, subscript or enum case, with its type.
+    case declaration(ReadType)
 }
 
-/// A demangler of the operators a variable's USR spells, as the Swift runtime's own reads them: a stack of nodes, each
+/// A demangler of the operators a declaration's USR spells, as the Swift runtime's own reads them: a stack of nodes, each
 /// operator popping its operands, and the nodes it remembers for later operators to refer to.
 private struct Reader {
     private let text: [UInt8]
@@ -112,9 +124,9 @@ private struct Reader {
         self.text = text
     }
 
-    /// The type of the variable the text spells, which may be static.
-    mutating func variableType() -> ReadType? {
-        guard readAll(), stack.count == 1, case .variable(let type) = stack[0] else {
+    /// The type of the variable, function, initializer, subscript or enum case the text spells, which may be static.
+    mutating func declarationType() -> ReadType? {
+        guard readAll(), stack.count == 1, case .declaration(let type) = stack[0] else {
             return nil
         }
         return type
@@ -169,7 +181,9 @@ private struct Reader {
         case "A": return multiSubstitution()
         case "C": return nominal(isProtocol: false)
         case "E": return extensionContext()
+        case "F": return function()
         case "G": return boundGeneric()
+        case "H": return conformance()
         case "K": return .functionAttribute(.empty)
         case "L": return localName()
         case "O", "V", "a": return nominal(isProtocol: false)
@@ -180,14 +194,18 @@ private struct Reader {
         case "X": return specialType()
         case "Y": return typeAnnotation()
         case "Z":
-            guard case .variable? = stack.last else {
+            guard case .declaration? = stack.last else {
                 return nil
             }
             return stack.removeLast()
         case "c": return functionType()
         case "d": return .variadicMarker
+        case "f": return initializer()
+        case "g": return retroactiveConformance()
+        case "i": return subscriptDeclaration()
         case "h", "m", "n", "z": return popType().map { .type(.of([$0])) }
         case "l": return genericSignature(hasParameterCounts: false)
+        case "o": return operatorName()
         case "p": return protocolList().map { .type($0) }
         case "q": return genericParameter() ? .type(.empty) : nil
         case "r": return genericSignature(hasParameterCounts: true)
@@ -380,6 +398,17 @@ private struct Reader {
         return node
     }
 
+    /// A protocol: a type that is one, or its context and its name.
+    private mutating func popProtocol() -> ReadType? {
+        if let type = popType() {
+            return type.isProtocol ? type : nil
+        }
+        guard let name = popDeclarationName(), let context = popContext() else {
+            return nil
+        }
+        return .named(name, in: context, isProtocol: true)
+    }
+
     /// The extended type, the extension's module, and any generic signature, then `E`.
     private mutating func extensionContext() -> Node? {
         if case .genericSignature? = stack.last {
@@ -453,7 +482,12 @@ private struct Reader {
     private static let standardProtocols = Set("BEeFGHjKkLlMmQTtUXxYyZz".utf8)
     private static let concurrencyProtocols = Set("AFfhIi".utf8)
 
+    /// The type, its generic arguments, each list but the last followed by `_`, and the retroactive conformances they
+    /// meet their parameters' requirements with, then `G`.
     private mutating func boundGeneric() -> Node? {
+        while case .retroactiveConformance? = stack.last {
+            stack.removeLast()
+        }
         var arguments: [ReadType] = []
         while true {
             while let argument = popType() {
@@ -580,17 +614,10 @@ private struct Reader {
                 stack.removeLast()
                 isFirst = true
             }
-            if let type = popType() {
-                guard type.isProtocol else {
-                    return nil
-                }
-                protocols.append(type)
-            } else {
-                guard let name = popDeclarationName(), let context = popContext() else {
-                    return nil
-                }
-                protocols.append(.named(name, in: context, isProtocol: true))
+            guard let protocolType = popProtocol() else {
+                return nil
             }
+            protocols.append(protocolType)
             if isFirst {
                 return .of(protocols)
             }
@@ -613,11 +640,11 @@ private struct Reader {
     }
 
     private mutating func genericType() -> Node? {
-        guard case .genericSignature? = stack.last else {
+        guard case .genericSignature(let requirements)? = stack.last else {
             return nil
         }
         stack.removeLast()
-        return popType().map { .type(.of([$0])) }
+        return popType().map { .type(.of([$0, requirements])) }
     }
 
     private mutating func archetype() -> Node? {
@@ -764,17 +791,10 @@ private struct Reader {
         }
         switch Character(UnicodeScalar(constraint)) {
         case "p", "Q":
-            if let type = popType() {
-                guard type.isProtocol else {
-                    return nil
-                }
-                named.append(type)
-            } else {
-                guard let name = popDeclarationName(), let context = popContext() else {
-                    return nil
-                }
-                named.append(.named(name, in: context, isProtocol: true))
+            guard let protocolType = popProtocol() else {
+                return nil
             }
+            named.append(protocolType)
         case "b", "B", "c", "s", "S", "t":
             guard let type = popType() else {
                 return nil
@@ -811,10 +831,168 @@ private struct Reader {
                 }
             }
         }
-        while case .requirement? = stack.last {
+        var named: [ReadType] = []
+        while case .requirement(let requirement)? = stack.last {
+            stack.removeLast()
+            named.append(requirement)
+        }
+        return .genericSignature(.of(named))
+    }
+
+    // MARK: Conformances
+
+    /// A conformance: `C` for a concrete one, after its type, its protocol, `HP` or `Hp` for one declared in the
+    /// type's module or the protocol's or else the module that declares it, and the conformances its conditional
+    /// requirements are met with; `P` or `p` for that reference; `D`, `I` or `A` and an index for one of a generic
+    /// parameter, inherited, or of an associated type; `X` for a pack's.
+    private mutating func conformance() -> Node? {
+        guard let character = take() else {
+            return nil
+        }
+        switch Character(UnicodeScalar(character)) {
+        case "C":
+            guard conformanceList() else {
+                return nil
+            }
+            switch stack.last {
+            case .conformanceReference?:
+                stack.removeLast()
+            case .identifier?, .module?:
+                stack.removeLast()
+                guard popProtocol() != nil else {
+                    return nil
+                }
+            default:
+                return nil
+            }
+            return popType() == nil ? nil : .conformance
+        case "P", "p":
+            return popProtocol() == nil ? nil : .conformanceReference
+        case "D":
+            return index() != nil && popProtocol() != nil && popType() != nil ? .conformance : nil
+        case "I":
+            return index() != nil && popProtocol() != nil && popConformance() ? .conformance : nil
+        case "A":
+            return index() != nil && popProtocol() != nil && popType() != nil && popConformance() ? .conformance : nil
+        case "X":
+            return conformanceList() ? .conformance : nil
+        default:
+            return nil
+        }
+    }
+
+    private mutating func popConformance() -> Bool {
+        guard case .conformance? = stack.last else {
+            return false
+        }
+        stack.removeLast()
+        return true
+    }
+
+    /// Whether the conformances of a list, the first followed by `_`, or none, are on top of the stack, which it pops.
+    private mutating func conformanceList() -> Bool {
+        if case .emptyList? = stack.last {
+            stack.removeLast()
+            return true
+        }
+        while true {
+            var isFirst = false
+            if case .firstElementMarker? = stack.last {
+                stack.removeLast()
+                isFirst = true
+            }
+            guard popConformance() else {
+                return false
+            }
+            if isFirst {
+                return true
+            }
+        }
+    }
+
+    /// The conformance and `g`, then the index of the requirement it meets.
+    private mutating func retroactiveConformance() -> Node? {
+        popConformance() && index() != nil ? .retroactiveConformance : nil
+    }
+
+    // MARK: The declaration
+
+    /// The function's or enum case's context, name, argument labels and type, its generic signature after it, then
+    /// `F`.
+    private mutating func function() -> Node? {
+        var requirements = ReadType.empty
+        if case .genericSignature(let named)? = stack.last {
+            stack.removeLast()
+            requirements = named
+        }
+        guard case .type(let type)? = functionType() else {
+            return nil
+        }
+        return declaration(of: .of([type, requirements]), named: true)
+    }
+
+    /// `f` and `C` or `c`, after the initializer's context, argument labels, type and any private discriminator; or
+    /// `D` or `d`, after a deinitializer's context.
+    private mutating func initializer() -> Node? {
+        guard let character = take() else {
+            return nil
+        }
+        switch Character(UnicodeScalar(character)) {
+        case "C", "c":
+            guard let type = popUnnamedDeclarationType() else {
+                return nil
+            }
+            return declaration(of: type, named: false)
+        case "D", "d":
+            return declaration(of: .empty, named: false)
+        default:
+            return nil
+        }
+    }
+
+    /// `i` and `p`, the accessor that stands for the subscript itself, after its context, argument labels, type and
+    /// any private discriminator.
+    private mutating func subscriptDeclaration() -> Node? {
+        guard let type = popUnnamedDeclarationType(), take("p") else {
+            return nil
+        }
+        return declaration(of: type, named: false)
+    }
+
+    /// The type of an initializer or subscript, under the discriminator a private one has in place of a name.
+    private mutating func popUnnamedDeclarationType() -> ReadType? {
+        if case .declarationName? = stack.last {
             stack.removeLast()
         }
-        return .genericSignature
+        return popType()
+    }
+
+    /// `o` and `i`, `p` or `P` after an operator's name, whose operator characters an identifier spells as letters.
+    private mutating func operatorName() -> Node? {
+        guard take("i") || take("p") || take("P"), case .identifier? = stack.last else {
+            return nil
+        }
+        return stack.removeLast()
+    }
+
+    /// The declaration of `type` the rest of the stack holds: its context, its name if `named`, and argument labels.
+    private mutating func declaration(of type: ReadType, named: Bool) -> Node? {
+        let labels = stack.dropFirst(named ? 2 : 1)
+        guard
+            labels.allSatisfy({ label in
+                switch label {
+                case .identifier, .firstElementMarker, .emptyList: true
+                default: false
+                }
+            })
+        else {
+            return nil
+        }
+        stack.removeLast(labels.count)
+        guard !named || popDeclarationName() != nil, popContext() != nil, stack.isEmpty else {
+            return nil
+        }
+        return .declaration(type)
     }
 
     // MARK: The variable
@@ -831,7 +1009,7 @@ private struct Reader {
         guard popDeclarationName() != nil, popContext() != nil else {
             return nil
         }
-        return .variable(type)
+        return .declaration(type)
     }
 }
 

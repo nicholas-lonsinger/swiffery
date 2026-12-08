@@ -69,7 +69,9 @@ final class Collector: SyntaxVisitor {
             }
         let resultType = node.as(FunctionDeclSyntax.self)?.signature.returnClause?.type
             ?? node.as(SubscriptDeclSyntax.self)?.returnClause.type
-        let type = writtenType ?? resultType ?? node.as(TypeAliasDeclSyntax.self)?.initializer.value
+        let type =
+            writtenType ?? resultType ?? node.as(TypeAliasDeclSyntax.self)?.initializer.value
+            ?? node.as(AssociatedTypeDeclSyntax.self)?.initializer?.value
         declarations.append(
             Declaration(
                 kind: kind,

@@ -1,6 +1,6 @@
 // Types `AtlasReader` declares variables of without naming them, through `AtlasMaking`.
 
-public struct Route {
+public struct Route: Plotted {
     public init() {}
 }
 
@@ -13,5 +13,3 @@ public enum Bearing {
 }
 
 public protocol Plotted {}
-
-extension Route: Plotted {}

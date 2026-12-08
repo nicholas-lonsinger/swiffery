@@ -163,8 +163,8 @@ public struct Declaration: Sendable, Equatable, Codable {
     public let missingInitialValue: MissingInitialValue?
     /// The names of the generic parameters its own generic parameter clause declares, as `T` in `func f<T>()`.
     public let genericParameters: [String]
-    /// The type written for a variable bound by a lone name, a function's or subscript's result type, or the type a
-    /// typealias names.
+    /// The type written for a variable bound by a lone name, a function's or subscript's result type, the type a
+    /// typealias names, or an associated type's default.
     public let type: TypeEvidence
     /// Where that type is written.
     public let typeRange: Range<Position>?
