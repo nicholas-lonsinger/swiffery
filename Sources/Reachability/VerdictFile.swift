@@ -64,7 +64,7 @@ extension Verdicts {
                     places.map { Note(kind: kind, path: "a/c.plist", place: $0, subject: "s") }
                 }),
             testModules: ["m": true, "n": false],
-            swiftFiles: ["a/b.swift": true, "a/d.swift": false])
+            uncompiledSwiftFiles: ["a/d.swift"])
     }()
 
     /// Writes the verdicts to the file at `path`, as JSON naming `format`; equal verdicts write the same bytes.
@@ -196,7 +196,8 @@ extension DecodingError {
 /// Verdicts as a file holds them: each path once, in a table, and every list sorted.
 private struct VerdictFile: Codable {
     var format: String
-    /// Every path a place names, every file the scan read and every Swift file it found or compiled, sorted by path.
+    /// Every path a place names, every file the scan read and every Swift file it found and did not compile, sorted by
+    /// path.
     var files: [File]
     var compiledClauses: Distinct<At>
     var declarations: Declarations
@@ -209,13 +210,13 @@ private struct VerdictFile: Codable {
     var notes: [WrittenNote]
     /// Each name the scan was given as a test module, and whether the store has a module so named.
     var testModules: [String: Bool]
+    /// The Swift files the scan found and did not compile, by index in `files`.
+    var uncompiledSwiftFiles: Distinct<UInt32>
 
     struct File: Codable {
         var path: String
         /// The digest of the file's contents when the scan read it whole, in hexadecimal.
         var digest: String?
-        /// For a first-party Swift file the scan found or compiled, whether the store compiled it.
-        var compiled: Bool?
     }
 
     /// A place, written `[path, line, column]` with the path by index in `files`.
@@ -456,7 +457,7 @@ private struct VerdictFile: Codable {
             named.formUnion(covered.map(\.path))
         }
         named.formUnion(verdicts.notes.map(\.path))
-        named.formUnion(verdicts.swiftFiles.keys)
+        named.formUnion(verdicts.uncompiledSwiftFiles)
         let paths = named.sorted()
         let indices = Dictionary(uniqueKeysWithValues: paths.enumerated().map { ($1, $0) })
         func at(_ place: PathPosition) -> At {
@@ -498,7 +499,7 @@ private struct VerdictFile: Codable {
         }
 
         self.format = format
-        files = paths.map { File(path: $0, digest: verdicts.digests[$0]?.hex, compiled: verdicts.swiftFiles[$0]) }
+        files = paths.map { File(path: $0, digest: verdicts.digests[$0]?.hex) }
         compiledClauses = sorted(verdicts.compiledClauses)
         declarations = Declarations(
             keeping: DeclarationKeeping(
@@ -553,6 +554,7 @@ private struct VerdictFile: Codable {
                 column: column.map(UInt32.init), subject: note.subject)
         }
         testModules = verdicts.testModules
+        uncompiledSwiftFiles = Distinct(Set(verdicts.uncompiledSwiftFiles.map { UInt32(indices[$0]!) }))
     }
 
     func encoded() -> Data {
@@ -622,13 +624,11 @@ private struct VerdictFile: Codable {
         }
 
         var digests: [String: ContentDigest] = [:]
-        var swiftFiles: [String: Bool] = [:]
         var paths = Set<String>()
         for file in files {
             guard paths.insert(file.path).inserted else {
                 throw MalformedVerdicts(reason: "the table holds \(file.path) twice")
             }
-            swiftFiles[file.path] = file.compiled
             if let hex = file.digest {
                 guard hex.count == 16, let value = UInt64(hex, radix: 16) else {
                     throw MalformedVerdicts(reason: "\(hex) is not a digest")
@@ -700,7 +700,8 @@ private struct VerdictFile: Codable {
             needs: Needs(parameters: try needs(parameters), imports: try needs(imports)),
             directives: try raises(directives), ignored: ignored, exempted: exempted,
             publicKeywords: PublicKeywords(judged: judged, rules: keywords.rules, ignored: ignoredKeywords),
-            notes: Set(notes), testModules: testModules, swiftFiles: swiftFiles)
+            notes: Set(notes), testModules: testModules,
+            uncompiledSwiftFiles: Set(try uncompiledSwiftFiles.elements.map(path)))
     }
 }
 

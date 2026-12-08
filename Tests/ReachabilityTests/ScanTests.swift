@@ -32,12 +32,12 @@ struct ScanTests {
     let fixture: FixtureScan
 
     /// The Swift files of the fixtures no scan lists, whatever its build compiled: those under a directory of build
-    /// output, the manifests and the script. `Uncompiled/Stale.swift`, in no module, `Uncompiled/PackageInfo.swift`
+    /// output, the manifests and the scripts. `Uncompiled/Stale.swift`, in no module, `Uncompiled/PackageInfo.swift`
     /// and `Uncompiled/NotAScript.swift` are listed by every scan.
     private static let neverListed: Set<String> = [
         "DerivedSources.noindex/Generated.swift", "SourcePackages/checkouts/Dependency/Dependency.swift",
-        "SourcePackages/checkouts/Outside/Outside.swift", "Uncompiled/Package.swift",
-        "Uncompiled/Package@swift-6.0.swift", "Uncompiled/script.swift",
+        "SourcePackages/checkouts/Outside/Outside.swift", "Uncompiled/ByteOrderMarkScript.swift",
+        "Uncompiled/Package.swift", "Uncompiled/Package@swift-6.0.swift", "Uncompiled/script.swift",
     ]
 
     init() throws {

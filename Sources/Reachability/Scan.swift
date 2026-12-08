@@ -1,4 +1,5 @@
 import IndexStoreReader
+import ResourceReferences
 import SourceFacts
 
 extension Verdicts {
@@ -6,7 +7,7 @@ extension Verdicts {
     /// parameter whose function's body is judged, each import, each `public` and `open` with the rules that keep them,
     /// and each `// swiffery:ignore` directive, with the `// swiffery:` directives that are malformed or written where
     /// nothing takes them, the first-party resource files, and class names in them, the scan cannot read, the digest
-    /// of each file it read, and the first-party Swift files under the root and whether the store compiled each.
+    /// of each file it read, and the first-party Swift files under the root the store did not compile.
     ///
     /// - Parameter testModules: Modules to treat as tests besides those the store shows to be; a name the store has no
     ///   module of is kept for the report to refuse.
@@ -20,7 +21,7 @@ extension Verdicts {
         let codebase = try Codebase(model: store, files: sources.map(\.facts), loading: loading)
         let model = codebase.model
         let compiled = model.files.map(\.path)
-        let walked = tree.walk(compiled: compiled)
+        let walked = tree.walk(compiled: compiled) { SwiftFiles.isSwift($0) || ResourceFormat(fileName: $0) != nil }
         let resources = ResourceFile.read(walked)
         let imports = ImportUse(codebase: codebase, loading: loading)
 
@@ -109,7 +110,7 @@ extension Verdicts {
             publicKeywords: publicKeywords.simplified(),
             notes: Set(listing.malformedAndUnattachedDirectives() + resources.flatMap(\.notes)),
             testModules: matchedTestModules,
-            swiftFiles: SwiftFiles.found(in: walked, compiled: compiled))
+            uncompiledSwiftFiles: SwiftFiles.uncompiled(in: walked, compiled: Set(compiled)))
     }
 }
 

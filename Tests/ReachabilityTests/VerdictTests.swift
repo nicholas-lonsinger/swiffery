@@ -279,13 +279,14 @@ private struct GeneratedBuild {
     var keywordsUntilCompiled: [Set<PathPosition>: Set<PathPosition>]
     var ignoredKeywords: [IgnoreSite: Set<PathPosition>]
     var notes: Set<Note>
+    /// Each Swift file the build found under the root besides those its places are in, and whether it compiled it.
     var swiftFiles: [String: Bool]
 
     var verdicts: Verdicts {
         Verdicts(
             digests: Dictionary(
-                uniqueKeysWithValues: SeededGenerator.paths.enumerated().map { index, path in
-                    (path, ContentDigest(value: UInt64(index)))
+                uniqueKeysWithValues: (SeededGenerator.paths + swiftFiles.filter(\.value).keys).map { path in
+                    (path, ContentDigest(of: Data(path.utf8)))
                 }),
             compiledClauses: compiledClauses,
             declarations: declarations.mapValues { declaration in
@@ -303,7 +304,7 @@ private struct GeneratedBuild {
                 judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled),
                 ignored: ignoredKeywords
             ).simplified(),
-            notes: notes, testModules: [:], swiftFiles: swiftFiles)
+            notes: notes, testModules: [:], uncompiledSwiftFiles: Set(swiftFiles.filter { !$0.value }.keys))
     }
 }
 
@@ -658,6 +659,6 @@ extension SeededGenerator {
                         place: pick([.file, .line(Int.random(in: 1...3, using: &self)), .position(line: 1, column: 1)]),
                         subject: pick(["// swiffery: x", "NSApplication"]))
                 }) { _ in () }.keys),
-            swiftFiles: entries({ pick(["A.swift", "B/C.swift", "B/E.swift"]) }) { _ in Bool.random(using: &self) })
+            swiftFiles: entries({ pick(["B/E.swift", "F.swift", "G/H.swift"]) }) { _ in Bool.random(using: &self) })
     }
 }

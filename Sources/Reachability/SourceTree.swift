@@ -4,11 +4,12 @@ import Foundation
 ///
 /// A file is first-party when it lies under the root and no directory between the root and the file is skipped.
 /// A directory is skipped when it holds build output: it is named `.build` or `SourcePackages` or has a name ending in
-/// `.noindex`, where SwiftPM and Xcode keep package checkouts and generated sources; it holds a cache directory tag, a
-/// file `CACHEDIR.TAG` starting with the signature the Cache Directory Tagging Specification defines, as SwiftPM writes
-/// in its scratch directory whatever its name; or Xcode's build system created it, as it marks each directory it makes
-/// for products and intermediates with the extended attribute `com.apple.xcode.CreatedByBuildSystem`. Elsewhere than
-/// macOS no Xcode builds, and no attribute is read.
+/// `.noindex`, where SwiftPM and Xcode keep package checkouts and generated sources (SwiftPM before 6.4 tags no scratch
+/// directory); it holds a cache directory tag, a regular file `CACHEDIR.TAG` starting with the signature the Cache
+/// Directory Tagging Specification defines, as SwiftPM 6.4 and later write in the scratch directory whatever its name;
+/// or Xcode's build system created it, as it marks each directory it makes for products and intermediates with the
+/// extended attribute `com.apple.xcode.CreatedByBuildSystem`. Elsewhere than macOS no Xcode builds, and no attribute is
+/// read.
 ///
 /// A directory that holds a `.git` entry of its own is another checkout, and is skipped too unless a first-party file
 /// the store compiled is under it; the root never is. So the rule passes every compiled file it does not leave out as
@@ -72,14 +73,16 @@ public struct SourceTree: Sendable {
         /// Relative to the root, its components joined by `/`.
         let path: String
         let url: URL
+        /// Whether the entry is a symbolic link to a regular file, not the regular file itself.
         let isSymbolicLink: Bool
     }
 
-    /// Every first-party file under the root, a symbolic link to a file included, and every entry there that could
-    /// not be examined, its path `.` for the root. A symbolic link to a directory is not followed.
+    /// Every first-party regular file under the root whose name `isKept` takes, a symbolic link to one included, and
+    /// every entry there that could not be examined, its path `.` for the root. A symbolic link to a directory is not
+    /// followed, and no other kind of file — a pipe, a socket, a device — is a file the walk finds.
     ///
     /// - Parameter compiled: The first-party files the store compiled, relative to the root.
-    func walk(compiled: [String]) -> [Entry] {
+    func walk(compiled: [String], keeping isKept: (String) -> Bool) -> [Entry] {
         let compiledDirectories = Set(
             compiled.flatMap { path in
                 let components = path.split(separator: "/")
@@ -88,13 +91,14 @@ public struct SourceTree: Sendable {
         func path(_ components: [String]) -> String {
             components.isEmpty ? "." : components.joined(separator: "/")
         }
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         var walked: [Entry] = []
         var pending = [(directory: URL(fileURLWithPath: root, isDirectory: true), components: [String]())]
         while let (directory, components) = pending.popLast() {
             let entries: [URL]
             do {
-                entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+                entries = try FileManager.default.contentsOfDirectory(
+                    at: directory, includingPropertiesForKeys: Array(keys))
             } catch {
                 let reason = "the directory cannot be listed: \(Self.reason(error))"
                 walked.append(.unexamined(path: path(components), reason: reason))
@@ -106,16 +110,18 @@ public struct SourceTree: Sendable {
                 continue
             }
             for entry in entries {
-                let child = components + [entry.lastPathComponent]
+                let name = entry.lastPathComponent
+                let child = components + [name]
                 do {
-                    let values = try entry.resourceValues(forKeys: Set(keys))
+                    let values = try entry.resourceValues(forKeys: keys)
                     if values.isDirectory == true, values.isSymbolicLink != true {
                         if try !Self.holdsBuildOutput(entry) {
                             pending.append((entry, child))
                         }
-                    } else {
-                        walked.append(
-                            .file(File(path: path(child), url: entry, isSymbolicLink: values.isSymbolicLink == true)))
+                    } else if isKept(name), values.isRegularFile == true {
+                        walked.append(.file(File(path: path(child), url: entry, isSymbolicLink: false)))
+                    } else if isKept(name), values.isSymbolicLink == true, try Self.leadsToRegularFile(entry) {
+                        walked.append(.file(File(path: path(child), url: entry, isSymbolicLink: true)))
                     }
                 } catch {
                     let reason = "its attributes cannot be read: \(Self.reason(error))"
@@ -124,6 +130,12 @@ public struct SourceTree: Sendable {
             }
         }
         return walked
+    }
+
+    /// Whether a symbolic link leads to a regular file; one that leads nowhere does not.
+    private static func leadsToRegularFile(_ link: URL) throws -> Bool {
+        let target = link.resolvingSymlinksInPath()
+        return try exists(link) && target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
     }
 
     /// Why a file system call failed, as its error's domain and code: two scans of one checkout on different hosts, or
@@ -135,22 +147,13 @@ public struct SourceTree: Sendable {
 
     /// Whether a directory under the root holds build output.
     ///
-    /// - Throws: The error that reading its cache directory tag or its extended attributes gave.
+    /// - Throws: The POSIX error that reading its extended attributes gave.
     static func holdsBuildOutput(_ directory: URL) throws -> Bool {
         let name = directory.lastPathComponent
-        if name == ".build" || name == "SourcePackages" || name.hasSuffix(".noindex") {
+        if name == ".build" || name == "SourcePackages" || name.hasSuffix(".noindex")
+            || holdsCacheDirectoryTag(directory)
+        {
             return true
-        }
-        let tag = directory.appendingPathComponent("CACHEDIR.TAG")
-        if exists(tag) {
-            let handle = try FileHandle(forReadingFrom: tag)
-            defer {
-                try? handle.close()
-            }
-            let signature = Data("Signature: 8a477f597d28d172789f06886806bc55".utf8)
-            if try handle.read(upToCount: signature.count) == signature {
-                return true
-            }
         }
         #if canImport(Darwin)
         return try directory.withUnsafeFileSystemRepresentation { path in
@@ -169,6 +172,22 @@ public struct SourceTree: Sendable {
         #else
         return false
         #endif
+    }
+
+    /// Whether the directory holds a regular file `CACHEDIR.TAG` starting with the signature the Cache Directory
+    /// Tagging Specification defines; any other entry of that name, or one that cannot be read, is no tag.
+    private static func holdsCacheDirectoryTag(_ directory: URL) -> Bool {
+        let tag = directory.appendingPathComponent("CACHEDIR.TAG")
+        guard (try? tag.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+            let handle = try? FileHandle(forReadingFrom: tag)
+        else {
+            return false
+        }
+        defer {
+            try? handle.close()
+        }
+        let signature = Data("Signature: 8a477f597d28d172789f06886806bc55".utf8)
+        return (try? handle.read(upToCount: signature.count)) == signature
     }
 
     /// The path's components once symbolic links are resolved, so that two spellings of one file compare equal.

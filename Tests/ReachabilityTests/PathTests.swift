@@ -3,6 +3,7 @@ import Testing
 
 @testable import IndexStoreReader
 @testable import Reachability
+import ResourceReferences
 
 struct PathTests {
     @Test(arguments: [
@@ -60,10 +61,13 @@ struct PathTests {
         #expect(try tree.firstPartyPath(of: outside.fileSystemPath) == nil)
     }
 
-    /// `scratch` holds a cache directory tag, as SwiftPM's scratch directory does whatever its name, and `notes` a file
-    /// of the tag's name without its signature.
+    /// `scratch` holds a cache directory tag, as SwiftPM's scratch directory does whatever its name, `notes` a file
+    /// of the tag's name without its signature, and `cache` a directory of the tag's name.
     @Test func aDirectoryTaggedAsACacheHoldsNoFirstPartyFile() throws {
-        let root = try temporaryRoot(holding: ["scratch/debug/runner.swift", "notes/CACHEDIR.TAG", "notes/Notes.swift"])
+        let root = try temporaryRoot(holding: [
+            "scratch/debug/runner.swift", "notes/CACHEDIR.TAG", "notes/Notes.swift", "cache/CACHEDIR.TAG/README",
+            "cache/Cache.swift",
+        ])
         defer {
             try? FileManager.default.removeItem(at: root)
         }
@@ -72,9 +76,12 @@ struct PathTests {
         let tree = try SourceTree(root: root.fileSystemPath)
         let runner = root.appendingPathComponent("scratch/debug/runner.swift")
         #expect(try tree.firstPartyPath(of: runner.fileSystemPath) == nil)
-        let notes = root.appendingPathComponent("notes/Notes.swift")
-        #expect(try tree.firstPartyPath(of: notes.fileSystemPath) == "notes/Notes.swift")
-        #expect(SwiftFiles.found(in: tree.walk(compiled: []), compiled: []) == ["notes/Notes.swift": false])
+        for path in ["notes/Notes.swift", "cache/Cache.swift"] {
+            #expect(try tree.firstPartyPath(of: root.appendingPathComponent(path).fileSystemPath) == path)
+        }
+        #expect(
+            SwiftFiles.uncompiled(in: tree.walk(compiled: [], keeping: SwiftFiles.isSwift), compiled: [])
+                == ["notes/Notes.swift", "cache/Cache.swift"])
     }
 
     /// The root is a checkout; `.claude/worktrees/old` is another no compiled file is in, and `Vendor/Module` one
@@ -89,7 +96,8 @@ struct PathTests {
         }
         let read = ResourceFile.read(
             try SourceTree(root: root.fileSystemPath).walk(
-                compiled: ["App/App.swift", "Vendor/Module/Sources/Module.swift"]))
+                compiled: ["App/App.swift", "Vendor/Module/Sources/Module.swift"]
+            ) { ResourceFormat(fileName: $0) != nil })
         #expect(read.map(\.path) == ["App/Info.plist", "Catalog/Build/Products/Info.plist", "Vendor/Module/Info.plist"])
     }
 
@@ -103,9 +111,30 @@ struct PathTests {
         }
         try FileManager.default.createSymbolicLink(
             atPath: root.appendingPathComponent("Shared.swift").fileSystemPath, withDestinationPath: "App/App.swift")
-        let compiled = ["App/App.swift"]
-        let walked = try SourceTree(root: root.fileSystemPath).walk(compiled: compiled)
-        #expect(SwiftFiles.found(in: walked, compiled: compiled) == ["App/App.swift": true, "Stale.swift": false])
+        let walked = try SourceTree(root: root.fileSystemPath).walk(compiled: [], keeping: SwiftFiles.isSwift)
+        #expect(SwiftFiles.uncompiled(in: walked, compiled: ["App/App.swift"]) == ["Stale.swift"])
+    }
+
+    /// `App/pipe.swift` and `App/Pipe.plist` are named pipes, which no one writes to, and `App/Link.plist` a symbolic
+    /// link to one.
+    @Test func theWalkFindsOnlyRegularFiles() throws {
+        let root = try temporaryRoot(holding: ["App/App.swift", "App/Info.plist"])
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        for pipe in ["App/pipe.swift", "App/Pipe.plist"] {
+            try #require(mkfifo(root.appendingPathComponent(pipe).fileSystemPath, 0o600) == 0)
+        }
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("App/Link.plist").fileSystemPath, withDestinationPath: "Pipe.plist")
+        let walked = try SourceTree(root: root.fileSystemPath).walk(compiled: []) { _ in true }
+        let found = walked.compactMap { entry -> String? in
+            guard case .file(let file) = entry else {
+                return nil
+            }
+            return file.path
+        }
+        #expect(found.sorted() == ["App/App.swift", "App/Info.plist"])
     }
     #endif
 
@@ -126,7 +155,7 @@ struct PathTests {
         let tree = try SourceTree(root: root.fileSystemPath)
         let generated = products.appendingPathComponent("Debug/Generated.swift")
         #expect(try tree.firstPartyPath(of: generated.fileSystemPath) == nil)
-        #expect(ResourceFile.read(tree.walk(compiled: [])).map(\.path) == ["App/Info.plist"])
+        #expect(ResourceFile.read(tree.walk(compiled: []) { _ in true }).map(\.path) == ["App/Info.plist"])
     }
     #endif
 

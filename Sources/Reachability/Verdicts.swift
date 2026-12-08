@@ -28,9 +28,9 @@ public struct Verdicts: Sendable, Equatable {
     var notes: Set<Note>
     /// Each name a build was given as a test module, and whether one of the builds given it has a module so named.
     var testModules: [String: Bool]
-    /// Each first-party Swift file a build found under the root or compiled, as `SwiftFiles` gives them, and whether
-    /// one of the builds compiled it.
-    var swiftFiles: [String: Bool]
+    /// Each first-party Swift file a build found under the root and did not compile, as `SwiftFiles` gives them; one
+    /// another build compiled is in `digests`, as every file a build compiled is.
+    var uncompiledSwiftFiles: Set<String>
 
     /// What these verdicts and `other`'s show together: a thing either has a verdict on takes the verdict both give
     /// it, or the one that has one.
@@ -55,7 +55,7 @@ public struct Verdicts: Sendable, Equatable {
             publicKeywords: publicKeywords.joined(with: other.publicKeywords),
             notes: notes.union(other.notes),
             testModules: testModules.merging(other.testModules) { $0 || $1 },
-            swiftFiles: swiftFiles.merging(other.swiftFiles) { $0 || $1 })
+            uncompiledSwiftFiles: uncompiledSwiftFiles.union(other.uncompiledSwiftFiles))
     }
 
     /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section what the
@@ -70,7 +70,7 @@ public struct Verdicts: Sendable, Equatable {
         let declarations = DeclarationValues(self.declarations, rules: declarationRules, given: compiledClauses)
         let sections = declarations.sections(raisedBy: directives)
         var findings = notes.map(\.finding)
-        for (path, isCompiled) in swiftFiles where !isCompiled {
+        for path in uncompiledSwiftFiles where digests[path] == nil {
             findings.append(Finding(kind: .uncompiledFile, path: path, place: .file, subject: "Swift file"))
         }
         for (place, kind) in sections {
