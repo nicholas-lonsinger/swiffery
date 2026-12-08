@@ -63,7 +63,7 @@ public struct Verdicts: Sendable, Equatable {
     /// import, or a name an `ignore:parameters` directive lists, when, with the `ignore` and `ignore:all` directives
     /// and no other, the report would list the same with it as without it.
     public var findings: [Finding] {
-        let declarations = DeclarationValues(self)
+        let declarations = DeclarationValues(self.declarations, rules: declarationRules, given: compiledClauses)
         let sections = declarations.sections(raisedBy: directives)
         var findings = notes.map(\.finding)
         for (place, kind) in sections {
@@ -358,9 +358,9 @@ enum DeclarationVerdict: Joinable, Hashable, Sendable {
 }
 
 /// The rules by which a build keeps a declaration alive while it keeps others alive, over the places they are written,
-/// that another build's verdicts can make bind: in each view, each whose kept declaration the build does not keep
-/// alive itself, for what compiling the keepers' code needs, as that code stays while any build keeps them and the
-/// build still compiles it.
+/// that the build's own verdicts on another declaration at a keeper's place, or another build's verdicts, can make
+/// bind: in each view, each whose kept declaration the build does not keep alive itself, for what compiling the
+/// keepers' code needs, as that code stays while anything keeps their places and the build still compiles it.
 ///
 /// A place a declaration the report can list is written at takes what the verdicts show of it; any other place, what
 /// the rules keep whatever else is kept and until clauses are compiled: how alive the build shows it.
@@ -401,9 +401,9 @@ struct Needs: Joinable, Hashable, Sendable {
     }
 }
 
-/// How alive the builds' verdicts and rules show the place of each declaration the report can list to be, and the
-/// report's section for it, with no directive or as directives raise it.
-private struct DeclarationValues {
+/// How alive the builds' verdicts and rules show the place of each declaration to be, and the report's section for
+/// each the report can list, with no directive or as directives raise it.
+struct DeclarationValues {
     private let verdicts: [PathPosition: DeclarationVerdict]
     private let shipping: KeepRules.FixedPoint
     private let anywhere: KeepRules.FixedPoint
@@ -411,14 +411,23 @@ private struct DeclarationValues {
     private let unraised:
         (shipping: [PathPosition: Aliveness<PathPosition>], anywhere: [PathPosition: Aliveness<PathPosition>])
 
-    init(_ verdicts: Verdicts) {
-        self.verdicts = verdicts.declarations
-        shipping = KeepRules.FixedPoint(verdicts.declarationRules.shipping, given: verdicts.compiledClauses)
-        anywhere = KeepRules.FixedPoint(verdicts.declarationRules.anywhere, given: verdicts.compiledClauses)
+    /// - Parameter compiled: Where each clause the builds compiled starts.
+    init(
+        _ verdicts: [PathPosition: DeclarationVerdict], rules: DeclarationRules, given compiled: Set<PathPosition>
+    ) {
+        self.verdicts = verdicts
+        shipping = KeepRules.FixedPoint(rules.shipping, given: compiled)
+        anywhere = KeepRules.FixedPoint(rules.anywhere, given: compiled)
         unraised = (
-            shipping.values(besides: verdicts.declarations.lazy.map { ($0.key, $0.value.shipping) }),
-            anywhere.values(besides: verdicts.declarations.lazy.map { ($0.key, $0.value.anywhere) })
+            shipping.values(besides: verdicts.lazy.map { ($0.key, $0.value.shipping) }),
+            anywhere.values(besides: verdicts.lazy.map { ($0.key, $0.value.anywhere) })
         )
+    }
+
+    /// Whether what is compiled keeps a place alive when `raises` raise what the builds show with no directive.
+    func isAliveAnywhere(raisedBy raises: Raises) -> (PathPosition) -> Bool {
+        let raised = anywhere.raised(over: unraised.anywhere, by: raises.anywhere.lazy.map { ($0.key, $0.value) })
+        return { (raised[$0] ?? unraised.anywhere[$0]) == .alive }
     }
 
     /// The section each listed place belongs in, before a listed type stands for its members, when `raises` raise

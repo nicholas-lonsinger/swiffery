@@ -11,7 +11,7 @@ struct RetentionGraph {
         case running
     }
 
-    /// A rule as another build's verdicts can make it bind: once each of `keepers` is alive, `kept` is.
+    /// A rule as verdicts on the places of its keepers can make it bind: once each of `keepers` is alive, `kept` is.
     struct Rule {
         let keepers: [SymbolID]
         let kept: SymbolID

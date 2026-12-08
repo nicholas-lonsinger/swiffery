@@ -1,5 +1,4 @@
 import Library
-import TwinA
 
 let counter = Counter()
 print(counter.increment())
@@ -14,7 +13,6 @@ print(animal.speak(), Report(), Cleanup())
 let session = Session()
 print(session.name)
 
-print(twinUsed(), twinIgnored())
 print(Kinds().choice, Meter().level, Classy())
 print(Car(wheels: 4), Bolt(size: 3))
 let containers: [any Container] = []
