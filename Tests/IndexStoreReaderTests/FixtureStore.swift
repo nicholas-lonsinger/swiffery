@@ -49,7 +49,7 @@ struct FixtureStore: Sendable {
             "-parse-as-library", "-module-name", "App", "-I", modules.fileSystemPath, "-c", appSource.fileSystemPath,
             "-o", appObject.fileSystemPath, "-index-store-path", store,
         ])
-        let info = try JSONDecoder().decode(TargetInfo.self, from: swiftc(["-print-target-info"]))
+        let info = try JSONDecoder().decode(TargetInfo.self, from: Toolchain.targetInfo.get().output)
 
         let library = try IndexStoreLibrary()
         return FixtureStore(

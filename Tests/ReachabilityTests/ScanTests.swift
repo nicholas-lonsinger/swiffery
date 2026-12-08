@@ -6,307 +6,315 @@ import Testing
 import ResourceReferences
 import SourceFacts
 
-/// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:`,
-/// `// expect release:`, `// expect left:` or `// expect right:` for a finding of one build's scan only, or
-/// `// expect combined:` for one of the left and right builds' verdicts combined; a line can hold several. For a
-/// declaration the section is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and the
-/// finding is at the name;
-/// for an unused parameter the marker is the finding's subject, `parameter 'name' of 'function(label:)'`, and the
-/// finding is at the parameter's name; for an import it is `unused-import`, followed by `import of` and the quoted
-/// module, and the finding is where the line's code starts; for a `public` or `open` nothing needs it is
-/// `redundant-public`, followed by the finding's subject, the keyword then the declaration's kind and quoted name, and
-/// the finding is at the line's first such keyword; for a directive it is `superfluous-ignore`,
-/// `unattached-directive` or `malformed-directive`, written in the directive's own comment and followed, for an
-/// `ignore:parameters` name it finds, by `parameter` and the quoted name, and the finding is the comment. A declaration
-/// without a marker is expected to be used, a parameter its body does not use exempt, an import used or not judged,
-/// and a `public` or `open` needed or not judged.
-///
-/// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
-/// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
-/// matched to with `// expect: unresolved-class-name` and the name as written.
-///
-/// A scan lists each Swift file of the fixtures its build did not compile but those `neverListed` holds, and the
-/// combined report each that neither the left nor the right build compiled.
-@Suite(.fixtureScan)
-struct ScanTests {
-    let fixture: FixtureScan
+extension SharedFixture {
+    /// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:`,
+    /// `// expect release:`, `// expect left:` or `// expect right:` for a finding of one build's scan only, or
+    /// `// expect combined:` for one of the left and right builds' verdicts combined; a line can hold several. For a
+    /// declaration the section is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and
+    /// the finding is at the name; for an unused parameter the marker is the finding's subject, `parameter 'name' of
+    /// 'function(label:)'`, and the finding is at the parameter's name; for an import it is `unused-import`, followed
+    /// by `import of` and the quoted module, and the finding is where the line's code starts; for a `public` or `open`
+    /// nothing needs it is `redundant-public`, followed by the finding's subject, the keyword then the declaration's
+    /// kind and quoted name, and the finding is at the line's first such keyword; for a directive it is
+    /// `superfluous-ignore`, `unattached-directive` or `malformed-directive`, written in the directive's own comment
+    /// and followed, for an `ignore:parameters` name it finds, by `parameter` and the quoted name, and the finding is
+    /// the comment. A declaration without a marker is expected to be used, a parameter its body does not use exempt, an
+    /// import used or not judged, and a `public` or `open` needed or not judged.
+    ///
+    /// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
+    /// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
+    /// matched to with `// expect: unresolved-class-name` and the name as written.
+    ///
+    /// A scan lists each Swift file of the fixtures its build did not compile but those `neverListed` holds, and the
+    /// combined report each that neither the left nor the right build compiled.
+    struct ScanTests {
+        let fixture: FixtureScan
 
-    /// The Swift files of the fixtures no scan lists, whatever its build compiled: those under a directory of build
-    /// output, the manifests and the scripts. `Uncompiled/Stale.swift`, in no module, `Uncompiled/PackageInfo.swift`
-    /// and `Uncompiled/NotAScript.swift` are listed by every scan.
-    private static let neverListed: Set<String> = [
-        "DerivedSources.noindex/Generated.swift", "SourcePackages/checkouts/Dependency/Dependency.swift",
-        "SourcePackages/checkouts/Outside/Outside.swift", "Uncompiled/ByteOrderMarkScript.swift",
-        "Uncompiled/Package.swift", "Uncompiled/Package@swift-6.0.swift", "Uncompiled/script.swift",
-    ]
+        /// The Swift files of the fixtures no scan lists, whatever its build compiled: those under a directory of build
+        /// output, the manifests and the scripts. `Uncompiled/Stale.swift`, in no module,
+        /// `Uncompiled/PackageInfo.swift` and `Uncompiled/NotAScript.swift` are listed by every scan.
+        private static let neverListed: Set<String> = [
+            "DerivedSources.noindex/Generated.swift", "SourcePackages/checkouts/Dependency/Dependency.swift",
+            "SourcePackages/checkouts/Outside/Outside.swift", "Uncompiled/ByteOrderMarkScript.swift",
+            "Uncompiled/Package.swift", "Uncompiled/Package@swift-6.0.swift", "Uncompiled/script.swift",
+        ]
 
-    init() throws {
-        fixture = try #require(FixtureScan.current)
-    }
-
-    @Test(
-        arguments: FixtureScan.Build.allCases.flatMap { build in
-            (FixtureScan.sourcePaths(build) + FixtureScan.resourcePaths).map { (build, $0) }
-        })
-    func findingsAreTheMarkedOnes(build: FixtureScan.Build, path: String) throws {
-        let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
-        let expected = try markedFindings(path: path, contents: contents, label: build.rawValue)
-        #expect(fixture.scans[build]!.findings.filter { $0.path == path } == expected)
-    }
-
-    /// What a scan finds outside the sources its build compiled, and every file it lists, are the Swift files it did
-    /// not compile.
-    @Test(arguments: FixtureScan.Build.allCases)
-    func aScanListsTheSwiftFilesItsBuildDidNotCompileAndNothingElseOutsideItsSources(build: FixtureScan.Build) {
-        let paths = Set(FixtureScan.sourcePaths(build) + FixtureScan.resourcePaths)
-        let findings = fixture.scans[build]!.findings
-        #expect(findings.filter { !paths.contains($0.path) || $0.kind == .uncompiledFile } == uncompiledFiles([build]))
-    }
-
-    @Test(
-        arguments: Set(FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right)).sorted()
-            + FixtureScan.resourcePaths)
-    func combinedFindingsAreTheMarkedOnes(path: String) throws {
-        let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
-        let expected = try markedFindings(path: path, contents: contents, label: "combined")
-        let findings = try fixture.combined.findings.filter { $0.path == path }
-        #expect(findings == expected)
-    }
-
-    @Test func theCombinedReportListsTheSwiftFilesNeitherBuildCompiledAndNothingElseOutsideTheirSources() throws {
-        let paths = Set(
-            FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right) + FixtureScan.resourcePaths)
-        let findings = try fixture.combined.findings
-        #expect(
-            findings.filter { !paths.contains($0.path) || $0.kind == .uncompiledFile }
-                == uncompiledFiles([.left, .right]))
-    }
-
-    /// What a report of `builds` lists of the Swift files of the fixtures: each that none of them compiled.
-    private func uncompiledFiles(_ builds: [FixtureScan.Build]) -> [Finding] {
-        let compiled = Set(builds.flatMap(FixtureScan.sourcePaths))
-        return FixtureScan.swiftPaths.filter { !compiled.contains($0) && !Self.neverListed.contains($0) }.map {
-            Finding(kind: .uncompiledFile, path: $0, place: .file, subject: "Swift file")
+        init() throws {
+            fixture = try #require(FixtureScan.current)
         }
-    }
 
-    @Test func theReportListsEachKindsFindingsInASection() throws {
-        let findings = fixture.scan.findings
-        func section(_ title: String, _ kind: Finding.Kind) -> String {
-            "\(title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
+        @Test(
+            arguments: FixtureScan.Build.allCases.flatMap { build in
+                (FixtureScan.sourcePaths(build) + FixtureScan.resourcePaths).map { (build, $0) }
+            })
+        func findingsAreTheMarkedOnes(build: FixtureScan.Build, path: String) throws {
+            let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
+            let expected = try markedFindings(path: path, contents: contents, label: build.rawValue)
+            #expect(fixture.findings[build]!.filter { $0.path == path } == expected)
         }
-        #expect(
-            try fixture.scan.report().description
-                == [
-                    section("Unused", .unused),
-                    section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
-                    section("Undecided, as code this build did not compile may use them", .undecided),
-                    section("Swift files this build did not compile", .uncompiledFile),
-                    section("Unused parameters", .unusedParameter),
-                    section("Unused imports", .unusedImport),
-                    section("Redundant public and open", .redundantPublic),
-                    section("Superfluous ignores", .superfluousIgnore),
-                    section("Unattached directives", .unattachedDirective),
-                    section("Malformed directives", .malformedDirective),
-                    section("Unreadable resource files", .unreadableResource),
-                    section("Unresolved class names in resource files", .unresolvedClassName),
-                ].joined(separator: "\n"))
-        let reset = try #require(findings.first { $0.subject == "instance method 'reset()'" })
-        #expect(reset.description == "Library/References.swift:12:17: instance method 'reset()'")
-    }
 
-    @Test func excludingPathsRemovesTheirFindingsOnly() throws {
-        let tree = try SourceTree(root: fixture.root)
-        let excluded = try fixture.scan.report(excluding: [
-            try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree), try Glob("**/Stale.swift", in: tree),
-        ]).description
-        let kept = fixture.scan.findings.filter {
-            !$0.path.hasPrefix("Library/") && !["TestSupport/Fakes.swift", "Uncompiled/Stale.swift"].contains($0.path)
+        /// What a scan finds outside the sources its build compiled, and every file it lists, are the Swift files it
+        /// did not compile.
+        @Test(arguments: FixtureScan.Build.allCases)
+        func aScanListsTheSwiftFilesItsBuildDidNotCompileAndNothingElseOutsideItsSources(build: FixtureScan.Build) {
+            let paths = Set(FixtureScan.sourcePaths(build) + FixtureScan.resourcePaths)
+            let findings = fixture.findings[build]!
+            #expect(
+                findings.filter { !paths.contains($0.path) || $0.kind == .uncompiledFile } == uncompiledFiles([build]))
         }
-        let excludedKinds = Set(fixture.scan.findings.filter { !kept.contains($0) }.map(\.kind))
-        #expect(excludedKinds.isSuperset(of: [.unused, .uncompiledFile, .unreadableResource, .unresolvedClassName]))
-        #expect(excluded.split(separator: "\n").count == kept.count + Finding.Kind.allCases.count)
-        #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
-    }
 
-    /// What a build's scan reports can be done, all at once, and every fixture module of the build still compiles with
-    /// no warning it did not give before: every unused import deleted, and every `public` or `open` nothing needs
-    /// written `internal`, or deleted where it is written on an extension.
-    @Test(arguments: FixtureScan.Build.allCases)
-    func doingWhatTheScanReportsLeavesItsBuildCompiling(build: FixtureScan.Build) async throws {
-        let edited = fixture.scans[build]!.findings.filter { [.unusedImport, .redundantPublic].contains($0.kind) }
-        if build == .debug {
+        @Test(
+            arguments: Set(FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right)).sorted()
+                + FixtureScan.resourcePaths)
+        func combinedFindingsAreTheMarkedOnes(path: String) throws {
+            let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
+            let expected = try markedFindings(path: path, contents: contents, label: "combined")
+            let findings = try fixture.combinedFindings.get().filter { $0.path == path }
+            #expect(findings == expected)
+        }
+
+        @Test func theCombinedReportListsTheSwiftFilesNeitherBuildCompiledAndNothingElseOutsideTheirSources() throws {
+            let paths = Set(
+                FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right) + FixtureScan.resourcePaths)
+            let findings = try fixture.combinedFindings.get()
+            #expect(
+                findings.filter { !paths.contains($0.path) || $0.kind == .uncompiledFile }
+                    == uncompiledFiles([.left, .right]))
+        }
+
+        /// What a report of `builds` lists of the Swift files of the fixtures: each that none of them compiled.
+        private func uncompiledFiles(_ builds: [FixtureScan.Build]) -> [Finding] {
+            let compiled = Set(builds.flatMap(FixtureScan.sourcePaths))
+            return FixtureScan.swiftPaths.filter { !compiled.contains($0) && !Self.neverListed.contains($0) }.map {
+                Finding(kind: .uncompiledFile, path: $0, place: .file, subject: "Swift file")
+            }
+        }
+
+        @Test func theReportListsEachKindsFindingsInASection() throws {
+            let findings = fixture.findings[.debug]!
+            func section(_ title: String, _ kind: Finding.Kind) -> String {
+                "\(title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
+            }
+            #expect(
+                try fixture.scan.report().description
+                    == [
+                        section("Unused", .unused),
+                        section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
+                        section("Undecided, as code this build did not compile may use them", .undecided),
+                        section("Swift files this build did not compile", .uncompiledFile),
+                        section("Unused parameters", .unusedParameter),
+                        section("Unused imports", .unusedImport),
+                        section("Redundant public and open", .redundantPublic),
+                        section("Superfluous ignores", .superfluousIgnore),
+                        section("Unattached directives", .unattachedDirective),
+                        section("Malformed directives", .malformedDirective),
+                        section("Unreadable resource files", .unreadableResource),
+                        section("Unresolved class names in resource files", .unresolvedClassName),
+                    ].joined(separator: "\n"))
+            let reset = try #require(findings.first { $0.subject == "instance method 'reset()'" })
+            #expect(reset.description == "Library/References.swift:12:17: instance method 'reset()'")
+        }
+
+        @Test func excludingPathsRemovesTheirFindingsOnly() throws {
+            let tree = try SourceTree(root: fixture.root)
+            let excluded = try fixture.scan.report(excluding: [
+                try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree),
+                try Glob("**/Stale.swift", in: tree),
+            ]).description
+            let kept = fixture.findings[.debug]!.filter {
+                !$0.path.hasPrefix("Library/")
+                    && !["TestSupport/Fakes.swift", "Uncompiled/Stale.swift"].contains($0.path)
+            }
+            let excludedKinds = Set(fixture.findings[.debug]!.filter { !kept.contains($0) }.map(\.kind))
+            #expect(excludedKinds.isSuperset(of: [.unused, .uncompiledFile, .unreadableResource, .unresolvedClassName]))
+            #expect(excluded.split(separator: "\n").count == kept.count + Finding.Kind.allCases.count)
+            #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
+        }
+
+        /// What a build's scan reports can be done, all at once, and every fixture module of the build still compiles
+        /// with no warning it did not give before: every unused import deleted, and every `public` or `open` nothing
+        /// needs written `internal`, or deleted where it is written on an extension.
+        @Test(arguments: FixtureScan.Build.allCases)
+        func doingWhatTheScanReportsLeavesItsBuildCompiling(build: FixtureScan.Build) async throws {
+            let edited = fixture.findings[build]!.filter { [.unusedImport, .redundantPublic].contains($0.kind) }
+            if build == .debug {
+                #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
+            }
+            try await expectCompiling(builds: [build], with: try await importsAndKeywordsEdited(by: edited))
+        }
+
+        /// What the left and the right builds' combined report lists can be done, all at once, and every fixture module
+        /// of every build still compiles with no warning it did not give before, code only one of the two compiles
+        /// included.
+        @Test func doingWhatTheCombinedReportListsLeavesEveryBuildCompiling() async throws {
+            let edited = try fixture.combinedFindings.get()
+                .filter { [.unusedImport, .redundantPublic].contains($0.kind) }
             #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
+            try await expectCompiling(
+                builds: FixtureScan.Build.allCases, with: try await importsAndKeywordsEdited(by: edited))
         }
-        try await expectCompiling(builds: [build], with: try await importsAndKeywordsEdited(by: edited))
-    }
 
-    /// What the left and the right builds' combined report lists can be done, all at once, and every fixture module of
-    /// every build still compiles with no warning it did not give before, code only one of the two compiles included.
-    @Test func doingWhatTheCombinedReportListsLeavesEveryBuildCompiling() async throws {
-        let edited = try fixture.combined.findings.filter { [.unusedImport, .redundantPublic].contains($0.kind) }
-        #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
-        try await expectCompiling(
-            builds: FixtureScan.Build.allCases, with: try await importsAndKeywordsEdited(by: edited))
-    }
-
-    /// What a report lists as unused can be deleted, all at once, and every fixture module of each build it reports on
-    /// still compiles with no warning it did not give before — the twins build's own report, and the left and the
-    /// right builds' combined: each declaration whole, with what is written inside it, and each extension that it
-    /// leaves holding no member and whose type or a protocol it declares, where a build's store defines them, is
-    /// deleted.
-    @Test(arguments: [[FixtureScan.Build.twins], [.left, .right]])
-    func deletingWhatAReportListsUnusedLeavesItsBuildsCompiling(builds: [FixtureScan.Build]) async throws {
-        let report = try builds.dropFirst().reduce(fixture.scans[builds[0]]!) {
-            try $0.combined(with: fixture.scans[$1]!)
-        }
-        let unused = report.findings.filter { $0.kind == .unused }
-        let facts = try await Self.facts(of: Set(unused.map(\.path)).union(builds.flatMap(FixtureScan.sourcePaths)))
-        var deleted: [String: [Range<Position>]] = [:]
-        var deletedPlaces = Set<PathPosition>()
-        for finding in unused {
-            guard case .position(let line, let column) = finding.place else {
-                Issue.record("\(finding) is at no position")
-                continue
+        /// What a report lists as unused can be deleted, all at once, and every fixture module of each build it reports
+        /// on still compiles with no warning it did not give before — the twins build's own report, and the left and
+        /// the right builds' combined: each declaration whole, with what is written inside it, and each extension that
+        /// it leaves holding no member and whose type or a protocol it declares, where a build's store defines them, is
+        /// deleted.
+        @Test(arguments: [[FixtureScan.Build.twins], [.left, .right]])
+        func deletingWhatAReportListsUnusedLeavesItsBuildsCompiling(builds: [FixtureScan.Build]) async throws {
+            let report = try builds.dropFirst().reduce(fixture.scans[builds[0]]!) {
+                try $0.combined(with: fixture.scans[$1]!)
             }
-            let place = Position(line: line, column: column)
-            let declaration = try #require(
-                facts[finding.path]!.declarations.first { $0.namePosition == place }, "\(finding) names no declaration")
-            deleted[finding.path, default: []].append(declaration.range)
-            deletedPlaces.insert(PathPosition(path: finding.path, place))
-        }
-        // Where each extension a build compiled is, and where the declarations its header names are.
-        var namedByExtension: [PathPosition: Set<PathPosition>] = [:]
-        let tree = try SourceTree(root: fixture.root)
-        for build in builds {
-            let model = try StoreModel(store: fixture.contents[build]!, tree: tree)
-            func places(_ symbol: SymbolID) -> [PathPosition] {
-                model.symbols[symbol].definitions.filter { !$0.isImplicit }.map { definition in
-                    PathPosition(path: model.files[definition.file].path, definition.location.position)
+            let unused = report.findings().filter { $0.kind == .unused }
+            let facts = try await Self.facts(of: Set(unused.map(\.path)).union(builds.flatMap(FixtureScan.sourcePaths)))
+            var deleted: [String: [Range<Position>]] = [:]
+            var deletedPlaces = Set<PathPosition>()
+            for finding in unused {
+                guard case .position(let line, let column) = finding.place else {
+                    Issue.record("\(finding) is at no position")
+                    continue
+                }
+                let place = Position(line: line, column: column)
+                let declaration = try #require(
+                    facts[finding.path]!.declarations.first { $0.namePosition == place },
+                    "\(finding) names no declaration")
+                deleted[finding.path, default: []].append(declaration.range)
+                deletedPlaces.insert(PathPosition(path: finding.path, place))
+            }
+            // Where each extension a build compiled is, and where the declarations its header names are.
+            var namedByExtension: [PathPosition: Set<PathPosition>] = [:]
+            let tree = try SourceTree(root: fixture.root)
+            for build in builds {
+                let model = try StoreModel(store: fixture.contents[build]!, tree: tree)
+                func places(_ symbol: SymbolID) -> [PathPosition] {
+                    model.symbols[symbol].definitions.filter { !$0.isImplicit }.map { definition in
+                        PathPosition(path: model.files[definition.file].path, definition.location.position)
+                    }
+                }
+                for (id, symbol) in model.symbols.enumerated()
+                where symbol.isDefined && symbol.info.kind == .extension {
+                    let named = ([symbol.extendedType].compactMap(\.self) + symbol.supertypes).flatMap(places)
+                    for place in places(id) {
+                        namedByExtension[place, default: []].formUnion(named)
+                    }
                 }
             }
-            for (id, symbol) in model.symbols.enumerated() where symbol.isDefined && symbol.info.kind == .extension {
-                let named = ([symbol.extendedType].compactMap(\.self) + symbol.supertypes).flatMap(places)
-                for place in places(id) {
-                    namedByExtension[place, default: []].formUnion(named)
+            for (path, facts) in facts {
+                for (index, declaration) in facts.declarations.enumerated() where declaration.kind == .extension {
+                    let isEmptied = facts.declarations.allSatisfy { member in
+                        member.parent != index
+                            || deleted[path, default: []].contains { $0.contains(member.range.lowerBound) }
+                    }
+                    let named = namedByExtension[PathPosition(path: path, declaration.namePosition), default: []]
+                    if isEmptied, !named.isDisjoint(with: deletedPlaces) {
+                        deleted[path, default: []].append(declaration.range)
+                    }
+                }
+            }
+            let edits = deleted.mapValues { ranges in
+                ranges.filter { range in !ranges.contains { $0 != range && $0.contains(range.lowerBound) } }.map {
+                    (range: $0, replacement: "")
+                }
+            }
+            try await expectCompiling(builds: builds, with: edits)
+        }
+
+        /// The facts of each fixture file at `paths`, relative to the fixtures.
+        private static func facts(of paths: some Collection<String>) async throws -> [String: FileFacts] {
+            let paths = Array(paths)
+            let files = paths.map { path in
+                StoreModel.File(
+                    path: path, storedPath: FixtureScan.fixtures.appendingPathComponent(path).fileSystemPath)
+            }
+            // A fixture's chain is deeper than the stack of a test's thread holds.
+            return Dictionary(uniqueKeysWithValues: zip(paths, try await SourceParsing.parse(files).map(\.facts)))
+        }
+
+        /// The edits that delete each unused import `findings` holds and lower each keyword.
+        private func importsAndKeywordsEdited(by findings: [Finding]) async throws -> [String: [Edit]] {
+            let facts = try await Self.facts(of: Set(findings.map(\.path)))
+            var edits: [String: [Edit]] = [:]
+            for finding in findings {
+                guard case .position(let line, let column) = finding.place else {
+                    Issue.record("\(finding) is at no position")
+                    continue
+                }
+                let position = Position(line: line, column: column)
+                let facts = facts[finding.path]!
+                if finding.kind == .unusedImport {
+                    let imported = try #require(
+                        facts.imports.first { $0.range.lowerBound == position }, "\(finding) is at no import")
+                    edits[finding.path, default: []].append((imported.range, ""))
+                    continue
+                }
+                let written = try #require(
+                    facts.declarations.first { declaration in
+                        declaration.modifiers.contains { $0.position == position && $0.detail == nil }
+                    }, "\(finding) is at no keyword")
+                let keyword = written.modifiers.first { $0.position == position }!.name
+                let end = Position(line: line, column: column + keyword.utf8.count)
+                edits[finding.path, default: []].append(
+                    written.kind == .extension
+                        ? (position..<Position(line: line, column: end.column + 1), "")
+                        : (position..<end, "internal"))
+            }
+            return edits
+        }
+
+        /// Makes `edits`, apart, in a copy of the fixtures, by path, and expects each of `builds` to compile it with no
+        /// warning the build did not give the fixtures.
+        private func expectCompiling(builds: [FixtureScan.Build], with edits: [String: [Edit]]) async throws {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("swiffery-edits-\(UUID().uuidString)", isDirectory: true)
+            defer {
+                do {
+                    try FileManager.default.removeItem(at: directory)
+                } catch {
+                    Issue.record(error, "could not remove the recompiled fixtures' directory")
+                }
+            }
+            let root = directory.appendingPathComponent("sources")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: FixtureScan.fixtures, to: root)
+            var editsByFile: [String: [Edit]] = [:]
+            for (path, edits) in edits {
+                let file = root.appendingPathComponent(path)
+                var source = try String(contentsOf: file, encoding: .utf8)
+                for edit in edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
+                    source.replaceSubrange(
+                        source.index(at: edit.range.lowerBound)..<source.index(at: edit.range.upperBound),
+                        with: edit.replacement)
+                }
+                try source.write(to: file, atomically: true, encoding: .utf8)
+                editsByFile["sources/\(path)"] = edits.sorted { $0.range.lowerBound < $1.range.lowerBound }
+            }
+            let compiled = try FixtureScan.compile(sourcesAt: root, in: directory, indexing: false, builds: builds)
+            for build in builds {
+                var before = Dictionary(fixture.warnings[build]!.map { ($0, 1) }, uniquingKeysWith: +)
+                for edited in compiled[build]! {
+                    let warning = FixtureScan.Warning(
+                        path: edited.path,
+                        position: edited.position.map { unedited($0, editsByFile[edited.path, default: []]) },
+                        message: edited.message)
+                    before[warning, default: 0] -= 1
+                    #expect(before[warning]! >= 0, "a warning the edits gave the \(build) build: \(edited)")
                 }
             }
         }
-        for (path, facts) in facts {
-            for (index, declaration) in facts.declarations.enumerated() where declaration.kind == .extension {
-                let isEmptied = facts.declarations.allSatisfy { member in
-                    member.parent != index
-                        || deleted[path, default: []].contains { $0.contains(member.range.lowerBound) }
-                }
-                let named = namedByExtension[PathPosition(path: path, declaration.namePosition), default: []]
-                if isEmptied, !named.isDisjoint(with: deletedPlaces) {
-                    deleted[path, default: []].append(declaration.range)
-                }
-            }
-        }
-        let edits = deleted.mapValues { ranges in
-            ranges.filter { range in !ranges.contains { $0 != range && $0.contains(range.lowerBound) } }.map {
-                (range: $0, replacement: "")
-            }
-        }
-        try await expectCompiling(builds: builds, with: edits)
-    }
 
-    /// The facts of each fixture file at `paths`, relative to the fixtures.
-    private static func facts(of paths: some Collection<String>) async throws -> [String: FileFacts] {
-        let paths = Array(paths)
-        let files = paths.map { path in
-            StoreModel.File(path: path, storedPath: FixtureScan.fixtures.appendingPathComponent(path).fileSystemPath)
-        }
-        // A fixture's chain is deeper than the stack of a test's thread holds.
-        return Dictionary(uniqueKeysWithValues: zip(paths, try await SourceParsing.parse(files).map(\.facts)))
-    }
-
-    /// The edits that delete each unused import `findings` holds and lower each keyword.
-    private func importsAndKeywordsEdited(by findings: [Finding]) async throws -> [String: [Edit]] {
-        let facts = try await Self.facts(of: Set(findings.map(\.path)))
-        var edits: [String: [Edit]] = [:]
-        for finding in findings {
-            guard case .position(let line, let column) = finding.place else {
-                Issue.record("\(finding) is at no position")
-                continue
+        @Test func aRootNoCompiledFileIsUnderIsAnError() async throws {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("swiffery-empty-root-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer {
+                try? FileManager.default.removeItem(at: root)
             }
-            let position = Position(line: line, column: column)
-            let facts = facts[finding.path]!
-            if finding.kind == .unusedImport {
-                let imported = try #require(
-                    facts.imports.first { $0.range.lowerBound == position }, "\(finding) is at no import")
-                edits[finding.path, default: []].append((imported.range, ""))
-                continue
+            let error = await #expect(throws: ScanError.self) {
+                try await Verdicts(scanning: fixture.contents[.debug]!, tree: SourceTree(root: root.fileSystemPath))
             }
-            let written = try #require(
-                facts.declarations.first { declaration in
-                    declaration.modifiers.contains { $0.position == position && $0.detail == nil }
-                }, "\(finding) is at no keyword")
-            let keyword = written.modifiers.first { $0.position == position }!.name
-            let end = Position(line: line, column: column + keyword.utf8.count)
-            edits[finding.path, default: []].append(
-                written.kind == .extension
-                    ? (position..<Position(line: line, column: end.column + 1), "")
-                    : (position..<end, "internal"))
+            #expect(error?.description.contains(root.fileSystemPath) == true)
+            let compiled = Set(fixture.contents[.debug]!.units.compactMap(\.mainFile))
+            #expect(compiled.contains { error?.description.contains($0) == true })
         }
-        return edits
-    }
-
-    /// Makes `edits`, apart, in a copy of the fixtures, by path, and expects each of `builds` to compile it with no
-    /// warning the build did not give the fixtures.
-    private func expectCompiling(builds: [FixtureScan.Build], with edits: [String: [Edit]]) async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiffery-edits-\(UUID().uuidString)", isDirectory: true)
-        defer {
-            do {
-                try FileManager.default.removeItem(at: directory)
-            } catch {
-                Issue.record(error, "could not remove the recompiled fixtures' directory")
-            }
-        }
-        let root = directory.appendingPathComponent("sources")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: FixtureScan.fixtures, to: root)
-        var editsByFile: [String: [Edit]] = [:]
-        for (path, edits) in edits {
-            let file = root.appendingPathComponent(path)
-            var source = try String(contentsOf: file, encoding: .utf8)
-            for edit in edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
-                source.replaceSubrange(
-                    source.index(at: edit.range.lowerBound)..<source.index(at: edit.range.upperBound),
-                    with: edit.replacement)
-            }
-            try source.write(to: file, atomically: true, encoding: .utf8)
-            editsByFile["sources/\(path)"] = edits.sorted { $0.range.lowerBound < $1.range.lowerBound }
-        }
-        let compiled = try FixtureScan.compile(sourcesAt: root, in: directory, indexing: false, builds: builds)
-        for build in builds {
-            var before = Dictionary(fixture.warnings[build]!.map { ($0, 1) }, uniquingKeysWith: +)
-            for edited in compiled[build]! {
-                let warning = FixtureScan.Warning(
-                    path: edited.path,
-                    position: edited.position.map { unedited($0, editsByFile[edited.path, default: []]) },
-                    message: edited.message)
-                before[warning, default: 0] -= 1
-                #expect(before[warning]! >= 0, "a warning the edits gave the \(build) build: \(edited)")
-            }
-        }
-    }
-
-    @Test func aRootNoCompiledFileIsUnderIsAnError() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiffery-empty-root-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: root)
-        }
-        let error = await #expect(throws: ScanError.self) {
-            try await Verdicts(scanning: fixture.contents[.debug]!, tree: SourceTree(root: root.fileSystemPath))
-        }
-        #expect(error?.description.contains(root.fileSystemPath) == true)
-        let compiled = Set(fixture.contents[.debug]!.units.compactMap(\.mainFile))
-        #expect(compiled.contains { error?.description.contains($0) == true })
     }
 }
 

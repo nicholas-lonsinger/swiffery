@@ -14,7 +14,7 @@ enum Toolchain {
     #endif
 
     /// The first executable `swiftc` in the `PATH` directories.
-    static func swiftcOnPath() throws -> String {
+    static func swiftcOnPath() throws(IndexStoreError) -> String {
         let path = searchPath() ?? ""
         for directory in path.split(separator: pathSeparator) {
             let candidate = URL(fileURLWithPath: String(directory), isDirectory: true)
@@ -25,7 +25,7 @@ enum Toolchain {
         }
         throw IndexStoreError(
             "could not locate libIndexStore: no \(swiftcName) in any PATH directory (PATH is \"\(path)\"); "
-                + "give the library's path, or the swiftc whose toolchain to use")
+                + "give the library's path")
     }
 
     #if os(Windows)
@@ -43,8 +43,9 @@ enum Toolchain {
     }
     #endif
 
-    /// The path of the `libIndexStore` in `swiftc`'s toolchain, which `swiftc -print-target-info` implies.
-    static func indexStoreLibrary(swiftc: String) throws -> String {
+    /// The first `swiftc` on `PATH`, and what it prints with `-print-target-info`: asked once per process.
+    static let targetInfo = Result { () throws(IndexStoreError) -> (swiftc: String, output: Data) in
+        let swiftc = try swiftcOnPath()
         let command = "\(swiftc) -print-target-info"
         let result: Run
         do {
@@ -57,9 +58,17 @@ enum Toolchain {
             throw IndexStoreError(
                 "could not locate libIndexStore: `\(command)` \(result.failure); give the library's path")
         }
+        return (swiftc, result.output)
+    }
+
+    /// The path of the `libIndexStore` in the toolchain of the first `swiftc` on `PATH`, which its `targetInfo`
+    /// implies.
+    static func indexStoreLibrary() throws -> String {
+        let (swiftc, output) = try targetInfo.get()
+        let command = "\(swiftc) -print-target-info"
         let resources: URL
         do {
-            let info = try JSONDecoder().decode(TargetInfo.self, from: result.output)
+            let info = try JSONDecoder().decode(TargetInfo.self, from: output)
             resources = URL(fileURLWithPath: info.paths.runtimeResourcePath, isDirectory: true)
         } catch {
             throw IndexStoreError(

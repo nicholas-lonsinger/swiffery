@@ -5,253 +5,255 @@ import Testing
 @testable import Reachability
 import SourceFacts
 
-@Suite(.fixtureScan)
-struct VerdictTests {
-    let fixture: FixtureScan
+extension SharedFixture {
+    struct VerdictTests {
+        let fixture: FixtureScan
 
-    init() throws {
-        fixture = try #require(FixtureScan.current)
-    }
-
-    @Test func combiningIsCommutativeAssociativeAndIdempotent() throws {
-        var generator = SeededGenerator(seed: 0x5eed)
-        for _ in 0..<500 {
-            let (a, b, c) = (generator.build().verdicts, generator.build().verdicts, generator.build().verdicts)
-            #expect(try a.combined(with: b) == b.combined(with: a))
-            #expect(try a.combined(with: b).combined(with: c) == a.combined(with: b.combined(with: c)))
-            #expect(try a.combined(with: a) == a)
+        init() throws {
+            fixture = try #require(FixtureScan.current)
         }
-    }
 
-    @Test func combinedFindingsAreWhatTheBuildsShowTogether() throws {
-        var generator = SeededGenerator(seed: 0xc0b1)
-        for _ in 0..<2000 {
-            let builds = (0..<Int.random(in: 1...3, using: &generator)).map { _ in generator.build() }
-            let combined = try builds.dropFirst().reduce(builds[0].verdicts) { try $0.combined(with: $1.verdicts) }
-            #expect(combined.findings == expectedFindings(of: builds))
-        }
-    }
-
-    @Test func aFileHoldsTheVerdictsWrittenToIt() throws {
-        var generator = SeededGenerator(seed: 0xf11e)
-        for _ in 0..<500 {
-            let verdicts = generator.build().verdicts
-            let read = try Verdicts(decoding: verdicts.encoded(), from: "verdicts.json")
-            #expect(read == verdicts)
-            #expect(try read.report() == verdicts.report())
-        }
-    }
-
-    @Test(arguments: FixtureScan.Build.allCases)
-    func writingWhatAFileHoldsWritesTheSameBytes(build: FixtureScan.Build) throws {
-        try withTemporaryDirectory { directory in
-            let first = directory.appendingPathComponent("first.json").fileSystemPath
-            let second = directory.appendingPathComponent("second.json").fileSystemPath
-            try fixture.scans[build]!.write(to: first)
-            let read = try Verdicts(readingFrom: first)
-            try read.write(to: second)
-            #expect(try read.report() == fixture.scans[build]!.report())
-            #expect(try Data(contentsOf: URL(fileURLWithPath: first)) == Data(contentsOf: URL(fileURLWithPath: second)))
-        }
-    }
-
-    @Test func twoScansOfAStoreWriteTheSameBytes() async throws {
-        let again = try await Verdicts(
-            scanning: fixture.contents[.left]!, tree: SourceTree(root: fixture.root))
-        #expect(again.encoded() == fixture.scans[.left]!.encoded())
-    }
-
-    @Test func combiningOneFileReportsWhatItsScanReports() throws {
-        let tree = try SourceTree(root: fixture.root)
-        try withTemporaryDirectory { directory in
-            let file = directory.appendingPathComponent("debug.json").fileSystemPath
-            try fixture.scan.write(to: file)
-            let excluded = [try Glob("Library", in: tree), try #require(Glob(rootRelative: "**/Fakes.swift"))]
-            #expect(try Report(combining: [file], excluding: excluded) == fixture.scan.report(excluding: excluded))
-        }
-    }
-
-    @Test func aFileOfAnotherFormatIsRefused() throws {
-        let other = "swiffery-verdicts-0000000000000000"
-        let json = String(decoding: fixture.scans[.left]!.encoded(), as: UTF8.self)
-        let rewritten = json.replacingOccurrences(
-            of: "\"format\":\"\(Verdicts.format)\"", with: "\"format\":\"\(other)\"")
-        #expect(rewritten != json)
-        let error = #expect(throws: VerdictFileError.self) {
-            try Verdicts(decoding: Data(rewritten.utf8), from: "old.json")
-        }
-        #expect(error?.description.contains("old.json") == true)
-        #expect(error?.description.contains(other) == true)
-        #expect(error?.description.contains(Verdicts.format) == true)
-    }
-
-    @Test func aFileCutShortIsRefusedAsOne() throws {
-        let encoded = fixture.scans[.left]!.encoded()
-        let error = #expect(throws: VerdictFileError.self) {
-            try Verdicts(decoding: encoded.prefix(200), from: "cut.json")
-        }
-        #expect(error?.description == "cut.json is not a verdict file: it is not JSON, or is cut short")
-    }
-
-    /// What no scan writes, written into a file of the format.
-    enum Malformation: CaseIterable {
-        case placeTwice
-        case negativeLine
-        case noteOfADeclarationsKind
-        case undecidedByNoClause
-        case keywordAtNoPlace
-        case twoRulesFromOneSet
-        case ruleWaitingOnNothing
-        case ruleKeepingNothing
-        case indexTwiceInARule
-        case keepUntilNoClause
-        case keywordPlaceTwice
-        case judgedKeywordKept
-        case raisedPlaceTwice
-
-        /// How the refusal ends: what is wrong, and where for what decoding refuses.
-        var reason: String {
-            switch self {
-            case .placeTwice: "two verdicts on "
-            // Foundation's own message, which says where on no platform.
-            case .negativeLine: "of its format: at "
-            case .noteOfADeclarationsKind: "no note is of the kind unused"
-            case .undecidedByNoClause: "at parameters.undecided.0.by: it lists nothing"
-            case .keywordAtNoPlace: "no place of the rules has the index"
-            case .twoRulesFromOneSet: "two rules apply once"
-            case .ruleWaitingOnNothing: "at publicKeywords.keeping.rules.0.0: it lists nothing"
-            case .ruleKeepingNothing: "at publicKeywords.keeping.rules.0.1: it lists nothing"
-            case .indexTwiceInARule: "at publicKeywords.keeping.rules.0.0: it lists 0 twice"
-            case .keepUntilNoClause: "at publicKeywords.keeping.untilCompiled.0.by: it lists nothing"
-            case .keywordPlaceTwice: "at publicKeywords.keeping.places: it lists"
-            case .judgedKeywordKept: "is kept whatever else is, and judged or ruled on"
-            case .raisedPlaceTwice: "two verdicts on "
+        @Test func combiningIsCommutativeAssociativeAndIdempotent() throws {
+            var generator = SeededGenerator(seed: 0x5eed)
+            for _ in 0..<500 {
+                let (a, b, c) = (generator.build().verdicts, generator.build().verdicts, generator.build().verdicts)
+                #expect(try a.combined(with: b) == b.combined(with: a))
+                #expect(try a.combined(with: b).combined(with: c) == a.combined(with: b.combined(with: c)))
+                #expect(try a.combined(with: a) == a)
             }
         }
 
-        func apply(to file: inout [String: Any]) {
-            func editKeeping(_ edit: (inout [String: Any]) -> Void) {
-                var keywords = file["publicKeywords"] as! [String: Any]
-                var keeping = keywords["keeping"] as! [String: Any]
-                edit(&keeping)
-                keywords["keeping"] = keeping
-                file["publicKeywords"] = keywords
-            }
-            switch self {
-            case .placeTwice:
-                var declarations = file["declarations"] as! [String: Any]
-                let listed = declarations["listed"] as! [[String: Any]]
-                declarations["used"] = (declarations["used"] as! [Any]) + [listed[0]["at"]!]
-                file["declarations"] = declarations
-            case .negativeLine:
-                var declarations = file["declarations"] as! [String: Any]
-                declarations["used"] = (declarations["used"] as! [Any]) + [[0, -5, 1]]
-                file["declarations"] = declarations
-            case .noteOfADeclarationsKind:
-                file["notes"] =
-                    (file["notes"] as! [Any]) + [
-                        ["kind": "unused", "path": 0, "line": 1, "column": 1, "subject": "struct 'S'"]
-                    ]
-            case .undecidedByNoClause:
-                var parameters = file["parameters"] as! [String: Any]
-                parameters["undecided"] = [["at": [0, 1, 1], "by": [Any](), "subject": "parameter 'a' of 'f(a:)'"]]
-                file["parameters"] = parameters
-            case .keywordAtNoPlace:
-                var keywords = file["publicKeywords"] as! [String: Any]
-                let count = ((keywords["keeping"] as! [String: Any])["places"] as! [Any]).count
-                keywords["judged"] = [["at": count, "declarations": [Any](), "subject": "public struct 'S'"]]
-                file["publicKeywords"] = keywords
-            case .twoRulesFromOneSet:
-                editKeeping { $0["rules"] = [[[0], [1]], [[0], [2]]] }
-            case .ruleWaitingOnNothing:
-                editKeeping { $0["rules"] = [[[Any](), [0]]] }
-            case .ruleKeepingNothing:
-                editKeeping { $0["rules"] = [[[0], [Any]()]] }
-            case .indexTwiceInARule:
-                editKeeping { $0["rules"] = [[[0, 0], [1]]] }
-            case .keepUntilNoClause:
-                editKeeping { $0["untilCompiled"] = [["by": [Any](), "keep": [0]]] }
-            case .keywordPlaceTwice:
-                editKeeping { keeping in
-                    let places = keeping["places"] as! [Any]
-                    keeping["places"] = places + [places[0]]
-                }
-            case .judgedKeywordKept:
-                let judged = (file["publicKeywords"] as! [String: Any])["judged"] as! [[String: Any]]
-                editKeeping { keeping in
-                    let places = keeping["places"] as! [Any]
-                    keeping["kept"] = (keeping["kept"] as! [Any]) + [places[judged[0]["at"] as! Int]]
-                }
-            case .raisedPlaceTwice:
-                var directives = file["directives"] as! [String: Any]
-                directives["shipping"] = [
-                    "alive": [[0, 1, 1]], "undecided": [["at": [0, 1, 1], "by": [[0, 2, 1]]]],
-                ]
-                file["directives"] = directives
+        @Test func combinedFindingsAreWhatTheBuildsShowTogether() throws {
+            var generator = SeededGenerator(seed: 0xc0b1)
+            for _ in 0..<2000 {
+                let builds = (0..<Int.random(in: 1...3, using: &generator)).map { _ in generator.build() }
+                let combined = try builds.dropFirst().reduce(builds[0].verdicts) { try $0.combined(with: $1.verdicts) }
+                #expect(combined.findings() == expectedFindings(of: builds))
             }
         }
-    }
 
-    @Test(arguments: Malformation.allCases)
-    func aFileHoldingWhatNoScanWritesIsRefused(malformation: Malformation) throws {
-        var file = try #require(
-            try JSONSerialization.jsonObject(with: fixture.scans[.left]!.encoded()) as? [String: Any])
-        malformation.apply(to: &file)
-        let error = #expect(throws: VerdictFileError.self) {
-            try Verdicts(decoding: JSONSerialization.data(withJSONObject: file), from: "changed.json")
+        @Test func aFileHoldsTheVerdictsWrittenToIt() throws {
+            var generator = SeededGenerator(seed: 0xf11e)
+            for _ in 0..<500 {
+                let verdicts = generator.build().verdicts
+                let read = try Verdicts(decoding: verdicts.encoded(), from: "verdicts.json")
+                #expect(read == verdicts)
+                #expect(try read.report() == verdicts.report())
+            }
         }
-        #expect(error?.description.hasPrefix("changed.json is not a verdict file of its format: ") == true)
-        #expect(error?.description.contains(malformation.reason) == true, "\(error?.description ?? "")")
-    }
 
-    @Test func digestsAreFNV1aOfTheContentsWithLineFeeds() {
-        // Published FNV-1a 64-bit test vectors.
-        #expect(ContentDigest(of: Data()).hex == "cbf29ce484222325")
-        #expect(ContentDigest(of: Data("a".utf8)).hex == "af63dc4c8601ec8c")
-        #expect(ContentDigest(of: Data("foobar".utf8)).hex == "85944171f73967e8")
-        let lineFeeds = ContentDigest(of: Data("a\nb\n\nc".utf8))
-        #expect(ContentDigest(of: Data("a\r\nb\r\n\r\nc".utf8)) == lineFeeds)
-        #expect(ContentDigest(of: Data("a\rb\r\rc".utf8)) == lineFeeds)
-        #expect(ContentDigest(of: Data("a\nb\nc".utf8)) != lineFeeds)
-    }
+        @Test(arguments: FixtureScan.Build.allCases)
+        func writingWhatAFileHoldsWritesTheSameBytes(build: FixtureScan.Build) throws {
+            try withTemporaryDirectory { directory in
+                let first = directory.appendingPathComponent("first.json").fileSystemPath
+                let second = directory.appendingPathComponent("second.json").fileSystemPath
+                try fixture.scans[build]!.write(to: first)
+                let read = try Verdicts(readingFrom: first)
+                try read.write(to: second)
+                #expect(try read.report() == fixture.scans[build]!.report())
+                #expect(
+                    try Data(contentsOf: URL(fileURLWithPath: first)) == Data(contentsOf: URL(fileURLWithPath: second)))
+            }
+        }
 
-    @Test func filesOfScansThatReadAFileDifferentlyAreRefused() throws {
-        let left = fixture.scans[.left]!
-        var other = fixture.scans[.right]!
-        other.digests["Portable/Portable.swift"] = ContentDigest(value: 1)
-        try withTemporaryDirectory { directory in
-            let leftFile = directory.appendingPathComponent("left.json").fileSystemPath
-            let otherFile = directory.appendingPathComponent("other.json").fileSystemPath
-            try left.write(to: leftFile)
-            try other.write(to: otherFile)
+        @Test func twoScansOfAStoreWriteTheSameBytes() async throws {
+            let again = try await Verdicts(
+                scanning: fixture.contents[.left]!, tree: SourceTree(root: fixture.root))
+            #expect(again.encoded() == fixture.scans[.left]!.encoded())
+        }
+
+        @Test func combiningOneFileReportsWhatItsScanReports() throws {
+            let tree = try SourceTree(root: fixture.root)
+            try withTemporaryDirectory { directory in
+                let file = directory.appendingPathComponent("debug.json").fileSystemPath
+                try fixture.scan.write(to: file)
+                let excluded = [try Glob("Library", in: tree), try #require(Glob(rootRelative: "**/Fakes.swift"))]
+                #expect(try Report(combining: [file], excluding: excluded) == fixture.scan.report(excluding: excluded))
+            }
+        }
+
+        @Test func aFileOfAnotherFormatIsRefused() throws {
+            let other = "swiffery-verdicts-0000000000000000"
+            let json = String(decoding: fixture.scans[.left]!.encoded(), as: UTF8.self)
+            let rewritten = json.replacingOccurrences(
+                of: "\"format\":\"\(Verdicts.format)\"", with: "\"format\":\"\(other)\"")
+            #expect(rewritten != json)
             let error = #expect(throws: VerdictFileError.self) {
-                try Report(combining: [leftFile, otherFile])
+                try Verdicts(decoding: Data(rewritten.utf8), from: "old.json")
             }
-            for named in ["Portable/Portable.swift", leftFile, otherFile] {
-                #expect(error?.description.contains(named) == true)
+            #expect(error?.description.contains("old.json") == true)
+            #expect(error?.description.contains(other) == true)
+            #expect(error?.description.contains(Verdicts.format) == true)
+        }
+
+        @Test func aFileCutShortIsRefusedAsOne() throws {
+            let encoded = fixture.scans[.left]!.encoded()
+            let error = #expect(throws: VerdictFileError.self) {
+                try Verdicts(decoding: encoded.prefix(200), from: "cut.json")
+            }
+            #expect(error?.description == "cut.json is not a verdict file: it is not JSON, or is cut short")
+        }
+
+        /// What no scan writes, written into a file of the format.
+        enum Malformation: CaseIterable {
+            case placeTwice
+            case negativeLine
+            case noteOfADeclarationsKind
+            case undecidedByNoClause
+            case keywordAtNoPlace
+            case twoRulesFromOneSet
+            case ruleWaitingOnNothing
+            case ruleKeepingNothing
+            case indexTwiceInARule
+            case keepUntilNoClause
+            case keywordPlaceTwice
+            case judgedKeywordKept
+            case raisedPlaceTwice
+
+            /// How the refusal ends: what is wrong, and where for what decoding refuses.
+            var reason: String {
+                switch self {
+                case .placeTwice: "two verdicts on "
+                // Foundation's own message, which says where on no platform.
+                case .negativeLine: "of its format: at "
+                case .noteOfADeclarationsKind: "no note is of the kind unused"
+                case .undecidedByNoClause: "at parameters.undecided.0.by: it lists nothing"
+                case .keywordAtNoPlace: "no place of the rules has the index"
+                case .twoRulesFromOneSet: "two rules apply once"
+                case .ruleWaitingOnNothing: "at publicKeywords.keeping.rules.0.0: it lists nothing"
+                case .ruleKeepingNothing: "at publicKeywords.keeping.rules.0.1: it lists nothing"
+                case .indexTwiceInARule: "at publicKeywords.keeping.rules.0.0: it lists 0 twice"
+                case .keepUntilNoClause: "at publicKeywords.keeping.untilCompiled.0.by: it lists nothing"
+                case .keywordPlaceTwice: "at publicKeywords.keeping.places: it lists"
+                case .judgedKeywordKept: "is kept whatever else is, and judged or ruled on"
+                case .raisedPlaceTwice: "two verdicts on "
+                }
+            }
+
+            func apply(to file: inout [String: Any]) {
+                func editKeeping(_ edit: (inout [String: Any]) -> Void) {
+                    var keywords = file["publicKeywords"] as! [String: Any]
+                    var keeping = keywords["keeping"] as! [String: Any]
+                    edit(&keeping)
+                    keywords["keeping"] = keeping
+                    file["publicKeywords"] = keywords
+                }
+                switch self {
+                case .placeTwice:
+                    var declarations = file["declarations"] as! [String: Any]
+                    let listed = declarations["listed"] as! [[String: Any]]
+                    declarations["used"] = (declarations["used"] as! [Any]) + [listed[0]["at"]!]
+                    file["declarations"] = declarations
+                case .negativeLine:
+                    var declarations = file["declarations"] as! [String: Any]
+                    declarations["used"] = (declarations["used"] as! [Any]) + [[0, -5, 1]]
+                    file["declarations"] = declarations
+                case .noteOfADeclarationsKind:
+                    file["notes"] =
+                        (file["notes"] as! [Any]) + [
+                            ["kind": "unused", "path": 0, "line": 1, "column": 1, "subject": "struct 'S'"]
+                        ]
+                case .undecidedByNoClause:
+                    var parameters = file["parameters"] as! [String: Any]
+                    parameters["undecided"] = [["at": [0, 1, 1], "by": [Any](), "subject": "parameter 'a' of 'f(a:)'"]]
+                    file["parameters"] = parameters
+                case .keywordAtNoPlace:
+                    var keywords = file["publicKeywords"] as! [String: Any]
+                    let count = ((keywords["keeping"] as! [String: Any])["places"] as! [Any]).count
+                    keywords["judged"] = [["at": count, "declarations": [Any](), "subject": "public struct 'S'"]]
+                    file["publicKeywords"] = keywords
+                case .twoRulesFromOneSet:
+                    editKeeping { $0["rules"] = [[[0], [1]], [[0], [2]]] }
+                case .ruleWaitingOnNothing:
+                    editKeeping { $0["rules"] = [[[Any](), [0]]] }
+                case .ruleKeepingNothing:
+                    editKeeping { $0["rules"] = [[[0], [Any]()]] }
+                case .indexTwiceInARule:
+                    editKeeping { $0["rules"] = [[[0, 0], [1]]] }
+                case .keepUntilNoClause:
+                    editKeeping { $0["untilCompiled"] = [["by": [Any](), "keep": [0]]] }
+                case .keywordPlaceTwice:
+                    editKeeping { keeping in
+                        let places = keeping["places"] as! [Any]
+                        keeping["places"] = places + [places[0]]
+                    }
+                case .judgedKeywordKept:
+                    let judged = (file["publicKeywords"] as! [String: Any])["judged"] as! [[String: Any]]
+                    editKeeping { keeping in
+                        let places = keeping["places"] as! [Any]
+                        keeping["kept"] = (keeping["kept"] as! [Any]) + [places[judged[0]["at"] as! Int]]
+                    }
+                case .raisedPlaceTwice:
+                    var directives = file["directives"] as! [String: Any]
+                    directives["shipping"] = [
+                        "alive": [[0, 1, 1]], "undecided": [["at": [0, 1, 1], "by": [[0, 2, 1]]]],
+                    ]
+                    file["directives"] = directives
+                }
             }
         }
-        other.digests = other.digests.filter { left.digests[$0.key] == nil }
-        #expect(try left.combined(with: other).digests.count == left.digests.count + other.digests.count)
-    }
 
-    @Test func anUnreadableResourceIsDescribedAlikeInEveryLanguage() {
-        func error(_ description: String) -> NSError {
-            NSError(domain: NSCocoaErrorDomain, code: 257, userInfo: [NSLocalizedDescriptionKey: description])
+        @Test(arguments: Malformation.allCases)
+        func aFileHoldingWhatNoScanWritesIsRefused(malformation: Malformation) throws {
+            var file = try #require(
+                try JSONSerialization.jsonObject(with: fixture.scans[.left]!.encoded()) as? [String: Any])
+            malformation.apply(to: &file)
+            let error = #expect(throws: VerdictFileError.self) {
+                try Verdicts(decoding: JSONSerialization.data(withJSONObject: file), from: "changed.json")
+            }
+            #expect(error?.description.hasPrefix("changed.json is not a verdict file of its format: ") == true)
+            #expect(error?.description.contains(malformation.reason) == true, "\(error?.description ?? "")")
         }
-        let english = SourceTree.reason(error("The file couldn’t be opened."))
-        #expect(english == SourceTree.reason(error("Le fichier n’a pas pu être ouvert.")))
-        #expect(!english.contains("opened"))
-    }
 
-    private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiffery-verdicts-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: directory)
+        @Test func digestsAreFNV1aOfTheContentsWithLineFeeds() {
+            // Published FNV-1a 64-bit test vectors.
+            #expect(ContentDigest(of: Data()).hex == "cbf29ce484222325")
+            #expect(ContentDigest(of: Data("a".utf8)).hex == "af63dc4c8601ec8c")
+            #expect(ContentDigest(of: Data("foobar".utf8)).hex == "85944171f73967e8")
+            let lineFeeds = ContentDigest(of: Data("a\nb\n\nc".utf8))
+            #expect(ContentDigest(of: Data("a\r\nb\r\n\r\nc".utf8)) == lineFeeds)
+            #expect(ContentDigest(of: Data("a\rb\r\rc".utf8)) == lineFeeds)
+            #expect(ContentDigest(of: Data("a\nb\nc".utf8)) != lineFeeds)
         }
-        try body(directory)
+
+        @Test func filesOfScansThatReadAFileDifferentlyAreRefused() throws {
+            let left = fixture.scans[.left]!
+            var other = fixture.scans[.right]!
+            other.digests["Portable/Portable.swift"] = ContentDigest(value: 1)
+            try withTemporaryDirectory { directory in
+                let leftFile = directory.appendingPathComponent("left.json").fileSystemPath
+                let otherFile = directory.appendingPathComponent("other.json").fileSystemPath
+                try left.write(to: leftFile)
+                try other.write(to: otherFile)
+                let error = #expect(throws: VerdictFileError.self) {
+                    try Report(combining: [leftFile, otherFile])
+                }
+                for named in ["Portable/Portable.swift", leftFile, otherFile] {
+                    #expect(error?.description.contains(named) == true)
+                }
+            }
+            other.digests = other.digests.filter { left.digests[$0.key] == nil }
+            #expect(try left.combined(with: other).digests.count == left.digests.count + other.digests.count)
+        }
+
+        @Test func anUnreadableResourceIsDescribedAlikeInEveryLanguage() {
+            func error(_ description: String) -> NSError {
+                NSError(domain: NSCocoaErrorDomain, code: 257, userInfo: [NSLocalizedDescriptionKey: description])
+            }
+            let english = SourceTree.reason(error("The file couldn’t be opened."))
+            #expect(english == SourceTree.reason(error("Le fichier n’a pas pu être ouvert.")))
+            #expect(!english.contains("opened"))
+        }
+
+        private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("swiffery-verdicts-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer {
+                try? FileManager.default.removeItem(at: directory)
+            }
+            try body(directory)
+        }
     }
 }
 

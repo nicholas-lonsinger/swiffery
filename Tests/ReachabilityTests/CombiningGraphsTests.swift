@@ -30,12 +30,12 @@ struct CombiningGraphsTests {
             builds.contains { $0.compiled.contains(clause) }
         }
         if isEveryClauseCompiled {
-            #expect(combined.findings == oracle.findings, "\(checkout)\n\(builds)")
+            #expect(combined.findings() == oracle.findings, "\(checkout)\n\(builds)")
         } else {
             // Code no build compiled may keep alive what the oracle compiles it to keep, and the combination leaves
             // that undecided; what it reports unused or used only by tests, the oracle shows is.
             let sections = oracle.sections(ignoring: Set(checkout.ignores.indices))
-            for finding in combined.findings where [.unused, .usedOnlyByTestsOrDebugCode].contains(finding.kind) {
+            for finding in combined.findings() where [.unused, .usedOnlyByTestsOrDebugCode].contains(finding.kind) {
                 let section = sections[finding.declaration] ?? nil
                 #expect(section == .unused || section == finding.kind, "\(finding)\n\(checkout)\n\(builds)")
             }

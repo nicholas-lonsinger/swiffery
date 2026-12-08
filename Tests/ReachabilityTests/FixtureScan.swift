@@ -338,6 +338,10 @@ struct FixtureScan: Sendable {
     /// What each build's store holds.
     let contents: [Build: IndexStoreContents]
     let scans: [Build: Verdicts]
+    /// What each build's scan finds.
+    let findings: [Build: [Finding]]
+    /// What the left and the right builds' scans find combined, or why they cannot be.
+    let combinedFindings: Result<[Finding], ContentMismatch>
     /// The warnings `swiftc` gave each build the scans read.
     let warnings: [Build: [Warning]]
 
@@ -362,13 +366,6 @@ struct FixtureScan: Sendable {
         scans[.debug]!
     }
 
-    /// The scans of the left and the right builds, combined.
-    var combined: Verdicts {
-        get throws {
-            try scans[.left]!.combined(with: scans[.right]!)
-        }
-    }
-
     static func build(in directory: URL) async throws -> FixtureScan {
         let root = directory.appendingPathComponent("sources")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -389,7 +386,11 @@ struct FixtureScan: Sendable {
             }
             scans[build] = try await Verdicts(scanning: contents[build]!, tree: tree, testModules: testModules)
         }
-        return FixtureScan(root: root.fileSystemPath, contents: contents, scans: scans, warnings: warnings)
+        return FixtureScan(
+            root: root.fileSystemPath, contents: contents, scans: scans, findings: scans.mapValues { $0.findings() },
+            combinedFindings: Result { () throws(ContentMismatch) in
+                try scans[.left]!.combined(with: scans[.right]!).findings()
+            }, warnings: warnings)
     }
 
     /// Compiles the modules of each of `builds` from a copy of the fixtures at `root`, into a directory of `directory`
@@ -400,7 +401,7 @@ struct FixtureScan: Sendable {
     ) throws -> [Build: [Warning]] {
         var warnings: [Build: [Warning]] = [:]
         let compiler = try Toolchain.swiftcOnPath()
-        let testingArguments = try Self.testingArguments(swiftc: compiler)
+        let testingArguments = try Self.testingArguments()
         for build in builds {
             warnings[build] = []
             let output = directory.appendingPathComponent(build.rawValue)
@@ -479,9 +480,9 @@ struct FixtureScan: Sendable {
 
     /// What `swiftc` needs to import XCTest and Swift Testing and expand Swift Testing's macros, where its toolchain
     /// does not find them by itself: SwiftPM passes the same.
-    private static func testingArguments(swiftc: String) throws -> [String] {
+    private static func testingArguments() throws -> [String] {
         var arguments: [String] = []
-        let plugins = try resourceDirectory(swiftc: swiftc).appendingPathComponent("host")
+        let plugins = try resourceDirectory().appendingPathComponent("host")
             .appendingPathComponent("plugins").appendingPathComponent("testing")
         if FileManager.default.fileExists(atPath: plugins.fileSystemPath) {
             arguments += ["-plugin-path", plugins.fileSystemPath]
@@ -518,7 +519,7 @@ struct FixtureScan: Sendable {
         return arguments
     }
 
-    private static func resourceDirectory(swiftc: String) throws -> URL {
+    private static func resourceDirectory() throws -> URL {
         struct TargetInfo: Decodable {
             struct Paths: Decodable {
                 let runtimeResourcePath: String
@@ -526,12 +527,14 @@ struct FixtureScan: Sendable {
 
             let paths: Paths
         }
-        let result = try Toolchain.run(swiftc, ["-print-target-info"])
-        try #require(result.status == 0, "swiftc -print-target-info \(result.failure)")
-        let info = try JSONDecoder().decode(TargetInfo.self, from: result.output)
+        let info = try JSONDecoder().decode(TargetInfo.self, from: Toolchain.targetInfo.get().output)
         return URL(fileURLWithPath: info.paths.runtimeResourcePath, isDirectory: true)
     }
 }
+
+/// The suites that read the fixture scan, nested in it so that one build of it serves them all.
+@Suite(.fixtureScan)
+struct SharedFixture {}
 
 /// Builds the fixture scan once for the suite it marks, and removes it after the suite.
 struct FixtureScanTrait: SuiteTrait, TestScoping {
