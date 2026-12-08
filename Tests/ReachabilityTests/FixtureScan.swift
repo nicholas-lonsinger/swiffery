@@ -340,8 +340,8 @@ struct FixtureScan: Sendable {
     let scans: [Build: Verdicts]
     /// What each build's scan finds.
     let findings: [Build: [Finding]]
-    /// What the left and the right builds' scans find combined.
-    let combinedFindings: [Finding]
+    /// What the left and the right builds' scans find combined, or why they cannot be.
+    let combinedFindings: Result<[Finding], ContentMismatch>
     /// The warnings `swiftc` gave each build the scans read.
     let warnings: [Build: [Warning]]
 
@@ -388,7 +388,9 @@ struct FixtureScan: Sendable {
         }
         return FixtureScan(
             root: root.fileSystemPath, contents: contents, scans: scans, findings: scans.mapValues { $0.findings() },
-            combinedFindings: try scans[.left]!.combined(with: scans[.right]!).findings(), warnings: warnings)
+            combinedFindings: Result { () throws(ContentMismatch) in
+                try scans[.left]!.combined(with: scans[.right]!).findings()
+            }, warnings: warnings)
     }
 
     /// Compiles the modules of each of `builds` from a copy of the fixtures at `root`, into a directory of `directory`
@@ -532,7 +534,7 @@ struct FixtureScan: Sendable {
 
 /// The suites that read the fixture scan, nested in it so that one build of it serves them all.
 @Suite(.fixtureScan)
-struct FixtureScanTests {}
+struct SharedFixture {}
 
 /// Builds the fixture scan once for the suite it marks, and removes it after the suite.
 struct FixtureScanTrait: SuiteTrait, TestScoping {

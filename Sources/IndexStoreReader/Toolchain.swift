@@ -25,7 +25,7 @@ enum Toolchain {
         }
         throw IndexStoreError(
             "could not locate libIndexStore: no \(swiftcName) in any PATH directory (PATH is \"\(path)\"); "
-                + "give the library's path, or the swiftc whose toolchain to use")
+                + "give the library's path")
     }
 
     #if os(Windows)

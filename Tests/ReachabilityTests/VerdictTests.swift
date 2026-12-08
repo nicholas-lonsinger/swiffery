@@ -5,7 +5,7 @@ import Testing
 @testable import Reachability
 import SourceFacts
 
-extension FixtureScanTests {
+extension SharedFixture {
     struct VerdictTests {
         let fixture: FixtureScan
 

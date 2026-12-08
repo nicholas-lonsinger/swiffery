@@ -6,7 +6,7 @@ import Testing
 import ResourceReferences
 import SourceFacts
 
-extension FixtureScanTests {
+extension SharedFixture {
     /// Each fixture source marks the findings it expects with a trailing `// expect: <section>`, or `// expect debug:`,
     /// `// expect release:`, `// expect left:` or `// expect right:` for a finding of one build's scan only, or
     /// `// expect combined:` for one of the left and right builds' verdicts combined; a line can hold several. For a
@@ -69,14 +69,14 @@ extension FixtureScanTests {
         func combinedFindingsAreTheMarkedOnes(path: String) throws {
             let contents = try Data(contentsOf: FixtureScan.fixtures.appendingPathComponent(path))
             let expected = try markedFindings(path: path, contents: contents, label: "combined")
-            let findings = fixture.combinedFindings.filter { $0.path == path }
+            let findings = try fixture.combinedFindings.get().filter { $0.path == path }
             #expect(findings == expected)
         }
 
         @Test func theCombinedReportListsTheSwiftFilesNeitherBuildCompiledAndNothingElseOutsideTheirSources() throws {
             let paths = Set(
                 FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right) + FixtureScan.resourcePaths)
-            let findings = fixture.combinedFindings
+            let findings = try fixture.combinedFindings.get()
             #expect(
                 findings.filter { !paths.contains($0.path) || $0.kind == .uncompiledFile }
                     == uncompiledFiles([.left, .right]))
@@ -147,7 +147,8 @@ extension FixtureScanTests {
         /// of every build still compiles with no warning it did not give before, code only one of the two compiles
         /// included.
         @Test func doingWhatTheCombinedReportListsLeavesEveryBuildCompiling() async throws {
-            let edited = fixture.combinedFindings.filter { [.unusedImport, .redundantPublic].contains($0.kind) }
+            let edited = try fixture.combinedFindings.get()
+                .filter { [.unusedImport, .redundantPublic].contains($0.kind) }
             #expect(Set(edited.map(\.kind)) == [.unusedImport, .redundantPublic])
             try await expectCompiling(
                 builds: FixtureScan.Build.allCases, with: try await importsAndKeywordsEdited(by: edited))
