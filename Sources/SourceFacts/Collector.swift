@@ -1,3 +1,4 @@
+internal import SwiftParser
 internal import SwiftSyntax
 
 /// Gathers a tree's declarations, imports and top-level statements.
@@ -16,6 +17,7 @@ final class Collector: SyntaxVisitor {
     private(set) var sugaredTypeCalls: [SugaredTypeCall] = []
     private(set) var memberNames: [MemberName] = []
     private(set) var closures: [Range<Position>] = []
+    private(set) var literals: [Literal] = []
     private var written: [SyntaxIdentifier: Written] = [:]
 
     private var enclosing: [Int] = []
@@ -545,6 +547,45 @@ final class Collector: SyntaxVisitor {
             SugaredTypeCall(
                 position: locations.position(type.positionAfterSkippingLeadingTrivia), sugar: sugar,
                 wrappedType: wrapped.typeNamePosition.map { locations.position($0) }, arguments: arguments))
+    }
+
+    // MARK: Literals
+
+    override func visit(_ node: IntegerLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        addLiteral(.integer, node)
+    }
+
+    override func visit(_ node: FloatLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        addLiteral(.float, node)
+    }
+
+    override func visit(_ node: BooleanLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        addLiteral(.boolean, node)
+    }
+
+    override func visit(_ node: StringLiteralExprSyntax) -> SyntaxVisitorContinueKind {
+        addLiteral(node.representedLiteralValue?.count == 1 ? .character : .string, node)
+    }
+
+    override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
+        guard let kind = Self.objectLiterals[node.macroName.text] else {
+            return .visitChildren
+        }
+        return addLiteral(kind, node)
+    }
+
+    private static let objectLiterals: [String: Literal.Kind] = [
+        "colorLiteral": .color, "imageLiteral": .image, "fileLiteral": .fileReference,
+    ]
+
+    private func addLiteral(_ kind: Literal.Kind, _ node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
+        let isCondition = sequence(first: Syntax(node), next: \.parent).contains { syntax in
+            syntax.parent?.as(IfConfigClauseSyntax.self)?.condition?.id == syntax.id
+        }
+        if !isCondition {
+            literals.append(Literal(kind: kind, position: locations.position(node.positionAfterSkippingLeadingTrivia)))
+        }
+        return .visitChildren
     }
 
     // MARK: Members

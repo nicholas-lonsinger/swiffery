@@ -17,6 +17,7 @@ extension FileFacts {
             hasTopLevelCode: collector.hasTopLevelCode,
             sugaredTypeCalls: collector.sugaredTypeCalls,
             memberNames: collector.memberNames,
-            closures: collector.closures)
+            closures: collector.closures,
+            literals: collector.literals)
     }
 }

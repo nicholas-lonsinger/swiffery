@@ -23,6 +23,9 @@ public struct FileFacts: Sendable, Equatable, Codable {
     public let memberNames: [MemberName]
     /// Each closure expression, from its `{` to its `}`.
     public let closures: [Range<Position>]
+    /// Each literal the code writes that the compiler can give a default type, outside `#if` conditions, in source
+    /// order.
+    public let literals: [Literal]
 
     /// The index in `declarations` of the innermost declaration whose range contains `position`.
     public func innermostDeclaration(containing position: Position) -> Int? {
@@ -432,5 +435,26 @@ public struct Directive: Sendable, Equatable, Codable {
         case malformed
         /// `ignore:parameters` naming parameters the declaration it is written on lacks.
         case missingParameters([String])
+    }
+}
+
+/// A literal the compiler can give a default type: one of these kinds, which `#colorLiteral`, `#imageLiteral` and
+/// `#fileLiteral` write too.
+public struct Literal: Sendable, Equatable, Codable {
+    public let kind: Kind
+    /// Where it starts.
+    public let position: Position
+
+    public enum Kind: Sendable, Hashable, Codable, CaseIterable {
+        case integer
+        case float
+        case boolean
+        /// A string literal whose value is one extended grapheme cluster, which no interpolation writes.
+        case character
+        /// Any other string literal.
+        case string
+        case color
+        case image
+        case fileReference
     }
 }
