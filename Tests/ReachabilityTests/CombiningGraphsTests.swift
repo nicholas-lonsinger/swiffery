@@ -190,7 +190,8 @@ private struct Checkout: CustomStringConvertible {
             compiledClauses: Set(build.compiled.map { clausePlace(ClauseID(file: 0, index: $0)) }),
             declarations: judged.verdicts, declarationRules: judged.rules, needs: Needs(),
             directives: judged.directives, ignored: judged.ignored, exempted: [:],
-            publicKeywords: PublicKeywords(judged: [:], rules: KeepRules(), ignored: [:]), notes: [], testModules: [:])
+            publicKeywords: PublicKeywords(judged: [:], rules: KeepRules(), ignored: [:]), notes: [], testModules: [:],
+            swiftFiles: [:])
     }
 }
 

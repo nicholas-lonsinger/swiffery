@@ -5,8 +5,8 @@ extension Verdicts {
     /// What one index store and the first-party files it compiled show of each declaration the report can list, each
     /// parameter whose function's body is judged, each import, each `public` and `open` with the rules that keep them,
     /// and each `// swiffery:ignore` directive, with the `// swiffery:` directives that are malformed or written where
-    /// nothing takes them, the first-party resource files, and class names in them, the scan cannot read, and the
-    /// digest of each file it read.
+    /// nothing takes them, the first-party resource files, and class names in them, the scan cannot read, the digest
+    /// of each file it read, and the first-party Swift files under the root and whether the store compiled each.
     ///
     /// - Parameter testModules: Modules to treat as tests besides those the store shows to be; a name the store has no
     ///   module of is kept for the report to refuse.
@@ -19,7 +19,9 @@ extension Verdicts {
         let loading = Loading(store, try await Sources(store, sources.map(\.facts)))
         let codebase = try Codebase(model: store, files: sources.map(\.facts), loading: loading)
         let model = codebase.model
-        let resources = ResourceFile.read(in: tree, compiled: model.files.map(\.path))
+        let compiled = model.files.map(\.path)
+        let walked = tree.walk(compiled: compiled)
+        let resources = ResourceFile.read(walked)
         let imports = ImportUse(codebase: codebase, loading: loading)
 
         var graph = RetentionGraph(ships: codebase.ships)
@@ -106,7 +108,8 @@ extension Verdicts {
             exempted: exempted,
             publicKeywords: publicKeywords.simplified(),
             notes: Set(listing.malformedAndUnattachedDirectives() + resources.flatMap(\.notes)),
-            testModules: matchedTestModules)
+            testModules: matchedTestModules,
+            swiftFiles: SwiftFiles.found(in: walked, compiled: compiled))
     }
 }
 

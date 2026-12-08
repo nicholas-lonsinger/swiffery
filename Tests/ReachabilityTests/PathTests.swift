@@ -60,6 +60,23 @@ struct PathTests {
         #expect(try tree.firstPartyPath(of: outside.fileSystemPath) == nil)
     }
 
+    /// `scratch` holds a cache directory tag, as SwiftPM's scratch directory does whatever its name, and `notes` a file
+    /// of the tag's name without its signature.
+    @Test func aDirectoryTaggedAsACacheHoldsNoFirstPartyFile() throws {
+        let root = try temporaryRoot(holding: ["scratch/debug/runner.swift", "notes/CACHEDIR.TAG", "notes/Notes.swift"])
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        try Data("Signature: 8a477f597d28d172789f06886806bc55\n# A cache directory tag.\n".utf8).write(
+            to: root.appendingPathComponent("scratch/CACHEDIR.TAG"))
+        let tree = try SourceTree(root: root.fileSystemPath)
+        let runner = root.appendingPathComponent("scratch/debug/runner.swift")
+        #expect(try tree.firstPartyPath(of: runner.fileSystemPath) == nil)
+        let notes = root.appendingPathComponent("notes/Notes.swift")
+        #expect(try tree.firstPartyPath(of: notes.fileSystemPath) == "notes/Notes.swift")
+        #expect(SwiftFiles.found(in: tree.walk(compiled: []), compiled: []) == ["notes/Notes.swift": false])
+    }
+
     /// The root is a checkout; `.claude/worktrees/old` is another no compiled file is in, and `Vendor/Module` one
     /// that a compiled file is in.
     @Test func theResourceFilesReadAreThoseOfTheRootsCheckoutAndOfCheckoutsItCompiles() throws {
@@ -71,10 +88,26 @@ struct PathTests {
             try? FileManager.default.removeItem(at: root)
         }
         let read = ResourceFile.read(
-            in: try SourceTree(root: root.fileSystemPath),
-            compiled: ["App/App.swift", "Vendor/Module/Sources/Module.swift"])
+            try SourceTree(root: root.fileSystemPath).walk(
+                compiled: ["App/App.swift", "Vendor/Module/Sources/Module.swift"]))
         #expect(read.map(\.path) == ["App/Info.plist", "Catalog/Build/Products/Info.plist", "Vendor/Module/Info.plist"])
     }
+
+    #if !os(Windows)
+    /// `Shared.swift` is a symbolic link to `App/App.swift`, which the store compiled, and `Stale.swift` a file it did
+    /// not compile.
+    @Test func aSymbolicLinkToASwiftFileIsNoFileOfItsOwn() throws {
+        let root = try temporaryRoot(holding: ["App/App.swift", "Stale.swift"])
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Shared.swift").fileSystemPath, withDestinationPath: "App/App.swift")
+        let compiled = ["App/App.swift"]
+        let walked = try SourceTree(root: root.fileSystemPath).walk(compiled: compiled)
+        #expect(SwiftFiles.found(in: walked, compiled: compiled) == ["App/App.swift": true, "Stale.swift": false])
+    }
+    #endif
 
     #if canImport(Darwin)
     @Test func aDirectoryXcodeCreatedHoldsNoFirstPartyFile() throws {
@@ -93,7 +126,7 @@ struct PathTests {
         let tree = try SourceTree(root: root.fileSystemPath)
         let generated = products.appendingPathComponent("Debug/Generated.swift")
         #expect(try tree.firstPartyPath(of: generated.fileSystemPath) == nil)
-        #expect(ResourceFile.read(in: tree, compiled: []).map(\.path) == ["App/Info.plist"])
+        #expect(ResourceFile.read(tree.walk(compiled: [])).map(\.path) == ["App/Info.plist"])
     }
     #endif
 

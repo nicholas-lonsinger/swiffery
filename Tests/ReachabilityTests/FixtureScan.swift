@@ -274,7 +274,15 @@ struct FixtureScan: Sendable {
     }
 
     /// The files in `Fixtures` in a format `ResourceFormat` reads, relative to `Fixtures`, which every scan reads.
-    static let resourcePaths: [String] = {
+    static let resourcePaths = files.filter {
+        ResourceFormat(fileName: URL(fileURLWithPath: $0).lastPathComponent) != nil
+    }
+
+    /// The Swift files in `Fixtures`, relative to `Fixtures`.
+    static let swiftPaths = files.filter { $0.hasSuffix(".swift") }
+
+    /// Every file in `Fixtures`, relative to `Fixtures`, sorted.
+    private static let files: [String] = {
         func files(in directory: String) -> [String] {
             let directoryURL = directory.isEmpty ? fixtures : fixtures.appendingPathComponent(directory)
             let names = (try? FileManager.default.contentsOfDirectory(atPath: directoryURL.fileSystemPath)) ?? []
@@ -283,7 +291,7 @@ struct FixtureScan: Sendable {
                 var isDirectory: ObjCBool = false
                 _ = FileManager.default.fileExists(
                     atPath: fixtures.appendingPathComponent(path).fileSystemPath, isDirectory: &isDirectory)
-                return isDirectory.boolValue ? files(in: path) : ResourceFormat(fileName: name) == nil ? [] : [path]
+                return isDirectory.boolValue ? files(in: path) : [path]
             }
         }
         return files(in: "").sorted()

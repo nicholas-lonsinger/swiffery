@@ -4,8 +4,9 @@ import Testing
 @testable import IndexStoreReader
 
 /// What the built `swiffery` prints and exits with, run on the fixtures in `Fixtures`: the programs `Clean`, whose
-/// report lists nothing, and `Unused`, whose report lists a function, each compiled into an index store of its own and
-/// its scans' root, both a file `main.swift` with different contents; and `Platforms`, two builds of one checkout.
+/// report lists nothing, `Unused`, whose report lists a function, and `Dropped`, whose report lists only a file its
+/// build does not compile, each compiled into an index store of its own and its scans' root, each a file `main.swift`
+/// with different contents; and `Platforms`, two builds of one checkout.
 @Suite(.fixtureStores)
 struct ExitStatusTests {
     let fixtures: FixtureStores
@@ -24,6 +25,17 @@ struct ExitStatusTests {
         let scan = try swiffery(["scan"] + fixtures.scanning(.unused))
         #expect(scan.status == 1, "\(scan.errorOutput)")
         #expect(String(decoding: scan.output, as: UTF8.self).contains("main.swift:1:6: "))
+    }
+
+    @Test func aScanWhoseReportListsOnlyAFileItsBuildDidNotCompileExits1() throws {
+        let scan = try swiffery(["scan"] + fixtures.scanning(.dropped))
+        #expect(scan.status == 1, "\(scan.errorOutput)")
+        let listed = scan.lines.filter { !$0.isEmpty && !$0.hasSuffix(":") }
+        #expect(listed == ["Dropped.swift: Swift file"])
+        let section = try #require(scan.lines.firstIndex(of: "Swift files this build did not compile:"))
+        #expect(scan.lines.dropFirst(section + 1).first == "Dropped.swift: Swift file")
+        let excluded = try swiffery(["scan"] + fixtures.scanning(.dropped) + ["--exclude", "Dropped.swift"])
+        #expect(excluded.status == 0, "\(excluded.errorOutput)")
     }
 
     @Test func aScanWritingAVerdictFileExits0AndPrintsNoReport() throws {
@@ -161,6 +173,7 @@ struct FixtureStores: Sendable {
     enum Program: String, CaseIterable {
         case clean = "Clean"
         case unused = "Unused"
+        case dropped = "Dropped"
     }
 
     /// The builds of `Platforms`: both compile the library `Shared` and the program `App`, and the first the program
