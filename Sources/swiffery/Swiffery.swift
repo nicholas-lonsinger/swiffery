@@ -99,7 +99,10 @@ extension Swiffery {
 
         @Option(
             name: .customLong("test-module"),
-            help: "A module to treat as tests, such as a test host app. Repeatable.")
+            help: """
+                A module to treat as tests, such as a test host app. Repeatable. The report refuses a name that no \
+                scan given it found a module of, so with --verdicts a name only another build has is accepted.
+                """)
         var testModules: [String] = []
 
         @Option(
@@ -133,7 +136,7 @@ extension Swiffery {
             let contents = try library.readStore(at: indexStore, includingSystemRecords: false)
             let verdicts = try await Verdicts(scanning: contents, tree: tree, testModules: Set(testModules))
             guard let verdictsPath else {
-                return .report(verdicts.report(excluding: excluded))
+                return .report(try verdicts.report(excluding: excluded))
             }
             try verdicts.write(to: verdictsPath)
             return .verdictFile
@@ -158,7 +161,8 @@ extension Swiffery {
                 rules applied together would report the same; one on an import, or a name of an ignore:parameters \
                 directive, when with the directives on declarations and files and no other, every scan's verdicts \
                 would report the same without it. Files of scans that read one path with different contents are \
-                refused.
+                refused, and so is a --test-module name given to a scan when none of the scans given it found a \
+                module of that name.
                 """)
 
         @Option(
@@ -180,7 +184,7 @@ extension Swiffery {
                 }
                 return glob
             }
-            return .report(try Verdicts(combining: verdictFiles).report(excluding: excluded))
+            return .report(try Report(combining: verdictFiles, excluding: excluded))
         }
     }
 }

@@ -62,7 +62,8 @@ extension Verdicts {
             notes: Set(
                 Note.Kind.allCases.flatMap { kind in
                     places.map { Note(kind: kind, path: "a/c.plist", place: $0, subject: "s") }
-                }))
+                }),
+            testModules: ["m": true, "n": false])
     }()
 
     /// Writes the verdicts to the file at `path`, as JSON naming `format`; equal verdicts write the same bytes.
@@ -93,7 +94,7 @@ extension Verdicts {
     ///
     /// - Throws: `VerdictFileError` when a file cannot be read, is not a verdict file or is one of another format, or
     ///   when two files read a file at one path with different contents.
-    public init(combining paths: [String]) throws {
+    init(combining paths: [String]) throws {
         var combined: Verdicts?
         // The first of `paths` that holds a digest of each file.
         var firstReader: [String: String] = [:]
@@ -149,6 +150,18 @@ extension Verdicts {
     }
 }
 
+extension Report {
+    /// The report of the builds whose verdict files are at `paths`, combined, less the findings in files `excluded`
+    /// matches.
+    ///
+    /// - Throws: `VerdictFileError` when a file cannot be read, is not a verdict file or is one of another format, or
+    ///   when two files read a file at one path with different contents; `UnmatchedTestModules` when no build given a
+    ///   name as a test module has a module so named.
+    public init(combining paths: [String], excluding excluded: [Glob] = []) throws {
+        self = try Verdicts(combining: paths).report(of: paths.count, excluding: excluded)
+    }
+}
+
 /// A verdict file that could not be read or written, and why.
 public struct VerdictFileError: Error, CustomStringConvertible {
     public let description: String
@@ -193,6 +206,8 @@ private struct VerdictFile: Codable {
     var exempted: [Exempted]
     var publicKeywords: Keywords
     var notes: [WrittenNote]
+    /// Each name the scan was given as a test module, and whether the store has a module so named.
+    var testModules: [String: Bool]
 
     struct File: Codable {
         var path: String
@@ -533,6 +548,7 @@ private struct VerdictFile: Codable {
                 kind: note.kind.name, path: UInt32(indices[note.path]!), line: line.map(UInt32.init),
                 column: column.map(UInt32.init), subject: note.subject)
         }
+        testModules = verdicts.testModules
     }
 
     func encoded() -> Data {
@@ -678,7 +694,7 @@ private struct VerdictFile: Codable {
             needs: Needs(parameters: try needs(parameters), imports: try needs(imports)),
             directives: try raises(directives), ignored: ignored, exempted: exempted,
             publicKeywords: PublicKeywords(judged: judged, rules: keywords.rules, ignored: ignoredKeywords),
-            notes: Set(notes))
+            notes: Set(notes), testModules: testModules)
     }
 }
 

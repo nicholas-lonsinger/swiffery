@@ -38,7 +38,7 @@ struct VerdictTests {
             let verdicts = generator.build().verdicts
             let read = try Verdicts(decoding: verdicts.encoded(), from: "verdicts.json")
             #expect(read == verdicts)
-            #expect(read.report() == verdicts.report())
+            #expect(try read.report() == verdicts.report())
         }
     }
 
@@ -50,7 +50,7 @@ struct VerdictTests {
             try fixture.scans[build]!.write(to: first)
             let read = try Verdicts(readingFrom: first)
             try read.write(to: second)
-            #expect(read.report() == fixture.scans[build]!.report())
+            #expect(try read.report() == fixture.scans[build]!.report())
             #expect(try Data(contentsOf: URL(fileURLWithPath: first)) == Data(contentsOf: URL(fileURLWithPath: second)))
         }
     }
@@ -75,8 +75,7 @@ struct VerdictTests {
             let file = directory.appendingPathComponent("debug.json").fileSystemPath
             try fixture.scan.write(to: file)
             let excluded = [try Glob("Library", in: tree), try #require(Glob(rootRelative: "**/Fakes.swift"))]
-            #expect(
-                try Verdicts(combining: [file]).report(excluding: excluded) == fixture.scan.report(excluding: excluded))
+            #expect(try Report(combining: [file], excluding: excluded) == fixture.scan.report(excluding: excluded))
         }
     }
 
@@ -234,7 +233,7 @@ struct VerdictTests {
             try left.write(to: leftFile)
             try other.write(to: otherFile)
             let error = #expect(throws: VerdictFileError.self) {
-                try Verdicts(combining: [leftFile, otherFile])
+                try Report(combining: [leftFile, otherFile])
             }
             for named in ["Portable/Portable.swift", leftFile, otherFile] {
                 #expect(error?.description.contains(named) == true)
@@ -311,7 +310,7 @@ private struct GeneratedBuild {
                 judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled),
                 ignored: ignoredKeywords
             ).simplified(),
-            notes: notes)
+            notes: notes, testModules: [:])
     }
 }
 

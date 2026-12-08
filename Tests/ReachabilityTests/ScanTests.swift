@@ -70,7 +70,7 @@ struct ScanTests {
             "\(title):\n" + findings.filter { $0.kind == kind }.map { "\($0)\n" }.joined()
         }
         #expect(
-            fixture.scan.report().description
+            try fixture.scan.report().description
                 == [
                     section("Unused", .unused),
                     section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
@@ -90,7 +90,7 @@ struct ScanTests {
 
     @Test func excludingPathsRemovesTheirFindingsOnly() throws {
         let tree = try SourceTree(root: fixture.root)
-        let excluded = fixture.scan.report(excluding: [
+        let excluded = try fixture.scan.report(excluding: [
             try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree),
         ]).description
         let kept = fixture.scan.findings.filter {
@@ -276,14 +276,6 @@ struct ScanTests {
         #expect(error?.description.contains(root.fileSystemPath) == true)
         let compiled = Set(fixture.contents[.debug]!.units.compactMap(\.mainFile))
         #expect(compiled.contains { error?.description.contains($0) == true })
-    }
-
-    @Test func aTestModuleTheStoreDoesNotHoldIsAnError() async {
-        await #expect(throws: ScanError.self) {
-            try await Verdicts(
-                scanning: fixture.contents[.debug]!, tree: SourceTree(root: fixture.root),
-                testModules: ["NoSuchModule"])
-        }
     }
 }
 
