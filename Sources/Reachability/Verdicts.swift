@@ -28,6 +28,9 @@ public struct Verdicts: Sendable, Equatable {
     var notes: Set<Note>
     /// Each name a build was given as a test module, and whether one of the builds given it has a module so named.
     var testModules: [String: Bool]
+    /// Each first-party Swift file a build found under the root and did not compile, as `SwiftFiles` gives them; one
+    /// another build compiled is in `digests`, as every file a build compiled is.
+    var uncompiledSwiftFiles: Set<String>
 
     /// What these verdicts and `other`'s show together: a thing either has a verdict on takes the verdict both give
     /// it, or the one that has one.
@@ -51,7 +54,8 @@ public struct Verdicts: Sendable, Equatable {
             exempted: exempted.joined(with: other.exempted),
             publicKeywords: publicKeywords.joined(with: other.publicKeywords),
             notes: notes.union(other.notes),
-            testModules: testModules.merging(other.testModules) { $0 || $1 })
+            testModules: testModules.merging(other.testModules) { $0 || $1 },
+            uncompiledSwiftFiles: uncompiledSwiftFiles.union(other.uncompiledSwiftFiles))
     }
 
     /// What the report lists, sorted by kind, path, line, column and subject: a declaration in the section what the
@@ -66,6 +70,9 @@ public struct Verdicts: Sendable, Equatable {
         let declarations = DeclarationValues(self.declarations, rules: declarationRules, given: compiledClauses)
         let sections = declarations.sections(raisedBy: directives)
         var findings = notes.map(\.finding)
+        for path in uncompiledSwiftFiles where digests[path] == nil {
+            findings.append(Finding(kind: .uncompiledFile, path: path, place: .file, subject: "Swift file"))
+        }
         for (place, kind) in sections {
             guard case .listed(let listed) = self.declarations[place]!,
                 !listed.within.contains(where: { sections[$0] == kind })
@@ -632,6 +639,8 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
         /// A declaration with no verdict: no code the builds compiled uses it in the build the verdict is about, and
         /// code they did not compile may, as that code names it, or names a declaration that uses it.
         case undecided
+        /// A first-party Swift file no build compiled.
+        case uncompiledFile
         /// A parameter its function's body does not use.
         case unusedParameter
         /// An import of a first-party module the file does not need.
@@ -663,6 +672,9 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
                 builds == 1
                     ? "Undecided, as code this build did not compile may use them"
                     : "Undecided, as code none of the \(builds) builds compiled may use them"
+            case .uncompiledFile:
+                builds == 1
+                    ? "Swift files this build did not compile" : "Swift files none of the \(builds) builds compiled"
             case .unusedParameter: "Unused parameters"
             case .unusedImport: "Unused imports"
             case .redundantPublic: "Redundant public and open"
@@ -677,7 +689,7 @@ public struct Finding: Hashable, Sendable, Comparable, CustomStringConvertible {
 
     /// Where in its file a finding is, as precisely as what it reports is known; cases in the order they sort.
     public enum Place: Hashable, Sendable, Comparable {
-        /// The whole file: one that cannot be read, or a value in a format without lines.
+        /// The whole file: one that cannot be read or that no build compiled, or a value in a format without lines.
         case file
         /// A line in a resource file, whose reader gives no column.
         case line(Int)

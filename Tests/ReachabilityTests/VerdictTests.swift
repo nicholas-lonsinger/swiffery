@@ -239,8 +239,8 @@ struct VerdictTests {
         func error(_ description: String) -> NSError {
             NSError(domain: NSCocoaErrorDomain, code: 257, userInfo: [NSLocalizedDescriptionKey: description])
         }
-        let english = ResourceFile.reason(error("The file couldn’t be opened."))
-        #expect(english == ResourceFile.reason(error("Le fichier n’a pas pu être ouvert.")))
+        let english = SourceTree.reason(error("The file couldn’t be opened."))
+        #expect(english == SourceTree.reason(error("Le fichier n’a pas pu être ouvert.")))
         #expect(!english.contains("opened"))
     }
 
@@ -279,12 +279,14 @@ private struct GeneratedBuild {
     var keywordsUntilCompiled: [Set<PathPosition>: Set<PathPosition>]
     var ignoredKeywords: [IgnoreSite: Set<PathPosition>]
     var notes: Set<Note>
+    /// Each Swift file the build found under the root besides those its places are in, and whether it compiled it.
+    var swiftFiles: [String: Bool]
 
     var verdicts: Verdicts {
         Verdicts(
             digests: Dictionary(
-                uniqueKeysWithValues: SeededGenerator.paths.enumerated().map { index, path in
-                    (path, ContentDigest(value: UInt64(index)))
+                uniqueKeysWithValues: (SeededGenerator.paths + swiftFiles.filter(\.value).keys).map { path in
+                    (path, ContentDigest(of: Data(path.utf8)))
                 }),
             compiledClauses: compiledClauses,
             declarations: declarations.mapValues { declaration in
@@ -302,7 +304,7 @@ private struct GeneratedBuild {
                 judged: keywords, rules: KeepRules(rules: keywordRules, untilCompiled: keywordsUntilCompiled),
                 ignored: ignoredKeywords
             ).simplified(),
-            notes: notes, testModules: [:])
+            notes: notes, testModules: [:], uncompiledSwiftFiles: Set(swiftFiles.filter { !$0.value }.keys))
     }
 }
 
@@ -313,9 +315,9 @@ private struct GeneratedBuild {
 /// within that type; a parameter or an import every build's verdicts and directives together show unneeded; a keyword
 /// some build judged that is outside the least set every build's rules hold of, given what is unused and compiled and
 /// what ignores cover; an ignore on declarations some build judged that, were it the only directive, would change no
-/// section, parameter or import and keep no keyword some build judged; and a directive on an import or a parameter's
+/// section, parameter or import and keep no keyword some build judged; a directive on an import or a parameter's
 /// name some build judged that, with every build's ignores on declarations and no other directive, would change no
-/// parameter or import.
+/// parameter or import; and a Swift file some build found that no build compiled.
 private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     let compiled = builds.reduce(into: Set<PathPosition>()) { $0.formUnion($1.compiledClauses) }
     // How alive each place is in what ships and in everything compiled: no clause any build compiled leaves anything
@@ -532,6 +534,10 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     where !changesNeeds(builds.compactMap { $0.exempted[site] }, over: ignoredNeeds) {
         findings.append(Finding(.superfluousIgnore, at: site.place, subject: site.subject))
     }
+    let found = Set(builds.flatMap(\.swiftFiles.keys))
+    for path in found where !builds.contains(where: { $0.swiftFiles[path] == true }) {
+        findings.append(Finding(kind: .uncompiledFile, path: path, place: .file, subject: "Swift file"))
+    }
     return findings.sorted()
 }
 
@@ -652,6 +658,7 @@ extension SeededGenerator {
                         kind: pick(Note.Kind.allCases), path: pick(Self.paths),
                         place: pick([.file, .line(Int.random(in: 1...3, using: &self)), .position(line: 1, column: 1)]),
                         subject: pick(["// swiffery: x", "NSApplication"]))
-                }) { _ in () }.keys))
+                }) { _ in () }.keys),
+            swiftFiles: entries({ pick(["B/E.swift", "F.swift", "G/H.swift"]) }) { _ in Bool.random(using: &self) })
     }
 }

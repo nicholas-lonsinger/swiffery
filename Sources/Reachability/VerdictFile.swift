@@ -63,7 +63,8 @@ extension Verdicts {
                 Note.Kind.allCases.flatMap { kind in
                     places.map { Note(kind: kind, path: "a/c.plist", place: $0, subject: "s") }
                 }),
-            testModules: ["m": true, "n": false])
+            testModules: ["m": true, "n": false],
+            uncompiledSwiftFiles: ["a/d.swift"])
     }()
 
     /// Writes the verdicts to the file at `path`, as JSON naming `format`; equal verdicts write the same bytes.
@@ -195,7 +196,8 @@ extension DecodingError {
 /// Verdicts as a file holds them: each path once, in a table, and every list sorted.
 private struct VerdictFile: Codable {
     var format: String
-    /// Every path a place names and every file the scan read, sorted by path.
+    /// Every path a place names, every file the scan read and every Swift file it found and did not compile, sorted by
+    /// path.
     var files: [File]
     var compiledClauses: Distinct<At>
     var declarations: Declarations
@@ -208,6 +210,8 @@ private struct VerdictFile: Codable {
     var notes: [WrittenNote]
     /// Each name the scan was given as a test module, and whether the store has a module so named.
     var testModules: [String: Bool]
+    /// The Swift files the scan found and did not compile, by index in `files`.
+    var uncompiledSwiftFiles: Distinct<UInt32>
 
     struct File: Codable {
         var path: String
@@ -453,6 +457,7 @@ private struct VerdictFile: Codable {
             named.formUnion(covered.map(\.path))
         }
         named.formUnion(verdicts.notes.map(\.path))
+        named.formUnion(verdicts.uncompiledSwiftFiles)
         let paths = named.sorted()
         let indices = Dictionary(uniqueKeysWithValues: paths.enumerated().map { ($1, $0) })
         func at(_ place: PathPosition) -> At {
@@ -549,6 +554,7 @@ private struct VerdictFile: Codable {
                 column: column.map(UInt32.init), subject: note.subject)
         }
         testModules = verdicts.testModules
+        uncompiledSwiftFiles = Distinct(Set(verdicts.uncompiledSwiftFiles.map { UInt32(indices[$0]!) }))
     }
 
     func encoded() -> Data {
@@ -694,7 +700,8 @@ private struct VerdictFile: Codable {
             needs: Needs(parameters: try needs(parameters), imports: try needs(imports)),
             directives: try raises(directives), ignored: ignored, exempted: exempted,
             publicKeywords: PublicKeywords(judged: judged, rules: keywords.rules, ignored: ignoredKeywords),
-            notes: Set(notes), testModules: testModules)
+            notes: Set(notes), testModules: testModules,
+            uncompiledSwiftFiles: Set(try uncompiledSwiftFiles.elements.map(path)))
     }
 }
 

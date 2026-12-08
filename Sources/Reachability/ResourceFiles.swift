@@ -17,67 +17,32 @@ struct ResourceFile {
         case unreadable(line: Int?, message: String)
     }
 
-    /// Every first-party file under `tree`'s root in a format `ResourceFormat` reads, and every entry there that could
-    /// not be examined, sorted by path. A symbolic link to a directory is not followed.
-    ///
-    /// - Parameter compiled: The first-party files the store compiled, relative to the root.
-    static func read(in tree: SourceTree, compiled: [String]) -> [ResourceFile] {
-        let compiledDirectories = Set(
-            compiled.flatMap { path in
-                let components = path.split(separator: "/")
-                return components.indices.dropFirst().map { components[..<$0].joined(separator: "/") }
-            })
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        var files: [ResourceFile] = []
-        var pending = [(directory: URL(fileURLWithPath: tree.root, isDirectory: true), components: [String]())]
-        while let (directory, components) = pending.popLast() {
-            let entries: [URL]
-            do {
-                entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
-            } catch {
-                let message = "the directory cannot be listed: \(reason(error))"
-                files.append(ResourceFile(components, .unreadable(line: nil, message: message)))
-                continue
+    /// Each file `walked` holds in a format `ResourceFormat` reads, and each entry it holds that could not be
+    /// examined, sorted by path.
+    static func read(_ walked: [SourceTree.Entry]) -> [ResourceFile] {
+        walked.compactMap { entry -> ResourceFile? in
+            switch entry {
+            case .file(let file):
+                ResourceFormat(fileName: file.url.lastPathComponent).map { read(file, as: $0) }
+            case .unexamined(let path, let reason):
+                ResourceFile(path, .unreadable(line: nil, message: reason))
             }
-            if !components.isEmpty, entries.contains(where: { $0.lastPathComponent == ".git" }),
-                !compiledDirectories.contains(components.joined(separator: "/"))
-            {
-                continue
-            }
-            for entry in entries {
-                let name = entry.lastPathComponent
-                let child = components + [name]
-                do {
-                    let values = try entry.resourceValues(forKeys: Set(keys))
-                    if values.isDirectory == true, values.isSymbolicLink != true {
-                        if try !SourceTree.holdsBuildOutput(entry) {
-                            pending.append((entry, child))
-                        }
-                    } else if let format = ResourceFormat(fileName: name) {
-                        files.append(read(entry, as: format, at: child))
-                    }
-                } catch {
-                    let message = "its attributes cannot be read: \(reason(error))"
-                    files.append(ResourceFile(child, .unreadable(line: nil, message: message)))
-                }
-            }
-        }
-        return files.sorted { $0.path < $1.path }
+        }.sorted { $0.path < $1.path }
     }
 
-    private init(_ components: [String], _ contents: Contents, digest: ContentDigest? = nil) {
-        path = components.isEmpty ? "." : components.joined(separator: "/")
+    private init(_ path: String, _ contents: Contents, digest: ContentDigest? = nil) {
+        self.path = path
         self.contents = contents
         self.digest = digest
     }
 
-    private static func read(_ file: URL, as format: ResourceFormat, at components: [String]) -> ResourceFile {
+    private static func read(_ file: SourceTree.File, as format: ResourceFormat) -> ResourceFile {
         let data: Data
         do {
-            data = try Data(contentsOf: file)
+            data = try Data(contentsOf: file.url)
         } catch {
-            let message = "the file cannot be read: \(reason(error))"
-            return ResourceFile(components, .unreadable(line: nil, message: message))
+            let message = "the file cannot be read: \(SourceTree.reason(error))"
+            return ResourceFile(file.path, .unreadable(line: nil, message: message))
         }
         let contents: Contents
         do {
@@ -85,14 +50,7 @@ struct ResourceFile {
         } catch {
             contents = .unreadable(line: error.line, message: error.message)
         }
-        return ResourceFile(components, contents, digest: ContentDigest(of: data))
-    }
-
-    /// Why a file system call failed, as its error's domain and code: two scans of one checkout on different hosts, or
-    /// in different languages, describe one failure alike.
-    static func reason(_ error: any Error) -> String {
-        let error = error as NSError
-        return "error \(error.code) of \(error.domain)"
+        return ResourceFile(file.path, contents, digest: ContentDigest(of: data))
     }
 
     /// The class names the file holds.

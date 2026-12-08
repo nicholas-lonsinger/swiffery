@@ -77,10 +77,10 @@ extension Swiffery {
             commandName: "scan",
             abstract: """
                 Print the first-party declarations nothing uses, those only tests or debug-only code use, those code \
-                the build did not compile may use, the parameters function bodies do not use, the imports of \
-                first-party modules files do not need, the public and open nothing outside a module needs, the \
-                swiffery: directives that change nothing or are wrong, and the resource files and class names in them \
-                the scan cannot read.
+                the build did not compile may use, the Swift files it did not compile, the parameters function bodies \
+                do not use, the imports of first-party modules files do not need, the public and open nothing outside \
+                a module needs, the swiffery: directives that change nothing or are wrong, and the resource files and \
+                class names in them the scan cannot read.
                 """)
 
         @Option(help: "The index store a build wrote.")
@@ -88,8 +88,9 @@ extension Swiffery {
 
         @Option(
             help: """
-                The directory the store's sources and resource files are under. Its files are first-party, except \
-                those under a directory named .build or SourcePackages or ending in .noindex, one Xcode's build \
+                The directory the store's sources, resource files and Swift files it did not compile are under. Its \
+                files are first-party, except those under a directory named .build or SourcePackages or ending in \
+                .noindex, one holding a cache directory tag, as SwiftPM's scratch directory does, one Xcode's build \
                 system created, or another checkout no compiled file is in; findings name them relative to it.
                 """)
         var root: String
@@ -160,9 +161,9 @@ extension Swiffery {
                 declarations or a file is superfluous when, were it the only directive, every scan's verdicts and \
                 rules applied together would report the same; one on an import, or a name of an ignore:parameters \
                 directive, when with the directives on declarations and files and no other, every scan's verdicts \
-                would report the same without it. Files of scans that read one path with different contents are \
-                refused, and so is a --test-module name given to a scan when none of the scans given it found a \
-                module of that name.
+                would report the same without it. A Swift file is reported when a scan found it and none compiled \
+                it. Files of scans that read one path with different contents are refused, and so is a --test-module \
+                name given to a scan when none of the scans given it found a module of that name.
                 """)
 
         @Option(

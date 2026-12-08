@@ -24,9 +24,21 @@ import SourceFacts
 /// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
 /// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
 /// matched to with `// expect: unresolved-class-name` and the name as written.
+///
+/// A scan lists each Swift file of the fixtures its build did not compile but those `neverListed` holds, and the
+/// combined report each that neither the left nor the right build compiled.
 @Suite(.fixtureScan)
 struct ScanTests {
     let fixture: FixtureScan
+
+    /// The Swift files of the fixtures no scan lists, whatever its build compiled: those under a directory of build
+    /// output, the manifests and the scripts. `Uncompiled/Stale.swift`, in no module, `Uncompiled/PackageInfo.swift`
+    /// and `Uncompiled/NotAScript.swift` are listed by every scan.
+    private static let neverListed: Set<String> = [
+        "DerivedSources.noindex/Generated.swift", "SourcePackages/checkouts/Dependency/Dependency.swift",
+        "SourcePackages/checkouts/Outside/Outside.swift", "Uncompiled/ByteOrderMarkScript.swift",
+        "Uncompiled/Package.swift", "Uncompiled/Package@swift-6.0.swift", "Uncompiled/script.swift",
+    ]
 
     init() throws {
         fixture = try #require(FixtureScan.current)
@@ -42,10 +54,13 @@ struct ScanTests {
         #expect(fixture.scans[build]!.findings.filter { $0.path == path } == expected)
     }
 
+    /// What a scan finds outside the sources its build compiled, and every file it lists, are the Swift files it did
+    /// not compile.
     @Test(arguments: FixtureScan.Build.allCases)
-    func findingsAreInFixtureSourcesOnly(build: FixtureScan.Build) {
+    func aScanListsTheSwiftFilesItsBuildDidNotCompileAndNothingElseOutsideItsSources(build: FixtureScan.Build) {
         let paths = Set(FixtureScan.sourcePaths(build) + FixtureScan.resourcePaths)
-        #expect(fixture.scans[build]!.findings.filter { !paths.contains($0.path) } == [])
+        let findings = fixture.scans[build]!.findings
+        #expect(findings.filter { !paths.contains($0.path) || $0.kind == .uncompiledFile } == uncompiledFiles([build]))
     }
 
     @Test(
@@ -58,10 +73,21 @@ struct ScanTests {
         #expect(findings == expected)
     }
 
-    @Test func combinedFindingsAreInFixtureSourcesOnly() throws {
+    @Test func theCombinedReportListsTheSwiftFilesNeitherBuildCompiledAndNothingElseOutsideTheirSources() throws {
         let paths = Set(
             FixtureScan.sourcePaths(.left) + FixtureScan.sourcePaths(.right) + FixtureScan.resourcePaths)
-        #expect(try fixture.combined.findings.filter { !paths.contains($0.path) } == [])
+        let findings = try fixture.combined.findings
+        #expect(
+            findings.filter { !paths.contains($0.path) || $0.kind == .uncompiledFile }
+                == uncompiledFiles([.left, .right]))
+    }
+
+    /// What a report of `builds` lists of the Swift files of the fixtures: each that none of them compiled.
+    private func uncompiledFiles(_ builds: [FixtureScan.Build]) -> [Finding] {
+        let compiled = Set(builds.flatMap(FixtureScan.sourcePaths))
+        return FixtureScan.swiftPaths.filter { !compiled.contains($0) && !Self.neverListed.contains($0) }.map {
+            Finding(kind: .uncompiledFile, path: $0, place: .file, subject: "Swift file")
+        }
     }
 
     @Test func theReportListsEachKindsFindingsInASection() throws {
@@ -75,6 +101,7 @@ struct ScanTests {
                     section("Unused", .unused),
                     section("Used only by tests or debug-only code", .usedOnlyByTestsOrDebugCode),
                     section("Undecided, as code this build did not compile may use them", .undecided),
+                    section("Swift files this build did not compile", .uncompiledFile),
                     section("Unused parameters", .unusedParameter),
                     section("Unused imports", .unusedImport),
                     section("Redundant public and open", .redundantPublic),
@@ -91,13 +118,13 @@ struct ScanTests {
     @Test func excludingPathsRemovesTheirFindingsOnly() throws {
         let tree = try SourceTree(root: fixture.root)
         let excluded = try fixture.scan.report(excluding: [
-            try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree),
+            try Glob("Library", in: tree), try Glob("**/Fakes.swift", in: tree), try Glob("**/Stale.swift", in: tree),
         ]).description
         let kept = fixture.scan.findings.filter {
-            !$0.path.hasPrefix("Library/") && $0.path != "TestSupport/Fakes.swift"
+            !$0.path.hasPrefix("Library/") && !["TestSupport/Fakes.swift", "Uncompiled/Stale.swift"].contains($0.path)
         }
-        let excludedKinds = Set(fixture.scan.findings.filter { $0.path.hasPrefix("Library/") }.map(\.kind))
-        #expect(excludedKinds.isSuperset(of: [.unused, .unreadableResource, .unresolvedClassName]))
+        let excludedKinds = Set(fixture.scan.findings.filter { !kept.contains($0) }.map(\.kind))
+        #expect(excludedKinds.isSuperset(of: [.unused, .uncompiledFile, .unreadableResource, .unresolvedClassName]))
         #expect(excluded.split(separator: "\n").count == kept.count + Finding.Kind.allCases.count)
         #expect(kept.allSatisfy { excluded.contains("\($0)\n") })
     }
@@ -356,6 +383,9 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
             case .unresolvedClassName:
                 let name = try #require(words.count == 2 ? words.last : nil, "no class name at \(location)")
                 findings.append(Finding(kind: kind, path: path, place: .line(index + 1), subject: String(name)))
+                continue
+            case .uncompiledFile:
+                // No marker names it: the files a build did not compile are each build's sources' complement.
                 continue
             }
             findings.append(
