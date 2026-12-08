@@ -235,6 +235,12 @@ struct FixtureScan: Sendable {
                 configuration: "A"),
             Module(name: "Twice", directory: "Twice", role: .library, builds: [.twins], configuration: "B"),
         ]
+        modules += [
+            Module(name: "LiteralTypes", directory: "LiteralTypes", role: .executable, builds: [.left, .right]),
+            Module(name: "LiteralDefaults", directory: "LiteralDefaults", role: .library, builds: [.left, .right]),
+            Module(name: "LiteralStage", directory: "LiteralStage", role: .library, builds: [.left, .right]),
+            Module(name: "LiteralClient", directory: "LiteralClient", role: .executable, builds: [.left, .right]),
+        ]
         #if canImport(ObjectiveC)
         modules.append(Module(name: "ObjCTool", directory: "ObjCTool", role: .executable))
         modules.append(Module(name: "LegacyApp", directory: "LegacyApp", role: .mainType))

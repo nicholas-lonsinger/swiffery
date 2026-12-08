@@ -7,8 +7,9 @@ import SourceFacts
 /// Only an import of a first-party Swift module is judged: the scan reads every source file of such a module, so it
 /// knows what the module re-exports. An import of module M is used when the file names something M defines, or
 /// something a module M re-exports with `@_exported import` defines, through first-party modules transitively, or one
-/// of the modules that may declare a type `TypeImports` lists for the file, or the `DefaultDistributedActorSystem` a
-/// distributed actor it declares takes; an extension's members are defined by the module that writes the extension.
+/// of the modules that may declare a type `TypeImports` lists for the file, or something the compiler looks up for
+/// the file's code by a name it does not write; an extension's members are defined by the module that writes the
+/// extension.
 struct ImportUse {
     /// An import, by file and by index in the file's facts.
     struct Site: Hashable {
@@ -201,8 +202,8 @@ private struct Uses {
     /// first, the module of the type it belongs to; a module is defined by itself.
     let definers: [[ModuleID]]
     /// For each file, what its records' occurrences name, and relate them to, outside its imports, the members it
-    /// names where they record nothing, and the actor systems its distributed actors take; none that no module the
-    /// store records defines.
+    /// names where they record nothing, and what the compiler looks up for its code by a name it does not write; none
+    /// that no module the store records defines.
     let used: [Set<Use>]
     /// For each first-party file, the types `TypeImports` lists, by the modules one of which may declare each.
     let typeModules: [Set<Set<ModuleID>>]
@@ -242,7 +243,7 @@ private struct Uses {
                 }
             }
         }
-        for reference in codebase.defaultActorSystems {
+        for reference in codebase.compilerLookups {
             if let file = sources.fileOfRecord[reference.location.record], let use = symbolUses[reference.target] {
                 used[file].insert(use)
             }
