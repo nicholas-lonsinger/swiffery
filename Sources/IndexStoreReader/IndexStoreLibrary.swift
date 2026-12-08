@@ -10,10 +10,9 @@ public struct IndexStoreLibrary: Sendable {
         functions = try IndexStoreFunctions(libraryAt: path)
     }
 
-    /// Loads the library of the toolchain that `swiftc` belongs to, where its `-print-target-info` puts it.
-    ///
-    /// - Parameter swiftc: The compiler to ask; `nil` for the first `swiftc` on `PATH`.
-    public init(swiftc: String? = nil) throws {
-        try self.init(path: Toolchain.indexStoreLibrary(swiftc: swiftc ?? Toolchain.swiftcOnPath()))
+    /// Loads the library of the toolchain the first `swiftc` on `PATH` belongs to, where its `-print-target-info`
+    /// puts it.
+    public init() throws {
+        try self.init(path: Toolchain.indexStoreLibrary())
     }
 }

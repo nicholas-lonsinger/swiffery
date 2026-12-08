@@ -66,7 +66,7 @@ public struct Verdicts: Sendable, Equatable {
     /// what it lists with none, and it would keep no `public` or `open` the report lists; an ignore directive on an
     /// import, or a name an `ignore:parameters` directive lists, when, with the `ignore` and `ignore:all` directives
     /// and no other, the report would list the same with it as without it.
-    public var findings: [Finding] {
+    public func findings() -> [Finding] {
         let declarations = DeclarationValues(self.declarations, rules: declarationRules, given: compiledClauses)
         let sections = declarations.sections(raisedBy: directives)
         var findings = notes.map(\.finding)
@@ -138,7 +138,7 @@ public struct Verdicts: Sendable, Equatable {
                     : "none of the \(builds) builds has a module named \(names)")
         }
         return Report(
-            findings: findings.filter { finding in !excluded.contains { $0.matches(finding.path) } }, builds: builds)
+            findings: findings().filter { finding in !excluded.contains { $0.matches(finding.path) } }, builds: builds)
     }
 }
 
