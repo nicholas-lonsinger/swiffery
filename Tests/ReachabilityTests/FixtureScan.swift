@@ -487,7 +487,7 @@ struct FixtureScan: Sendable {
 
     /// What `swiftc` needs to import XCTest and Swift Testing and expand Swift Testing's macros, where its toolchain
     /// does not find them by itself: SwiftPM passes the same.
-    private static func testingArguments() throws -> [String] {
+    static func testingArguments() throws -> [String] {
         var arguments: [String] = []
         let plugins = try resourceDirectory().appendingPathComponent("host")
             .appendingPathComponent("plugins").appendingPathComponent("testing")
