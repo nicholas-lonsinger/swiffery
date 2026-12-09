@@ -6,6 +6,8 @@ Everything a report lists is something the index store and the source prove, to 
 
 A false report is a defect at any rate of occurrence. A finding swiffery could prove and does not report is a gap, recorded as an issue.
 
+**The build is the proof of an import.** The import sections list what nothing recorded needs, and a build without the listed imports confirms them. A listed import whose deletion the compiler diagnoses is not a defect, and no rule is added to model how the compiler loads modules or checks interfaces so as to prevent one. A listed import whose deletion builds and changes what the program does is a defect.
+
 ## Fixes and tests
 
 - **An issue is a problem statement, never a spec.** Its suggested fix binds nothing; the PR body records the departure and its evidence.
