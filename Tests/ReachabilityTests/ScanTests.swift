@@ -12,14 +12,14 @@ extension SharedFixture {
     /// `// expect combined:` for one of the left and right builds' verdicts combined; a line can hold several. For a
     /// declaration the section is `unused`, `tests-or-debug` or `undecided`, followed by its kind and quoted name, and
     /// the finding is at the name; for an unused parameter the marker is the finding's subject, `parameter 'name' of
-    /// 'function(label:)'`, and the finding is at the parameter's name; for an import it is `unused-import`, followed
-    /// by `import of` and the quoted module, and the finding is where the line's code starts; for a `public` or `open`
-    /// nothing needs it is `redundant-public`, followed by the finding's subject, the keyword then the declaration's
-    /// kind and quoted name, and the finding is at the line's first such keyword; for a directive it is
-    /// `superfluous-ignore`, `unattached-directive` or `malformed-directive`, written in the directive's own comment
-    /// and followed, for an `ignore:parameters` name it finds, by `parameter` and the quoted name, and the finding is
-    /// the comment. A declaration without a marker is expected to be used, a parameter its body does not use exempt, an
-    /// import used or not judged, and a `public` or `open` needed or not judged.
+    /// 'function(label:)'`, and the finding is at the parameter's name; for an import it is `unused-import` or
+    /// `undecided-import`, followed by `import of` and the quoted module, and the finding is where the line's code
+    /// starts; for a `public` or `open` nothing needs it is `redundant-public`, followed by the finding's subject, the
+    /// keyword then the declaration's kind and quoted name, and the finding is at the line's first such keyword; for a
+    /// directive it is `superfluous-ignore`, `unattached-directive` or `malformed-directive`, written in the
+    /// directive's own comment and followed, for an `ignore:parameters` name it finds, by `parameter` and the quoted
+    /// name, and the finding is the comment. A declaration without a marker is expected to be used, a parameter its
+    /// body does not use exempt, an import used or not judged, and a `public` or `open` needed or not judged.
     ///
     /// A resource file in a format with `//` comments marks a line its reader rejects with `// expect:
     /// unreadable-resource`, the finding's subject being the reader's message, and a class name no declaration can be
@@ -104,6 +104,9 @@ extension SharedFixture {
                         section("Swift files this build did not compile", .uncompiledFile),
                         section("Unused parameters", .unusedParameter),
                         section("Unused imports", .unusedImport),
+                        section(
+                            "Undecided imports, as their files hold code whose needs the store does not show",
+                            .undecidedImport),
                         section("Redundant public and open", .redundantPublic),
                         section("Superfluous ignores", .superfluousIgnore),
                         section("Unattached directives", .unattachedDirective),
@@ -350,6 +353,7 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
             case "unreadable-resource": kind = .unreadableResource
             case "unresolved-class-name": kind = .unresolvedClassName
             case "unused-import": kind = .unusedImport
+            case "undecided-import": kind = .undecidedImport
             case "redundant-public": kind = .redundantPublic
             default:
                 Issue.record("a marker with an unknown section at \(location)")
@@ -359,7 +363,7 @@ private func markedFindings(path: String, contents: Data, label: String) throws 
             let subject: String
             let column: String.Index
             switch kind {
-            case .unusedImport:
+            case .unusedImport, .undecidedImport:
                 subject = String(
                     try #require(words.last.flatMap { words.count == 2 ? $0 : nil }, "no subject at \(location)"))
                 column = try #require(line.firstIndex { !$0.isWhitespace }, "no import at \(location)")

@@ -1,6 +1,6 @@
-import Almanac
+import Almanac // expect: undecided-import import of 'Almanac'
 import AlmanacExtras
-import Catalog
+import Catalog // expect: undecided-import import of 'Catalog'
 
 // `rawValue` is `Almanac`'s `Season`'s, which `Lens`'s `@dynamicMemberLookup` subscript reaches; the store records the
 // subscript at the `.` and nothing at `rawValue`.

@@ -2,7 +2,7 @@
 
 swiffery finds unused code in Swift projects, on macOS, Linux and Windows. It reads what a build recorded in its index store, with the source files that build compiled, and reports what nothing needs.
 
-A report is meant to be acted on without checking each line. Everything it lists as unused can be deleted together, every import it lists can be deleted, and every `public` or `open` it lists can be lowered, and the builds it read still compile. Where the store and the source cannot show that, swiffery reports nothing, or lists the declaration as undecided.
+A report is meant to be acted on without checking each line. Everything it lists as unused can be deleted together, every import it lists as unused can be deleted, and every `public` or `open` it lists can be lowered, and the builds it read still compile. Where the store and the source cannot show that, swiffery reports nothing, or lists the declaration or the import as undecided.
 
 ## What it reports
 
@@ -11,6 +11,7 @@ A report is meant to be acted on without checking each line. Everything it lists
 - Swift files under the root that no build compiled.
 - Parameters a function's body does not use.
 - Imports of the project's own modules that a file does not need.
+- Imports of the project's own modules it cannot decide, because the file holds code whose needs the store does not show.
 - `public` and `open` keywords that nothing outside the module needs.
 - Classes named in `.sdef`, `.plist`, `.xcconfig` and `.pbxproj` files that match no declaration.
 - Its own `// swiffery:` comments that change nothing or are malformed.

@@ -1,5 +1,5 @@
 import AlmanacExtras
-import Catalog
+import Catalog // expect: undecided-import import of 'Catalog'
 
 // The store does not show the superclasses of `ManagedBuffer`, an extension of which could declare a conformance whose
 // members the compiler synthesizes.

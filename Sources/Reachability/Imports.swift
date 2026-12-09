@@ -28,7 +28,43 @@ struct ImportUse {
         /// The file holds code no compilation compiled, in these clauses, which could use the module; but for that
         /// code, the import is unused.
         case undecided(by: Set<ClauseID>)
+        /// The file's code may need it for what the store does not show, as the reason says, which is one the report
+        /// lists, and nothing else holds it back: nothing the store records needs it, no module it provides declares
+        /// an operator, a precedence group or a type in an extension of another module's type, or re-exports a module
+        /// the scan cannot read that the file does not import, and deleting it together with every import the scan
+        /// reports or lists, those of verdicts `unused`, `undecided` and this, unloads no module from any compilation.
+        case unshown(FileReason)
         case notJudged(Reason)
+    }
+
+    /// What in a file's code may need any of its imports where the store does not show it, in a clause a compilation
+    /// compiled or not.
+    enum FileReason: Hashable {
+        /// The file declares an `@main` type, whose `main()` can come from a protocol extension the store records
+        /// no use of: deleting an import can leave the file compiling with another module's `main()`.
+        case entryPoint
+        /// The file names a member where the store records no occurrence, as it records none of the members the
+        /// compiler synthesizes, on a value whose type the source does not write, on a type the store records nothing
+        /// of, or of a class the store does not show every superclass of: the store does not show which module the
+        /// member comes from.
+        case unrecordedMember
+        /// The file declares something whose type's modules the compiler requires it to import, and the store records
+        /// no type of it, as `RequiredImports` lists.
+        case unrecordedType
+        /// The file names a declaration of a module that none of the file's imports names, as a cross-import overlay
+        /// is: the store does not show which imports load that module, so the scan cannot tell whether deleting the
+        /// file's imports would stop it being loaded.
+        case unseenLoad
+
+        /// Whether the report lists an import this holds back: where all that is open is what the file's own code
+        /// needs, which deleting the import and building answers; not where a build that succeeds without the import
+        /// may behave differently, or where the store does not show whether deleting the imports would unload a module.
+        var isListed: Bool {
+            switch self {
+            case .unrecordedMember, .unrecordedType: true
+            case .entryPoint, .unseenLoad: false
+            }
+        }
     }
 
     enum Reason: Hashable {
@@ -41,20 +77,6 @@ struct ImportUse {
         case ownModule
         /// `@preconcurrency`, which can be needed for a diagnostic about a type the file uses without naming it.
         case preconcurrency
-        /// The file declares an `@main` type, whose `main()` can come from a protocol extension the store records
-        /// no use of.
-        case entryPoint
-        /// The file names a member where the store records no occurrence, as it records none of the members the
-        /// compiler synthesizes, on a value whose type the source does not write, on a type the store records nothing
-        /// of, or of a class the store does not show every superclass of: the store does not show which module the
-        /// member comes from.
-        case unrecordedMember
-        /// The file declares something whose type's modules the compiler requires it to import, and the store records
-        /// no type of it, as `RequiredImports` lists.
-        case unrecordedType
-        /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
-        /// cross-import overlay is: the store does not show which of the file's imports brings it.
-        case unseenLoad
         /// The module or one it re-exports defines a type inside an extension of a type it does not define, so the
         /// store attributes the type's synthesized members to the extended type's module.
         case nestedType
@@ -63,9 +85,11 @@ struct ImportUse {
         case operatorDeclaration
         /// The module re-exports a module the scan cannot read, which the file does not import itself.
         case opaqueReexport
-        /// Deleting it, with the other unused imports, unloads a module from a compilation that loads it: code can use
-        /// a loaded module's extension members and conformances without importing it, and the store does not record
-        /// that it does.
+        /// The file's code may need it for what the store does not show, for a reason the report does not list.
+        case unlisted(FileReason)
+        /// Deleting it, with the other imports the scan reports or, for one it would list, lists, unloads a module
+        /// from a compilation that loads it: code can use a loaded module's extension members and conformances
+        /// without importing it, and the store does not record that it does.
         case keepsModuleLoaded
     }
 
@@ -98,52 +122,56 @@ struct ImportUse {
                     verdict == .unused && !uncompiledCode.isEmpty ? .undecided(by: uncompiledCode) : verdict
             }
         }
-        // The imports a scan reports go all at once, and those it would report but for uncompiled code go with them;
-        // marking against both sets at once would hold back a reported import for one that is not reported.
-        var unused = Set(verdicts.filter { $0.value == .unused }.keys)
-        for site in loading.loaders(toKeep: unused) {
-            verdicts[site] = .notJudged(.keepsModuleLoaded)
-            unused.remove(site)
-        }
-        let undecided = Set(
-            verdicts.filter {
-                if case .undecided = $0.value { true } else { false }
-            }.keys)
-        for site in loading.loaders(toKeep: unused.union(undecided)) where undecided.contains(site) {
-            verdicts[site] = .notJudged(.keepsModuleLoaded)
+        // The imports a scan reports go all at once; those it would report but for uncompiled code go with them, and
+        // those it lists as undecided with both. Marking a tier against a later one at once would hold back an import
+        // for one the scan does not report, or does not list.
+        let tiers: [(Verdict) -> Bool] = [
+            { $0 == .unused },
+            { if case .undecided = $0 { true } else { false } },
+            { if case .unshown = $0 { true } else { false } },
+        ]
+        var deleted = Set<Site>()
+        for isInTier in tiers {
+            let tier = Set(verdicts.filter { isInTier($0.value) }.keys)
+            deleted.formUnion(tier)
+            for site in loading.loaders(toKeep: deleted) where tier.contains(site) {
+                verdicts[site] = .notJudged(.keepsModuleLoaded)
+                deleted.remove(site)
+            }
         }
         self.verdicts = verdicts
     }
 
     /// Why no first-party import of a file is reported, whatever it imports: what the file's compiled code writes that
-    /// the store records no use of could need any.
+    /// the store records no use of could need any. Of several, one the report does not list.
     private static func fileReason(
         _ file: FileID, _ codebase: Codebase, _ sources: Sources, _ uses: Uses, _ modules: Modules,
         _ loading: Loading
-    ) -> Reason? {
-        let facts = codebase.files[file]
-        if facts.declarations.contains(where: { $0.attributes.contains { $0.name == "main" } }) {
-            return .entryPoint
-        }
-        if uses.hasUnrecordedMember[file] {
-            return .unrecordedMember
-        }
-        if uses.hasUnrecordedType[file] {
-            return .unrecordedType
-        }
+    ) -> FileReason? {
+        let reasons = [
+            codebase.files[file].declarations.contains(where: { $0.attributes.contains { $0.name == "main" } })
+                ? FileReason.entryPoint : nil,
+            uses.hasUnrecordedMember[file] ? .unrecordedMember : nil,
+            uses.hasUnrecordedType[file] ? .unrecordedType : nil,
+            hasUnseenLoad(file, sources, uses, modules, loading) ? .unseenLoad : nil,
+        ].compactMap(\.self)
+        return reasons.first { !$0.isListed } ?? reasons.first
+    }
+
+    /// Whether the file names a declaration of a module that no import the scan reads loads into its compilations.
+    private static func hasUnseenLoad(
+        _ file: FileID, _ sources: Sources, _ uses: Uses, _ modules: Modules, _ loading: Loading
+    ) -> Bool {
         // Without `MemberImportVisibility` a member is visible wherever its module is loaded; any other declaration is
         // visible only where an import provides it.
         let loadable = loading.loadable(by: file)
         let provided = Set(sources.modules[file].map { modules.model.modules[$0] })
             .union(loading.importedModules[file].joined().flatMap(modules.provided(byName:)))
-        if uses.used[file].contains(where: { use in
+        return uses.used[file].contains { use in
             let seen = use.isMember ? loadable : provided
             return modules.read.isSuperset(of: use.definers)
                 && !use.definers.contains { seen.contains(modules.model.modules[$0]) }
-        }) {
-            return .unseenLoad
         }
-        return nil
     }
 }
 
@@ -358,10 +386,13 @@ private struct Modules {
         return Set(provided(by: module).map { model.modules[$0] }).union(reexports[module].opaque)
     }
 
+    /// What the store and the sources show of an import: what the file uses and what the module provides decide it
+    /// before the file's code whose needs the store does not show, which holds back only an import nothing else does.
+    ///
     /// - Parameter loading: The modules the store records the import to load; none if no record compiled it.
     func verdict(
-        on imported: Import, loading: Set<String>, in file: FileID, fileReason: ImportUse.Reason?, _ sources: Sources,
-        _ uses: Uses
+        on imported: Import, loading: Set<String>, in file: FileID, fileReason: ImportUse.FileReason?,
+        _ sources: Sources, _ uses: Uses
     ) -> ImportUse.Verdict {
         guard !loading.isEmpty else {
             return .notJudged(.notCompiled)
@@ -385,9 +416,6 @@ private struct Modules {
         {
             return .used
         }
-        if let fileReason {
-            return .notJudged(fileReason)
-        }
         if !provided.isDisjoint(with: nestingTypes) {
             return .notJudged(.nestedType)
         }
@@ -405,7 +433,13 @@ private struct Modules {
                 covering.contains { importedModules[file][$0].contains(name) }
             }
         }
-        return covered ? .unused : .notJudged(.opaqueReexport)
+        guard covered else {
+            return .notJudged(.opaqueReexport)
+        }
+        guard let fileReason else {
+            return .unused
+        }
+        return fileReason.isListed ? .unshown(fileReason) : .notJudged(.unlisted(fileReason))
     }
 }
 

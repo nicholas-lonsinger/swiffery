@@ -1,4 +1,4 @@
-import Atlas
+import Atlas // expect: undecided-import import of 'Atlas'
 import AtlasMaking
 
 // `Optional` is written, its argument inferred: the store records no local variable's type.

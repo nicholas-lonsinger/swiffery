@@ -1,4 +1,4 @@
-import Catalog
+import Catalog // expect: undecided-import import of 'Catalog'
 import CatalogExtras
 
 let conditionalPair: (rawValue: String, count: Int) = ("a", 1) // expect: unused global variable 'conditionalPair'

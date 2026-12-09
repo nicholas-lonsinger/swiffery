@@ -1,4 +1,4 @@
-import Atlas
+import Atlas // expect: undecided-import import of 'Atlas'
 import AtlasMaking
 
 // The initial value of a `@frozen` type's property is inlined code.

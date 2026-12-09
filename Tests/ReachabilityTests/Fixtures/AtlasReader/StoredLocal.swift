@@ -1,4 +1,4 @@
-import Atlas
+import Atlas // expect: undecided-import import of 'Atlas'
 import AtlasMaking
 
 // The store records nothing of a local struct's property; with `Atlas`, it needs the import.

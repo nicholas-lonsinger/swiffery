@@ -219,8 +219,8 @@ struct UnusedParameters {
     /// undecided, with what the report would call it were the function used and that code not there. An unread
     /// parameter of a function that is not used is none of these, as nothing this build compiles needs it or would
     /// report it.
-    func verdicts(used: (SymbolID) -> Bool, ignores: [Ignore]) -> [PathPosition: Need] {
-        var verdicts: [PathPosition: Need] = [:]
+    func verdicts(used: (SymbolID) -> Bool, ignores: [Ignore]) -> [PathPosition: ParameterNeed] {
+        var verdicts: [PathPosition: ParameterNeed] = [:]
         for (file, position) in read {
             verdicts[place(file, position)] = .needed
         }
@@ -248,8 +248,8 @@ struct UnusedParameters {
     ///
     /// A name is judged when the directive is on declarations none of whose parameters is ever judged, or on a
     /// function the scan uses, as `used` tells; a name whose functions are unused is not, as their parameters are not.
-    func nameRaises(used: (SymbolID) -> Bool) -> [IgnoreSite: [PathPosition: Need]] {
-        var raises: [IgnoreSite: [PathPosition: Need]] = [:]
+    func nameRaises(used: (SymbolID) -> Bool) -> [IgnoreSite: [PathPosition: ParameterNeed]] {
+        var raises: [IgnoreSite: [PathPosition: ParameterNeed]] = [:]
         for (file, facts) in codebase.files.enumerated() {
             for directive in facts.directives {
                 guard case .parameters(let names, let declarations) = directive.effect else {
@@ -266,7 +266,7 @@ struct UnusedParameters {
                     let site = IgnoreSite(
                         place: place(file, directive.position), subject: "parameter '\(name)' in \(directive.text)")
                     raises[site] = Dictionary(
-                        uniqueKeysWithValues: named.map { (place(file, $0.parameter.position), Need.notJudged) })
+                        uniqueKeysWithValues: named.map { (place(file, $0.parameter.position), .notJudged) })
                 }
             }
         }
