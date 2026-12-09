@@ -51,14 +51,14 @@ struct ImportUse {
         /// The file declares something whose type's modules the compiler requires it to import, and the store records
         /// no type of it, as `RequiredImports` lists.
         case unrecordedType
-        /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
-        /// cross-import overlay is: the store records a use that one of the file's imports brings, and does not show
-        /// which.
+        /// The file names a declaration of a module that none of the file's imports names, as a cross-import overlay
+        /// is: the store does not show which imports load that module, so the scan cannot tell whether deleting the
+        /// file's imports would stop it being loaded.
         case unseenLoad
 
         /// Whether the report lists an import this holds back: where all that is open is what the file's own code
         /// needs, which deleting the import and building answers; not where a build that succeeds without the import
-        /// may behave differently, or where a use the store records needs one of the file's imports.
+        /// may behave differently, or where the store does not show whether deleting the imports would unload a module.
         var isListed: Bool {
             switch self {
             case .unrecordedMember, .unrecordedType: true
