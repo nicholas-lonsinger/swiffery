@@ -115,9 +115,9 @@ extension Verdicts {
     }
 }
 
-extension Dictionary where Value == Need {
+extension Dictionary {
     /// What these needs are where they are above `unraised`'s.
-    fileprivate func raised(over unraised: [Key: Need]) -> [Key: Need] {
+    fileprivate func raised<Unshown>(over unraised: Self) -> Self where Value == Need<Unshown> {
         filter { unraised[$0.key] != $0.value }
     }
 }
@@ -217,14 +217,16 @@ private struct Listing {
     /// compilation compiled is undecided, and one it would but for code of its file whose needs it does not show is
     /// unshown, unless one of `ignores` covers it, which makes it needed; one it judges used is needed; any other it
     /// does not judge.
-    func importVerdicts(_ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore]) -> [PathPosition: Need] {
+    func importVerdicts(
+        _ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore]
+    ) -> [PathPosition: ImportNeed] {
         let ignores = Dictionary(grouping: ignores, by: \.file)
-        var needs: [PathPosition: Need] = [:]
+        var needs: [PathPosition: ImportNeed] = [:]
         for (site, verdict) in verdicts {
             let imported = codebase.files[site.file].imports[site.index]
             let isIgnored = ignores[site.file]?.contains(where: { $0.covers(imported.range.lowerBound) }) == true
             let subject = "import of '\(imported.path[0])'"
-            let need: Need
+            let need: ImportNeed
             switch verdict {
             case .notJudged(.notCompiled):
                 continue
@@ -237,7 +239,7 @@ private struct Listing {
             case .undecided(let clauses):
                 need = .undecided(subject: subject, by: Set(clauses.map(codebase.place(of:))))
             case .unshown:
-                need = .unshown(subject)
+                need = .unshown(subject, UnshownImport())
             case .reexport, .notJudged:
                 need = .notJudged
             }
@@ -248,8 +250,10 @@ private struct Listing {
 
     /// For each ignore directive on an import this store compiled, what it raises of what the store shows: the import
     /// is needed.
-    func importDirectiveRaises(_ verdicts: [ImportUse.Site: ImportUse.Verdict]) -> [IgnoreSite: [PathPosition: Need]] {
-        var raises: [IgnoreSite: [PathPosition: Need]] = [:]
+    func importDirectiveRaises(
+        _ verdicts: [ImportUse.Site: ImportUse.Verdict]
+    ) -> [IgnoreSite: [PathPosition: ImportNeed]] {
+        var raises: [IgnoreSite: [PathPosition: ImportNeed]] = [:]
         for (file, facts) in codebase.files.enumerated() {
             for directive in facts.directives {
                 guard case .import(let index) = directive.effect else {

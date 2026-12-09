@@ -84,14 +84,15 @@ public struct Verdicts: Sendable, Equatable {
         let ignoredNeeds = needs.joined(with: directives.needs)
         let reported = exempted.values.reduce(ignoredNeeds) { $0.joined(with: $1) }
         for (place, need) in reported.parameters {
-            if case .unneeded(let subject) = need.listing(given: compiledClauses) {
-                findings.append(Finding(.unusedParameter, at: place, subject: subject))
+            switch need.listing(given: compiledClauses) {
+            case .unneeded(let subject): findings.append(Finding(.unusedParameter, at: place, subject: subject))
+            case nil: break
             }
         }
         for (place, need) in reported.imports {
             switch need.listing(given: compiledClauses) {
             case .unneeded(let subject): findings.append(Finding(.unusedImport, at: place, subject: subject))
-            case .unshown(let subject): findings.append(Finding(.undecidedImport, at: place, subject: subject))
+            case .unshown(let subject, _): findings.append(Finding(.undecidedImport, at: place, subject: subject))
             case nil: break
             }
         }
@@ -114,13 +115,14 @@ public struct Verdicts: Sendable, Equatable {
 
     /// Whether `raised` changes what the report lists of `needs`.
     private func changes(_ needs: Needs, raisedBy raised: Needs) -> Bool {
-        [(needs.parameters, raised.parameters), (needs.imports, raised.imports)].contains { needs, raised in
+        func changes<Unshown>(_ needs: [PathPosition: Need<Unshown>], _ raised: [PathPosition: Need<Unshown>]) -> Bool {
             raised.contains { place, need in
                 let unraised = needs[place]
                 return unraised?.listing(given: compiledClauses)
                     != (unraised?.joined(with: need) ?? need).listing(given: compiledClauses)
             }
         }
+        return changes(needs.parameters, raised.parameters) || changes(needs.imports, raised.imports)
     }
 
     /// The report of one build, less the findings in files `excluded` matches.
@@ -405,8 +407,8 @@ struct Raises: Joinable, Hashable, Sendable {
 /// What builds show, or directives raise, of what each named parameter of a function whose parameters a build judged,
 /// at its name, and each import of a first-party file a build compiled, at its first token, needs.
 struct Needs: Joinable, Hashable, Sendable {
-    var parameters: [PathPosition: Need] = [:]
-    var imports: [PathPosition: Need] = [:]
+    var parameters: [PathPosition: ParameterNeed] = [:]
+    var imports: [PathPosition: ImportNeed] = [:]
 
     func joined(with other: Needs) -> Needs {
         Needs(parameters: parameters.joined(with: other.parameters), imports: imports.joined(with: other.imports))
@@ -481,8 +483,16 @@ struct DeclarationValues {
     }
 }
 
-/// Whether a parameter or an import can go, by what a build compiled.
-enum Need: Joinable, Hashable, Sendable {
+/// What a parameter needs, which is never unshown: nothing but its function's body can need it.
+typealias ParameterNeed = Need<Never>
+/// What an import needs.
+typealias ImportNeed = Need<UnshownImport>
+
+/// That code in an import's file may need it for what the build's store does not show.
+struct UnshownImport: Hashable, Sendable {}
+
+/// Whether a parameter or an import can go, by what a build compiled; `Unshown` is `Never` where it cannot be unshown.
+enum Need<Unshown: Hashable & Sendable>: Joinable, Hashable, Sendable {
     /// Nothing the build compiled needs it: the report lists it, as its subject says, as `import of 'Library'`.
     case unneeded(String)
     /// Only code in clauses the build did not compile, which start at `by`, may need it: until a build compiles them,
@@ -491,7 +501,7 @@ enum Need: Joinable, Hashable, Sendable {
     case undecided(subject: String?, by: Set<PathPosition>)
     /// Nothing the build records needs it, and code in its file may need it for what the build's store does not show:
     /// it is a veto, and the report lists it as undecided, as its subject says.
-    case unshown(String)
+    case unshown(String, Unshown)
     /// The code the build compiled shows that it cannot judge it.
     case notJudged
     case needed
@@ -501,7 +511,7 @@ enum Need: Joinable, Hashable, Sendable {
         /// In the section of what can go.
         case unneeded(String)
         /// In the section of what the builds cannot show needed or not.
-        case unshown(String)
+        case unshown(String, Unshown)
     }
 
     func joined(with other: Need) -> Need {
@@ -513,8 +523,8 @@ enum Need: Joinable, Hashable, Sendable {
             return .needed
         case (.notJudged, _), (_, .notJudged):
             return .notJudged
-        case (.unshown(let first), let other), (let other, .unshown(let first)):
-            return .unshown(either(first, other.subject)!)
+        case (.unshown(let first, let unshown), let other), (let other, .unshown(let first, let unshown)):
+            return .unshown(either(first, other.subject)!, unshown)
         case (.unneeded(let first), .unneeded(let second)):
             return .unneeded(min(first, second))
         case (.unneeded(let first), .undecided(let second, let clauses)),
@@ -528,7 +538,7 @@ enum Need: Joinable, Hashable, Sendable {
     /// What a finding calls it, where a build would list it.
     private var subject: String? {
         switch self {
-        case .unneeded(let subject), .unshown(let subject): subject
+        case .unneeded(let subject), .unshown(let subject, _): subject
         case .undecided(let subject, _): subject
         case .notJudged, .needed: nil
         }
@@ -540,7 +550,7 @@ enum Need: Joinable, Hashable, Sendable {
         case .unneeded(let subject): .unneeded(subject)
         case .undecided(let subject, let clauses):
             clauses.areCompiled(in: compiled) ? subject.map(Listing.unneeded) : nil
-        case .unshown(let subject): .unshown(subject)
+        case .unshown(let subject, let unshown): .unshown(subject, unshown)
         case .notJudged, .needed: nil
         }
     }

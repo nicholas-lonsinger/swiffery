@@ -20,10 +20,14 @@ extension Verdicts {
             + DeclarationVerdict.Use.allCases.map {
                 .listed($0, mayUse: [place()], mayUseInTestsOrDebugCode: [place()], subject: "s", within: [place()])
             }
-        let needs: [Need] = [
-            .unneeded("s"), .undecided(subject: "s", by: [place()]), .undecided(subject: nil, by: [place()]),
-            .unshown("s"), .notJudged, .needed,
-        ]
+        func needs<Unshown>(unshown: [Unshown]) -> [Need<Unshown>] {
+            [
+                .unneeded("s"), .undecided(subject: "s", by: [place()]), .undecided(subject: nil, by: [place()]),
+                .notJudged, .needed,
+            ] + unshown.map { .unshown("s", $0) }
+        }
+        let parameterNeeds = needs(unshown: [Never]())
+        let importNeeds = needs(unshown: [UnshownImport()])
         let keywords = [place(), place()]
         let publicKeywords = PublicKeywords(
             judged: Dictionary(
@@ -41,8 +45,8 @@ extension Verdicts {
         }
         func everyNeed() -> Needs {
             Needs(
-                parameters: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }),
-                imports: Dictionary(uniqueKeysWithValues: needs.map { (place(), $0) }))
+                parameters: Dictionary(uniqueKeysWithValues: parameterNeeds.map { (place(), $0) }),
+                imports: Dictionary(uniqueKeysWithValues: importNeeds.map { (place(), $0) }))
         }
         func raises() -> Raises {
             func values() -> [PathPosition: Aliveness<PathPosition>] {
@@ -216,7 +220,7 @@ private struct VerdictFile: Codable {
     var compiledClauses: Distinct<At>
     var declarations: Declarations
     var parameters: NeedList
-    var imports: NeedList
+    var imports: ImportNeedList
     var directives: Raised
     var ignored: [IgnoreRaises]
     var exempted: [Exempted]
@@ -302,13 +306,31 @@ private struct VerdictFile: Codable {
         var mayUseInTestsOrDebugCode: Distinct<At>
     }
 
-    /// What each parameter, or each import, needs.
-    struct NeedList: Codable {
+    /// What each parameter needs.
+    struct NeedList: NeedListing {
+        var needed: [At] = []
+        var notJudged: [At] = []
+        var unneeded: [Subject] = []
+        var undecided: [Undecided] = []
+
+        var unshownNeeds: [(Subject, Never)] {
+            get { [] }
+            set {}
+        }
+    }
+
+    /// What each import needs.
+    struct ImportNeedList: NeedListing {
         var needed: [At] = []
         var notJudged: [At] = []
         var unneeded: [Subject] = []
         var undecided: [Undecided] = []
         var unshown: [Subject] = []
+
+        var unshownNeeds: [(Subject, UnshownImport)] {
+            get { unshown.map { ($0, UnshownImport()) } }
+            set { unshown = newValue.map(\.0) }
+        }
     }
 
     struct Undecided: Codable {
@@ -322,7 +344,7 @@ private struct VerdictFile: Codable {
         var shipping: Values
         var anywhere: Values
         var parameters: NeedList
-        var imports: NeedList
+        var imports: ImportNeedList
     }
 
     /// How alive places are, but those dead.
@@ -348,7 +370,7 @@ private struct VerdictFile: Codable {
         var at: At
         var subject: String
         var parameters: NeedList
-        var imports: NeedList
+        var imports: ImportNeedList
     }
 
     /// Keywords and the rules over them; each keyword is named by its index in `keeping.places`.
@@ -445,13 +467,17 @@ private struct VerdictFile: Codable {
         }
         named.formUnion((Array(verdicts.ignored.keys) + verdicts.exempted.keys).map(\.place.path))
         let raisedNeeds = [verdicts.directives.needs] + verdicts.ignored.values.map(\.needs) + verdicts.exempted.values
-        for needs in ([verdicts.needs] + raisedNeeds).flatMap({ [$0.parameters, $0.imports] }) {
+        func name<Unshown>(_ needs: [PathPosition: Need<Unshown>]) {
             for (place, need) in needs {
                 named.insert(place.path)
                 if case .undecided(_, let clauses) = need {
                     named.formUnion(clauses.map(\.path))
                 }
             }
+        }
+        for needs in [verdicts.needs] + raisedNeeds {
+            name(needs.parameters)
+            name(needs.imports)
         }
         for (place, keyword) in verdicts.publicKeywords.judged {
             named.insert(place.path)
@@ -481,8 +507,8 @@ private struct VerdictFile: Codable {
         func sorted(_ places: some Sequence<PathPosition>) -> Distinct<At> {
             Distinct(Set(places.lazy.map(at)))
         }
-        func needs(_ needs: [PathPosition: Need]) -> NeedList {
-            var result = NeedList()
+        func needs<List: NeedListing>(_ needs: [PathPosition: Need<List.Unshown>]) -> List {
+            var result = List()
             for (place, need) in needs.sorted(by: { $0.key < $1.key }) {
                 switch need {
                 case .needed: result.needed.append(at(place))
@@ -490,7 +516,8 @@ private struct VerdictFile: Codable {
                 case .unneeded(let subject): result.unneeded.append(Subject(at: at(place), subject: subject))
                 case .undecided(let subject, let clauses):
                     result.undecided.append(Undecided(at: at(place), by: NonEmpty(sorted(clauses))!, subject: subject))
-                case .unshown(let subject): result.unshown.append(Subject(at: at(place), subject: subject))
+                case .unshown(let subject, let unshown):
+                    result.unshownNeeds.append((Subject(at: at(place), subject: subject), unshown))
                 }
             }
             return result
@@ -605,8 +632,8 @@ private struct VerdictFile: Codable {
                 throw MalformedVerdicts(reason: "two verdicts on \(key)")
             }
         }
-        func needs(_ written: NeedList) throws -> [PathPosition: Need] {
-            var needs: [PathPosition: Need] = [:]
+        func needs<List: NeedListing>(_ written: List) throws -> [PathPosition: Need<List.Unshown>] {
+            var needs: [PathPosition: Need<List.Unshown>] = [:]
             for at in written.needed {
                 try insert(.needed, at: try place(at), into: &needs)
             }
@@ -621,8 +648,8 @@ private struct VerdictFile: Codable {
                     .undecided(subject: undecided.subject, by: try places(undecided.by.distinct)),
                     at: try place(undecided.at), into: &needs)
             }
-            for unshown in written.unshown {
-                try insert(.unshown(unshown.subject), at: try place(unshown.at), into: &needs)
+            for (unshown, mark) in written.unshownNeeds {
+                try insert(.unshown(unshown.subject, mark), at: try place(unshown.at), into: &needs)
             }
             return needs
         }
@@ -723,6 +750,20 @@ private struct VerdictFile: Codable {
             notes: Set(notes), testModules: testModules,
             uncompiledSwiftFiles: Set(try uncompiledSwiftFiles.elements.map(path)))
     }
+}
+
+/// What each parameter, or each import, needs, as a file holds it.
+private protocol NeedListing: Codable {
+    /// What an unshown need holds: `Never` where none can be unshown.
+    associatedtype Unshown: Hashable & Sendable
+
+    init()
+    var needed: [VerdictFile.At] { get set }
+    var notJudged: [VerdictFile.At] { get set }
+    var unneeded: [VerdictFile.Subject] { get set }
+    var undecided: [VerdictFile.Undecided] { get set }
+    /// The unshown needs, each with what it holds.
+    var unshownNeeds: [(VerdictFile.Subject, Unshown)] { get set }
 }
 
 fileprivate extension VerdictFile.Keeping {
