@@ -439,22 +439,31 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
         }
         return sections
     }
-    // What the report lists of a parameter or an import at `place`, from the needs every build shows of it.
-    func reported(_ needs: [Need]) -> String? {
+    // What the report lists of a parameter or an import at `place`, from the needs every build shows of it: unneeded
+    // when no build needs it, judges it not, or cannot show its need, and every clause that may need it is compiled;
+    // unshown when no build needs it or judges it not, and one cannot show its need.
+    func reported(_ needs: [Need]) -> (isUnshown: Bool, subject: String)? {
         var subjects: [String] = []
         var mayNeed = Set<PathPosition>()
-        for case .unneeded(let subject) in needs {
-            subjects.append(subject)
+        var isUnshown = false
+        for need in needs {
+            switch need {
+            case .needed, .notJudged:
+                return nil
+            case .unneeded(let subject):
+                subjects.append(subject)
+            case .undecided(let subject, let clauses):
+                subjects += subject.map { [$0] } ?? []
+                mayNeed.formUnion(clauses)
+            case .unshown(let subject):
+                subjects.append(subject)
+                isUnshown = true
+            }
         }
-        for case .undecided(let subject, let clauses) in needs {
-            subjects += subject.map { [$0] } ?? []
-            mayNeed.formUnion(clauses)
-        }
-        let isVetoed = needs.contains { $0 == .needed || $0 == .notJudged }
-        return !isVetoed && mayNeed.isSubset(of: compiled) ? subjects.min() : nil
+        return isUnshown || mayNeed.isSubset(of: compiled) ? subjects.min().map { (isUnshown, $0) } : nil
     }
-    let needKinds: [(Finding.Kind, KeyPath<Needs, [PathPosition: Need]>)] = [
-        (.unusedParameter, \.parameters), (.unusedImport, \.imports),
+    let needKinds: [(unneeded: Finding.Kind, unshown: Finding.Kind, KeyPath<Needs, [PathPosition: Need]>)] = [
+        (.unusedParameter, .unusedParameter, \.parameters), (.unusedImport, .undecidedImport, \.imports),
     ]
     // What every build shows at `place` with no directive, and what each of `raises` raises there.
     func needs(
@@ -464,10 +473,11 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     }
     // Whether `raises` change what the report lists of a parameter or an import that `base` raises.
     func changesNeeds(_ raises: [Needs], over base: [Needs]) -> Bool {
-        needKinds.contains { _, kind in
+        needKinds.contains { _, _, kind in
             Set(raises.flatMap { $0[keyPath: kind].keys }).contains { place in
-                reported(needs(at: place, kind, raisedBy: base))
-                    != reported(needs(at: place, kind, raisedBy: base + raises))
+                let unraised = reported(needs(at: place, kind, raisedBy: base))
+                let raised = reported(needs(at: place, kind, raisedBy: base + raises))
+                return unraised?.isUnshown != raised?.isUnshown || unraised?.subject != raised?.subject
             }
         }
     }
@@ -480,10 +490,10 @@ private func expectedFindings(of builds: [GeneratedBuild]) -> [Finding] {
     }
     let ignoredNeeds = builds.map(\.directives.needs)
     let everyDirective = ignoredNeeds + builds.flatMap(\.exempted.values)
-    for (kind, path) in needKinds {
+    for (unneeded, unshown, path) in needKinds {
         for place in Set((builds.map(\.needs) + everyDirective).flatMap { $0[keyPath: path].keys }) {
-            if let subject = reported(needs(at: place, path, raisedBy: everyDirective)) {
-                findings.append(Finding(kind, at: place, subject: subject))
+            if let (isUnshown, subject) = reported(needs(at: place, path, raisedBy: everyDirective)) {
+                findings.append(Finding(isUnshown ? unshown : unneeded, at: place, subject: subject))
             }
         }
     }
@@ -586,15 +596,15 @@ extension SeededGenerator {
             }
             return entries
         }
-        func need(_: PathPosition) -> Need {
-            switch Int.random(in: 0..<5, using: &self) {
+        // A parameter's need, or an import's, which a build can also be unable to show.
+        func need(of subject: String, unshown: Bool) -> Need {
+            switch Int.random(in: 0..<(unshown ? 6 : 5), using: &self) {
             case 0: .needed
             case 1: .notJudged
-            case 2: .unneeded(pick(["parameter 'a' of 'f(a:)'", "import of 'M'"]))
+            case 2: .unneeded(subject)
+            case 5: .unshown(subject)
             default:
-                .undecided(
-                    subject: pick([nil, "parameter 'a' of 'f(a:)'", "import of 'M'"]),
-                    by: some(clauses, most: 2).union([pick(clauses)]))
+                .undecided(subject: pick([nil, subject]), by: some(clauses, most: 2).union([pick(clauses)]))
             }
         }
         let subjects = ["class property 'p'", "static property 'p'", "struct 'S'"]
@@ -616,7 +626,13 @@ extension SeededGenerator {
             pick([.alive, .undecided(by: some(clauses, most: 2).union([pick(clauses)]))])
         }
         func needs() -> Needs {
-            Needs(parameters: entries({ pick(declared) }, need), imports: entries({ pick(declared) }, need))
+            Needs(
+                parameters: entries({ pick(declared) }) { _ in
+                    need(of: pick(["parameter 'a' of 'f(a:)'", "parameter 'b' of 'f(b:)'"]), unshown: false)
+                },
+                imports: entries({ pick(declared) }) { _ in
+                    need(of: pick(["import of 'M'", "import of 'N'"]), unshown: true)
+                })
         }
         func raises() -> Raises {
             Raises(shipping: entries({ pick(ruled) }, value), anywhere: entries({ pick(ruled) }, value), needs: needs())

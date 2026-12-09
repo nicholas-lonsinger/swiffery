@@ -213,9 +213,10 @@ private struct Listing {
         return notes
     }
 
-    /// What the store shows of each import it compiled: one it judges unused is unneeded, and one it would but for
-    /// code no compilation compiled is undecided, unless one of `ignores` covers it, which makes it needed; one it
-    /// judges used is needed; any other it does not judge.
+    /// What the store shows of each import it compiled: one it judges unused is unneeded, one it would but for code no
+    /// compilation compiled is undecided, and one it would but for code of its file whose needs it does not show is
+    /// unshown, unless one of `ignores` covers it, which makes it needed; one it judges used is needed; any other it
+    /// does not judge.
     func importVerdicts(_ verdicts: [ImportUse.Site: ImportUse.Verdict], ignores: [Ignore]) -> [PathPosition: Need] {
         let ignores = Dictionary(grouping: ignores, by: \.file)
         var needs: [PathPosition: Need] = [:]
@@ -229,12 +230,14 @@ private struct Listing {
                 continue
             case .used:
                 need = .needed
-            case .unused where isIgnored, .undecided where isIgnored:
+            case .unused where isIgnored, .undecided where isIgnored, .unshown where isIgnored:
                 need = .needed
             case .unused:
                 need = .unneeded(subject)
             case .undecided(let clauses):
                 need = .undecided(subject: subject, by: Set(clauses.map(codebase.place(of:))))
+            case .unshown:
+                need = .unshown(subject)
             case .reexport, .notJudged:
                 need = .notJudged
             }

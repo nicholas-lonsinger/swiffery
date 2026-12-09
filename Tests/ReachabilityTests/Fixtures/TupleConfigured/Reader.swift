@@ -1,4 +1,4 @@
-import Catalog
+import Catalog // expect: undecided-import import of 'Catalog'
 import CatalogExtras
 import Outside
 

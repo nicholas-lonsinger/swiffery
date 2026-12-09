@@ -79,9 +79,10 @@ extension Swiffery {
             abstract: """
                 Print the first-party declarations nothing uses, those only tests or debug-only code use, those code \
                 the build did not compile may use, the Swift files it did not compile, the parameters function bodies \
-                do not use, the imports of first-party modules files do not need, the public and open nothing outside \
-                a module needs, the swiffery: directives that change nothing or are wrong, and the resource files and \
-                class names in them the scan cannot read.
+                do not use, the imports of first-party modules files do not need, those it cannot decide as their \
+                files hold code whose needs the store does not show, the public and open nothing outside a module \
+                needs, the swiffery: directives that change nothing or are wrong, and the resource files and class \
+                names in them the scan cannot read.
                 """)
 
         @Option(help: "The index store a build wrote.")
@@ -156,9 +157,11 @@ extension Swiffery {
                 A declaration is reported only when a scan that compiled it reports it, no scan shows it used, and no \
                 scan's rules keep it for code that scan compiled, with the rules of every scan applied together; a \
                 parameter or import only when a scan that compiled it reports it and none that compiled it shows it \
-                used or could not judge it. One a scan leaves undecided, or does not judge for code it did not \
-                compile, waits until a scan has compiled that code. A public or open is reported when a scan judged \
-                it and no scan's rules keep it, with the rules of every scan applied together. An ignore directive on \
+                used or could not judge it. A declaration a scan leaves undecided, and a parameter or import it does \
+                not judge only for code it did not compile, waits until a scan has compiled that code. An import is \
+                undecided when a scan lists it so, and each other scan that compiled it lists it so, reports it, or \
+                would but for code it did not compile. A public or open is reported when a scan judged it and no \
+                scan's rules keep it, with the rules of every scan applied together. An ignore directive on \
                 declarations or a file is superfluous when, were it the only directive, every scan's verdicts and \
                 rules applied together would report the same; one on an import, or a name of an ignore:parameters \
                 directive, when with the directives on declarations and files and no other, every scan's verdicts \

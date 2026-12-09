@@ -1,4 +1,4 @@
-import Atlas
+import Atlas // expect: undecided-import import of 'Atlas'
 import AtlasMaking
 
 // A `public` function's default argument is inlined code; the store records no local variable's type.

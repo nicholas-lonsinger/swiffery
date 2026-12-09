@@ -1,5 +1,5 @@
-import AlmanacExtras
-import Catalog
+import AlmanacExtras // expect: undecided-import import of 'AlmanacExtras'
+import Catalog // expect: undecided-import import of 'Catalog'
 
 // The store does not show the superclasses of a class of the standard library, which an extension of could declare a
 // conformance whose members the compiler synthesizes.

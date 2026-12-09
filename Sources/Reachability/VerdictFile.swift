@@ -22,7 +22,7 @@ extension Verdicts {
             }
         let needs: [Need] = [
             .unneeded("s"), .undecided(subject: "s", by: [place()]), .undecided(subject: nil, by: [place()]),
-            .notJudged, .needed,
+            .unshown("s"), .notJudged, .needed,
         ]
         let keywords = [place(), place()]
         let publicKeywords = PublicKeywords(
@@ -308,6 +308,7 @@ private struct VerdictFile: Codable {
         var notJudged: [At] = []
         var unneeded: [Subject] = []
         var undecided: [Undecided] = []
+        var unshown: [Subject] = []
     }
 
     struct Undecided: Codable {
@@ -489,6 +490,7 @@ private struct VerdictFile: Codable {
                 case .unneeded(let subject): result.unneeded.append(Subject(at: at(place), subject: subject))
                 case .undecided(let subject, let clauses):
                     result.undecided.append(Undecided(at: at(place), by: NonEmpty(sorted(clauses))!, subject: subject))
+                case .unshown(let subject): result.unshown.append(Subject(at: at(place), subject: subject))
                 }
             }
             return result
@@ -618,6 +620,9 @@ private struct VerdictFile: Codable {
                 try insert(
                     .undecided(subject: undecided.subject, by: try places(undecided.by.distinct)),
                     at: try place(undecided.at), into: &needs)
+            }
+            for unshown in written.unshown {
+                try insert(.unshown(unshown.subject), at: try place(unshown.at), into: &needs)
             }
             return needs
         }

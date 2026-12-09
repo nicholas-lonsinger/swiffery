@@ -1,4 +1,4 @@
-import CatalogExtras
+import CatalogExtras // expect: undecided-import import of 'CatalogExtras'
 #if NEVER_SET
 import CatalogNesting // swiffery:ignore - for code this build does not compile
 #endif

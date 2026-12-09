@@ -28,19 +28,18 @@ struct ImportUse {
         /// The file holds code no compilation compiled, in these clauses, which could use the module; but for that
         /// code, the import is unused.
         case undecided(by: Set<ClauseID>)
+        /// The file's code may need it for what the store does not show, as the reason says, and nothing else holds it
+        /// back: nothing the store records needs it, no module it provides declares an operator, a precedence group or
+        /// a type in an extension of another module's type, or re-exports a module the scan cannot read that the file
+        /// does not import, and deleting it with every other import of these verdicts, `unused` or `undecided` unloads
+        /// no module from any compilation.
+        case unshown(FileReason)
         case notJudged(Reason)
     }
 
-    enum Reason: Hashable {
-        /// A system, package or Clang module, or one compiled with a Clang module of its own name or a bridging
-        /// header: the scan cannot read all it declares and re-exports.
-        case notFirstParty
-        /// The store records no compilation of the import: it is in a clause no compilation compiled.
-        case notCompiled
-        /// The file's own module, which the compiler ignores.
-        case ownModule
-        /// `@preconcurrency`, which can be needed for a diagnostic about a type the file uses without naming it.
-        case preconcurrency
+    /// What in a file's code may need any of its imports where the store does not show it, in a clause a compilation
+    /// compiled or not.
+    enum FileReason: Hashable {
         /// The file declares an `@main` type, whose `main()` can come from a protocol extension the store records
         /// no use of.
         case entryPoint
@@ -55,6 +54,18 @@ struct ImportUse {
         /// The file names a declaration of a module that no import the scan reads loads into its compilations, as a
         /// cross-import overlay is: the store does not show which of the file's imports brings it.
         case unseenLoad
+    }
+
+    enum Reason: Hashable {
+        /// A system, package or Clang module, or one compiled with a Clang module of its own name or a bridging
+        /// header: the scan cannot read all it declares and re-exports.
+        case notFirstParty
+        /// The store records no compilation of the import: it is in a clause no compilation compiled.
+        case notCompiled
+        /// The file's own module, which the compiler ignores.
+        case ownModule
+        /// `@preconcurrency`, which can be needed for a diagnostic about a type the file uses without naming it.
+        case preconcurrency
         /// The module or one it re-exports defines a type inside an extension of a type it does not define, so the
         /// store attributes the type's synthesized members to the extended type's module.
         case nestedType
@@ -98,19 +109,22 @@ struct ImportUse {
                     verdict == .unused && !uncompiledCode.isEmpty ? .undecided(by: uncompiledCode) : verdict
             }
         }
-        // The imports a scan reports go all at once, and those it would report but for uncompiled code go with them;
-        // marking against both sets at once would hold back a reported import for one that is not reported.
-        var unused = Set(verdicts.filter { $0.value == .unused }.keys)
-        for site in loading.loaders(toKeep: unused) {
-            verdicts[site] = .notJudged(.keepsModuleLoaded)
-            unused.remove(site)
-        }
-        let undecided = Set(
-            verdicts.filter {
-                if case .undecided = $0.value { true } else { false }
-            }.keys)
-        for site in loading.loaders(toKeep: unused.union(undecided)) where undecided.contains(site) {
-            verdicts[site] = .notJudged(.keepsModuleLoaded)
+        // The imports a scan reports go all at once; those it would report but for uncompiled code go with them, and
+        // those it lists as undecided with both. Marking a tier against a later one at once would hold back an import
+        // for one the scan does not report, or does not list.
+        let tiers: [(Verdict) -> Bool] = [
+            { $0 == .unused },
+            { if case .undecided = $0 { true } else { false } },
+            { if case .unshown = $0 { true } else { false } },
+        ]
+        var deleted = Set<Site>()
+        for isInTier in tiers {
+            let tier = Set(verdicts.filter { isInTier($0.value) }.keys)
+            deleted.formUnion(tier)
+            for site in loading.loaders(toKeep: deleted) where tier.contains(site) {
+                verdicts[site] = .notJudged(.keepsModuleLoaded)
+                deleted.remove(site)
+            }
         }
         self.verdicts = verdicts
     }
@@ -120,7 +134,7 @@ struct ImportUse {
     private static func fileReason(
         _ file: FileID, _ codebase: Codebase, _ sources: Sources, _ uses: Uses, _ modules: Modules,
         _ loading: Loading
-    ) -> Reason? {
+    ) -> FileReason? {
         let facts = codebase.files[file]
         if facts.declarations.contains(where: { $0.attributes.contains { $0.name == "main" } }) {
             return .entryPoint
@@ -358,10 +372,13 @@ private struct Modules {
         return Set(provided(by: module).map { model.modules[$0] }).union(reexports[module].opaque)
     }
 
+    /// What the store and the sources show of an import: what the file uses and what the module provides decide it
+    /// before the file's code whose needs the store does not show, which holds back only an import nothing else does.
+    ///
     /// - Parameter loading: The modules the store records the import to load; none if no record compiled it.
     func verdict(
-        on imported: Import, loading: Set<String>, in file: FileID, fileReason: ImportUse.Reason?, _ sources: Sources,
-        _ uses: Uses
+        on imported: Import, loading: Set<String>, in file: FileID, fileReason: ImportUse.FileReason?,
+        _ sources: Sources, _ uses: Uses
     ) -> ImportUse.Verdict {
         guard !loading.isEmpty else {
             return .notJudged(.notCompiled)
@@ -385,9 +402,6 @@ private struct Modules {
         {
             return .used
         }
-        if let fileReason {
-            return .notJudged(fileReason)
-        }
         if !provided.isDisjoint(with: nestingTypes) {
             return .notJudged(.nestedType)
         }
@@ -405,7 +419,10 @@ private struct Modules {
                 covering.contains { importedModules[file][$0].contains(name) }
             }
         }
-        return covered ? .unused : .notJudged(.opaqueReexport)
+        guard covered else {
+            return .notJudged(.opaqueReexport)
+        }
+        return fileReason.map(ImportUse.Verdict.unshown) ?? .unused
     }
 }
 
