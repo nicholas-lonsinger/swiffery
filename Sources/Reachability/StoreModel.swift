@@ -88,6 +88,10 @@ struct StoreModel {
     struct Compilation {
         let module: ModuleID
         let records: [RecordID]
+        /// For each of `records`, the modules the unit that compiled its file records loading for it from outside the
+        /// system's directories, by `StoreModel.module(loadedBy:)`: those its file imports, but a declaring module a
+        /// cross-import overlay shadows, each cross-import overlay its imports load, and its module's own Clang half.
+        let loadedModules: [Set<String>]
     }
 
     /// A first-party file: its path relative to the root, and the path the store records, from which it is read.
@@ -155,7 +159,7 @@ struct StoreModel {
         var recordFiles: [RecordFile: (path: String, isFirstParty: Bool, modules: Set<String>)] = [:]
         var moduleDependencies: [String: Set<String>] = [:]
         var withClangModule: Set<String> = []
-        var compilationRecords: [CompilationKey: Set<RecordFile>] = [:]
+        var compilationRecords: [CompilationKey: [RecordFile: Set<String>]] = [:]
         var compilesFirstPartyFile = false
         // An incremental build keeps the unit and record of a file it no longer compiles.
         for unit in contents.units where !unit.isSystem {
@@ -169,19 +173,23 @@ struct StoreModel {
             let compilation = CompilationKey(
                 module: unit.moduleName, target: unit.target,
                 outputDirectory: URL(fileURLWithPath: unit.outputFile).deletingLastPathComponent().path)
-            for dependency in unit.dependencies {
-                if dependency.kind == .unit {
-                    dependencies.insert(dependency.moduleName)
-                    if [unit.moduleName, "__ObjC"].contains(dependency.moduleName) {
-                        withClangModule.insert(unit.moduleName)
-                    }
-                } else if dependency.kind == .record, !dependency.isSystem {
-                    let recordFile = RecordFile(name: dependency.name, storedPath: dependency.filePath)
-                    compilationRecords[compilation, default: []].insert(recordFile)
-                    let firstPartyPath = try paths.firstPartyPath(of: dependency.filePath)
-                    recordFiles[recordFile, default: (firstPartyPath ?? dependency.filePath, firstPartyPath != nil, [])]
-                        .modules.insert(unit.moduleName)
+            var loaded = Set<String>()
+            for dependency in unit.dependencies where dependency.kind == .unit {
+                let module = Self.module(loadedBy: dependency)
+                dependencies.insert(module)
+                if !dependency.isSystem {
+                    loaded.insert(module)
                 }
+                if [unit.moduleName, "__ObjC"].contains(dependency.moduleName) {
+                    withClangModule.insert(unit.moduleName)
+                }
+            }
+            for dependency in unit.dependencies where dependency.kind == .record && !dependency.isSystem {
+                let recordFile = RecordFile(name: dependency.name, storedPath: dependency.filePath)
+                compilationRecords[compilation, default: [:]][recordFile, default: []].formUnion(loaded)
+                let firstPartyPath = try paths.firstPartyPath(of: dependency.filePath)
+                recordFiles[recordFile, default: (firstPartyPath ?? dependency.filePath, firstPartyPath != nil, [])]
+                    .modules.insert(unit.moduleName)
             }
             moduleDependencies[unit.moduleName] = dependencies
         }
@@ -211,8 +219,9 @@ struct StoreModel {
         let recordFileOrder = contents.records.flatMap { filesOfRecord[$0.name] ?? [] }
         let recordIDs = Dictionary(uniqueKeysWithValues: recordFileOrder.enumerated().map { ($1, $0) })
         compilations = compilationRecords.keys.sorted().map { key in
-            Compilation(
-                module: moduleIDs[key.module]!, records: compilationRecords[key]!.map { recordIDs[$0]! }.sorted())
+            let records = compilationRecords[key]!.map { (recordIDs[$0]!, $1) }.sorted { $0.0 < $1.0 }
+            return Compilation(
+                module: moduleIDs[key.module]!, records: records.map(\.0), loadedModules: records.map(\.1))
         }
         for record in contents.records {
             for recordFile in filesOfRecord[record.name] ?? [] {
@@ -225,6 +234,28 @@ struct StoreModel {
                     keepingNames: !withFirstPartyFile.isDisjoint(with: file.modules))
             }
         }
+    }
+
+    /// The module a unit loaded from the file `dependency` names: the one the file is named for, as the compiler names
+    /// a Swift module's file, `M.swiftmodule` or `M.swiftinterface`, alone, in a directory of that name, or with a `-`
+    /// and a hash after the name; else the module the store records.
+    ///
+    /// The store records a cross-import overlay whose name starts with `_` under the name of the module that declares
+    /// it, which it re-exports, so that only its file tells it from that module.
+    static func module(loadedBy dependency: UnitDependency) -> String {
+        let components = dependency.filePath.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        for index in components.indices.reversed() {
+            let component = components[index]
+            guard let suffix = [".swiftmodule", ".swiftinterface"].first(where: component.hasSuffix) else {
+                continue
+            }
+            if index > components.startIndex, components[index - 1].hasSuffix(".swiftmodule") {
+                continue
+            }
+            let name = component.dropLast(suffix.count).prefix { $0 != "-" }
+            return name.isEmpty ? dependency.moduleName : String(name)
+        }
+        return dependency.moduleName
     }
 
     /// Why a store compiles no first-party file of `root`, naming a file it records.

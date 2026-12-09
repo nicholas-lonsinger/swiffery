@@ -51,9 +51,10 @@ struct ImportUse {
         /// The file declares something whose type's modules the compiler requires it to import, and the store records
         /// no type of it, as `RequiredImports` lists.
         case unrecordedType
-        /// The file names a declaration of a module that none of the file's imports names, as a cross-import overlay
-        /// is: the store does not show which imports load that module, so the scan cannot tell whether deleting the
-        /// file's imports would stop it being loaded.
+        /// The file names a declaration of a module none of its imports provides, as one of a cross-import overlay its
+        /// imports load, which `MemberImportVisibility` makes visible only through them: the store does not show which
+        /// imports load that module, nor whether that setting is on, so the scan cannot tell whether deleting the
+        /// file's imports would hide it.
         case unseenLoad
 
         /// Whether the report lists an import this holds back: where all that is open is what the file's own code
@@ -87,9 +88,9 @@ struct ImportUse {
         case opaqueReexport
         /// The file's code may need it for what the store does not show, for a reason the report does not list.
         case unlisted(FileReason)
-        /// Deleting it, with the other imports the scan reports or, for one it would list, lists, unloads a module
-        /// from a compilation that loads it: code can use a loaded module's extension members and conformances
-        /// without importing it, and the store does not record that it does.
+        /// Deleting it, with the other imports the scan reports or, for one it would list, lists, may unload a module
+        /// from a compilation that loads it, as `Loading` takes loads: code can use a loaded module's extension members
+        /// and conformances without importing it, and the store does not record that it does.
         case keepsModuleLoaded
     }
 
@@ -158,19 +159,23 @@ struct ImportUse {
         return reasons.first { !$0.isListed } ?? reasons.first
     }
 
-    /// Whether the file names a declaration of a module that no import the scan reads loads into its compilations.
+    /// Whether the file names a declaration of a module none of its imports provides that may be visible to it only
+    /// through a module it loads that none of them names, or that its compilations load where the store does not show.
     private static func hasUnseenLoad(
         _ file: FileID, _ sources: Sources, _ uses: Uses, _ modules: Modules, _ loading: Loading
     ) -> Bool {
-        // Without `MemberImportVisibility` a member is visible wherever its module is loaded; any other declaration is
-        // visible only where an import provides it.
+        // A declaration is visible where the file's imports provide it, or a module they load without naming it does,
+        // and, without `MemberImportVisibility`, which the store does not show, a member is visible wherever its module
+        // is loaded.
         let loadable = loading.loadable(by: file)
         let provided = Set(sources.modules[file].map { modules.model.modules[$0] })
             .union(loading.importedModules[file].joined().flatMap(modules.provided(byName:)))
+        let providedUnnamed = Set(loading.loadedUnnamed[file].flatMap(modules.provided(byName:)))
         return uses.used[file].contains { use in
-            let seen = use.isMember ? loadable : provided
-            return modules.read.isSuperset(of: use.definers)
-                && !use.definers.contains { seen.contains(modules.model.modules[$0]) }
+            let definers = use.definers.map { modules.model.modules[$0] }
+            return modules.read.isSuperset(of: use.definers) && !definers.contains(where: provided.contains)
+                && (!use.isMember || definers.contains(where: providedUnnamed.contains)
+                    || !definers.contains(where: loadable.contains))
         }
     }
 }
@@ -443,13 +448,30 @@ private struct Modules {
     }
 }
 
-/// What the compilations the store records load, by module name: each the modules its files import and, transitively,
-/// those the files of each loaded module import for their clients.
+/// What the compilations the store records load, by module name: each the modules its files load and, transitively,
+/// those the files of each loaded module load for their clients.
+///
+/// A file loads each module one of its imports names, and each its unit records it loading from outside the system's
+/// directories that none of them names: a cross-import overlay, which a file loads where its imports but `@testable`
+/// ones, with the modules they re-export, include both the module that declares the overlay and the one it names with.
+/// The store does not record which imports load an overlay, so such a load is taken to need every import of the file.
+/// A module loaded from a system directory needs none of them: the system's own imports load it, as they load the
+/// standard library, or an overlay the SDK declares between two of its own modules.
 ///
 /// Which compilation of a module another compilation loads is not recorded, so what a compilation may load is read
 /// from every compilation of each module it loads, and what it surely loads from what every compilation of it does. A
 /// module the scan reads no files of loads nothing it knows.
 struct Loading {
+    /// A module a compilation loads for one of its files, and the imports of the file it needs.
+    struct Load {
+        let module: String
+        let sites: [ImportUse.Site]
+        /// Whether the compilation may load the module for its clients.
+        let mayLoadForClients: Bool
+        /// Whether it loads the module for its clients however its module is built.
+        let loadsForClients: Bool
+    }
+
     /// The files of the modules with a first-party file.
     let sources: Sources
     /// For each record, the module each import of its file that it compiled loads, by the import's index: the module
@@ -458,10 +480,10 @@ struct Loading {
     /// For each file, the modules each of its imports loads in the records that compiled it, by the import's index;
     /// none for an import no record compiled.
     let importedModules: [[Set<String>]]
-    private let moduleNames: [String]
-    /// For each compilation, the files it compiled and the import each of its records compiled, with the module that
-    /// import loads.
-    let compilations: [(module: String, files: Set<FileID>, imports: [(site: ImportUse.Site, module: String)])]
+    /// For each file, the modules a compilation of it loads for it that none of its imports names.
+    let loadedUnnamed: [Set<String>]
+    /// For each compilation, its module, the files it compiled and the modules it loads for them.
+    let compilations: [(module: String, files: Set<FileID>, loads: [Load])]
     /// For each module, the modules a compilation that loads it may load with it.
     let mayExpose: [String: Set<String>]
     /// For each compilation, the modules it may load.
@@ -473,7 +495,6 @@ struct Loading {
 
     init(_ model: StoreModel, _ sources: Sources) {
         self.sources = sources
-        moduleNames = model.modules
         var compiledImports = [[Int: String]](repeating: [:], count: model.records.count)
         var importedModules = sources.facts.map { [Set<String>](repeating: [], count: $0.imports.count) }
         for (recordID, record) in model.records.enumerated() {
@@ -490,25 +511,42 @@ struct Loading {
         }
         self.compiledImports = compiledImports
         self.importedModules = importedModules
+        var loadedUnnamed = [Set<String>](repeating: [], count: sources.facts.count)
         compilations = model.compilations.map { compilation in
+            let module = model.modules[compilation.module]
             var files = Set<FileID>()
-            var imports: [(site: ImportUse.Site, module: String)] = []
-            for record in compilation.records {
+            var loads: [Load] = []
+            for (record, loaded) in zip(compilation.records, compilation.loadedModules) {
                 guard let file = sources.fileOfRecord[record] else {
                     continue
                 }
                 files.insert(file)
-                imports += compiledImports[record].sorted { $0.key < $1.key }.map { index, module in
-                    (ImportUse.Site(file: file, index: index), module)
+                let imports = compiledImports[record].sorted { $0.key < $1.key }.map { index, module in
+                    (site: ImportUse.Site(file: file, index: index), module: module)
+                }
+                func load(_ module: String, needing imports: [(site: ImportUse.Site, module: String)]) -> Load {
+                    let written = imports.map { sources.facts[$0.site.file].imports[$0.site.index] }
+                    return Load(
+                        module: module, sites: imports.map(\.site),
+                        mayLoadForClients: written.contains(where: \.mayLoadForClients),
+                        loadsForClients: !written.isEmpty && written.allSatisfy(\.loadsForClients))
+                }
+                loads += imports.map { load($0.module, needing: [$0]) }
+                // A submodule's import loads its top-level module; the module's own Clang half, or its bridging
+                // header, is loaded for every file.
+                let named = Set(imports.map { $0.module.prefix { $0 != "." } }.map(String.init))
+                for unnamed in loaded.subtracting(named).subtracting([module, "__ObjC"]).sorted() {
+                    loadedUnnamed[file].insert(unnamed)
+                    loads.append(load(unnamed, needing: imports))
                 }
             }
-            return (model.modules[compilation.module], files, imports)
+            return (module, files, loads)
         }
+        self.loadedUnnamed = loadedUnnamed
         var clientImports: [String: Set<String>] = [:]
         for compilation in compilations {
-            for (site, module) in compilation.imports
-            where sources.facts[site.file].imports[site.index].mayLoadForClients {
-                clientImports[compilation.module, default: []].insert(module)
+            for load in compilation.loads where load.mayLoadForClients {
+                clientImports[compilation.module, default: []].insert(load.module)
             }
         }
         func closure(from start: Set<String>) -> Set<String> {
@@ -522,7 +560,7 @@ struct Loading {
             return reached
         }
         mayExpose = clientImports.mapValues(closure(from:))
-        mayLoad = compilations.map { closure(from: Set($0.imports.map(\.module))) }
+        mayLoad = compilations.map { closure(from: Set($0.loads.map(\.module))) }
         var compilationsOfFile: [FileID: [Int]] = [:]
         for (index, compilation) in compilations.enumerated() {
             for file in compilation.files {
@@ -557,48 +595,50 @@ struct Loading {
     }
 
     /// The imports of `unused` to keep so that deleting the others unloads no module from any compilation: for each
-    /// module a compilation may load that it would no longer surely load, each unused import that may load it there.
+    /// module a compilation may load that it would no longer surely load, each unused import a load that may bring it
+    /// there needs.
     func loaders(toKeep unused: Set<ImportUse.Site>) -> Set<ImportUse.Site> {
         let kept = compilations.map { compilation in
-            compilation.imports.filter { !unused.contains($0.site) }
+            compilation.loads.filter { $0.sites.allSatisfy { !unused.contains($0) } }
         }
         let surelyExposed = surelyExposed(by: kept)
+        let compilationsOfModule = Dictionary(grouping: compilations.indices) { compilations[$0].module }
         var loaders = Set<ImportUse.Site>()
         for (index, compilation) in compilations.enumerated() {
-            let surelyLoaded = kept[index].reduce(into: Set<String>()) { loaded, imported in
-                loaded.insert(imported.module)
-                loaded.formUnion(surelyExposed[imported.module, default: []])
+            let surelyLoaded = kept[index].reduce(into: Set<String>()) { loaded, load in
+                loaded.insert(load.module)
+                loaded.formUnion(surelyExposed[load.module, default: []])
             }
             let lost = mayLoad[index].subtracting(surelyLoaded)
             guard !lost.isEmpty else {
                 continue
             }
+            // The loads of this compilation, and those of each module it may load that may load for their clients.
             let loading = mayLoad[index].union([compilation.module])
-            for site in unused {
-                let imported = sources.facts[site.file].imports[site.index]
-                let brought = importedModules[site.file][site.index].reduce(into: Set<String>()) {
-                    $0.insert($1)
-                    $0.formUnion(mayExpose[$1, default: []])
+            let loads =
+                compilation.loads
+                + loading.flatMap { module in
+                    compilationsOfModule[module, default: []].filter { $0 != index }.flatMap { other in
+                        compilations[other].loads.filter(\.mayLoadForClients)
+                    }
                 }
-                guard !lost.isDisjoint(with: brought) else {
+            for load in loads {
+                let deleted = load.sites.filter(unused.contains)
+                guard !deleted.isEmpty, !lost.isDisjoint(with: mayExpose[load.module, default: []].union([load.module]))
+                else {
                     continue
                 }
-                let loadsThere =
-                    imported.mayLoadForClients
-                    && sources.modules[site.file].contains { loading.contains(moduleNames[$0]) }
-                if compilation.files.contains(site.file) || loadsThere {
-                    loaders.insert(site)
-                }
+                loaders.formUnion(deleted)
             }
         }
         return loaders
     }
 
     /// For each module, the modules every compilation that loads it surely loads with it, when each compilation keeps
-    /// only the imports in `kept`.
-    private func surelyExposed(by kept: [[(site: ImportUse.Site, module: String)]]) -> [String: Set<String>] {
-        let clientImports = kept.map { imports in
-            imports.filter { sources.facts[$0.site.file].imports[$0.site.index].loadsForClients }.map(\.module)
+    /// only the loads in `kept`.
+    private func surelyExposed(by kept: [[Load]]) -> [String: Set<String>] {
+        let clientImports = kept.map { loads in
+            loads.filter(\.loadsForClients).map(\.module)
         }
         let compilationsOfModule = Dictionary(grouping: compilations.indices) { compilations[$0].module }
         // The least fixed point, grown from nothing, so that what it holds every compilation is shown to load.

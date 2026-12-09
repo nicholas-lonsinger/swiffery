@@ -263,13 +263,20 @@ struct FixtureScan: Sendable {
         modules.append(Module(name: "BridgedReader", directory: "BridgedReader", role: .library))
         #endif
         #if canImport(Darwin)
+        // A cross-import overlay named as Apple names its own, which the store records under its declaring module's
+        // name.
         modules.append(
             Module(
                 name: "Pair", directory: "Pair", role: .library,
-                settings: [.crossImportOverlay(bystander: "Partner", overlay: "PairOverlay")]))
-        modules.append(Module(name: "PairOverlay", directory: "PairOverlay", role: .library))
+                settings: [.crossImportOverlay(bystander: "Partner", overlay: "_Pair_Partner")]))
+        modules.append(Module(name: "_Pair_Partner", directory: "_Pair_Partner", role: .library))
         modules.append(Module(name: "OverlayReader", directory: "OverlayReader", role: .library))
-        modules.append(Module(name: "OverlayDirectReader", directory: "OverlayDirectReader", role: .library))
+        modules.append(Module(name: "OverlayListedReader", directory: "OverlayListedReader", role: .library))
+        modules.append(
+            Module(
+                name: "OverlayDirectReader", directory: "OverlayDirectReader", role: .library,
+                settings: [.memberImportVisibility]))
+        modules.append(Module(name: "OverlayClient", directory: "OverlayClient", role: .library))
         modules.append(Module(name: "Watching", directory: "Watching", role: .library))
         modules.append(Module(name: "WatchedModels", directory: "WatchedModels", role: .library))
         modules.append(Module(name: "WatchedClient", directory: "WatchedClient", role: .executable))
