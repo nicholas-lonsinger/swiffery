@@ -79,6 +79,11 @@ struct DeclarationType {
     let context: Set<NominalType>
     /// The classes among all of these.
     let classes: Set<NominalType>
+    /// The generic types its type binds to generic arguments, as `Array` in `[Int]`, and those they are nested in, its
+    /// own generic requirements included.
+    let boundGenerics: Set<NominalType>
+    /// Those the requirements of an extension it is a member of bind.
+    let contextBoundGenerics: Set<NominalType>
     /// Whether it names a member of a generic parameter, as `Element` in `func first<S: Sequence>(of: S) ->
     /// S.Element`, which a concrete type's conformance gives one of its type witnesses for.
     let namesAssociatedType: Bool
@@ -104,6 +109,8 @@ private struct ReadType {
     var conforming: Set<NominalType> = []
     /// The classes among the types it names and those of its conformances.
     var classes: Set<NominalType> = []
+    /// The generic types it binds to generic arguments, and those they are nested in.
+    var boundGenerics: Set<NominalType> = []
     var namesAssociatedType = false
     /// For a nominal type itself, which can be a context: itself.
     var nominal: NominalType?
@@ -125,6 +132,7 @@ private struct ReadType {
             whole.nominals.formUnion(part.nominals)
             whole.conforming.formUnion(part.conforming)
             whole.classes.formUnion(part.classes)
+            whole.boundGenerics.formUnion(part.boundGenerics)
             whole.namesAssociatedType = whole.namesAssociatedType || part.namesAssociatedType
         }
     }
@@ -216,6 +224,7 @@ private struct Reader {
         return DeclarationType(
             types: type.nominals, conformingTypes: type.conforming.union(context.requirements.conforming),
             context: contextTypes, classes: type.classes.union(context.classes).union(context.requirements.classes),
+            boundGenerics: type.boundGenerics, contextBoundGenerics: context.requirements.boundGenerics,
             namesAssociatedType: type.namesAssociatedType || context.requirements.namesAssociatedType,
             isRequirement: context.isProtocol)
     }
@@ -579,7 +588,10 @@ private struct Reader {
             guard let wrapped = popType() else {
                 return nil
             }
-            let node = Node.type(.of([.named("Sq", in: .swift, kind: .other), wrapped]))
+            let optional = ReadType.named("Sq", in: .swift, kind: .other)
+            var type = ReadType.of([optional, wrapped])
+            type.boundGenerics.formUnion(optional.nominals)
+            let node = Node.type(type)
             substitutions.append(node)
             return node
         }
@@ -626,7 +638,10 @@ private struct Reader {
         guard let base = popType(), base.nominal != nil else {
             return nil
         }
-        let node = Node.type(.of([base] + arguments + conformances))
+        var type = ReadType.of([base] + arguments + conformances)
+        // A nested type is bound to the arguments of the generic types around it, as `Outer<Int>.Inner` is.
+        type.boundGenerics.formUnion(base.nominals)
+        let node = Node.type(type)
         substitutions.append(node)
         return node
     }

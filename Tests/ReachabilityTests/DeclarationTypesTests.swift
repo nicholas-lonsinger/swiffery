@@ -156,6 +156,29 @@ struct DeclarationTypesTests {
         #expect(read.types == [NominalType(name: "Prefs", modules: ["A"])])
     }
 
+    /// USRs with the names of the generic types their type binds, and of those the requirements of the extension they
+    /// are members of bind.
+    @Test(
+        arguments: [
+            // C.S.p : A.Prefs
+            ("s:1C1SV1p1A5PrefsVvp", [], []),
+            // C.S.j : P.Joined<A.Shelf>?
+            ("s:1C1SV1j1P6JoinedVy1A5ShelfVGSgvp", ["Joined", "Sq"], []),
+            // C.S.t : (a: A.Prefs, b: (Swift.Int, [Swift.String : A.Box]))?
+            ("s:1C1SV1t1A5PrefsV1a_Si_SDySSAE3BoxCGt1btSgvp", ["SD", "Sq"], []),
+            // C.S.i : A.Outer<Swift.Int>.Inner
+            ("s:1C1SV1i1A5OuterV5InnerVySi_Gvp", ["Inner", "Outer"], []),
+            // C.elements<A where A: Swift.Sequence, A.Element == P.Box<A.Prefs>>(A) -> ()
+            ("s:1C8elementsyyxSTRz1P3BoxVy1A5PrefsVAhC6Tagged1DyHCg_G7ElementRtzlF", ["Box"], []),
+            // (extension in C):P.Plain<A where A == P.Joined<A.Shelf>>.g() -> ()
+            ("s:1P5PlainV1CAA6JoinedVy1A5ShelfVGRszlE1gyyF", [], ["Joined"]),
+        ])
+    func readsTheGenericTypesItBinds(usr: String, bound: [String], contextBound: [String]) throws {
+        let read = try #require(DeclarationTypes.declarationType(usr))
+        #expect(Set(read.boundGenerics.map(\.name)) == Set(bound))
+        #expect(Set(read.contextBoundGenerics.map(\.name)) == Set(contextBound))
+    }
+
     @Test(
         arguments: [
             // C.first<A where A: Swift.Sequence>(of: A) -> A.Element?

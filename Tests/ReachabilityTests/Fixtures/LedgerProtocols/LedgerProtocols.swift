@@ -36,3 +36,8 @@ public func firstItem<Items: Sequence>(of items: Items) -> Items.Element? {
 }
 
 public func useLabeledType<Item: Labeled>(_ type: Item.Type) {}
+
+public protocol Gathering {
+    // swiffery:ignore - a conformance's typealias witnesses it
+    associatedtype Gathered: Sequence where Gathered.Element: Sequence
+}

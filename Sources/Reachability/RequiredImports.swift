@@ -23,7 +23,8 @@ import SourceFacts
 /// in the Swift 6 language mode an error but for a struct's property. Elsewhere, as in a body it does not inline, a
 /// compilation finds a conformance through any module it loads. The store records none of these uses, so each counts
 /// as using every conformance an extension declares of each type it can give a value of, as `Producible` holds them,
-/// a class's superclasses' included.
+/// a class's superclasses' included, and, where a requirement it is checked against can constrain a type witness of a
+/// conformance of one of them, of each type that type witness can be, as `TypeWitnesses` bounds them.
 struct RequiredImports {
     /// For each first-party file, for each type or conformance it may need a module of, the modules one of which
     /// declares it: the file needs nothing of an import of none of them.
@@ -102,7 +103,11 @@ struct RequiredImports {
             else {
                 continue
             }
-            declaringModules[file].formUnion(conformances.used(by: reading.type(of: witness.witness)))
+            var given = reading.type(of: witness.witness)
+            // A requirement of the associated type can constrain a type witness of one of these, as `where
+            // Content.Element: Hashable` does.
+            given.projects = true
+            declaringModules[file].formUnion(conformances.used(by: given))
         }
         let recordsOfFile = Dictionary(grouping: model.records.indices.filter { model.records[$0].file != nil }) {
             model.records[$0].file!
@@ -363,7 +368,7 @@ struct RequiredImports {
 /// USR spells the type of; a literal, of its default type or of one its context names; a type written in sugar or an
 /// expression of one, as `[x]` or `a?.b`; and, in inlined code, the parameters, the result and the `self` of the
 /// declaration it belongs to. Inferring a generic argument from these gives no other type, but for a type witness of a
-/// conformance of one, as `S.Element` is.
+/// conformance of one, as `S.Element` is, which `projects` marks.
 private struct Producible {
     var types: Set<NominalType> = []
     /// The classes among them, whose superclasses' conformances are theirs.
@@ -374,10 +379,12 @@ private struct Producible {
     /// path's, a regex literal's, a built-in expression macro's, a declaration's of another language, or what a
     /// typealias of another module names.
     var hasExternalType = false
-    /// Whether it can hold any type: a type witness of a conformance, which an associated type projects from a
-    /// concrete type and the store records nothing of, or what a declaration the scan cannot read, or a macro's
-    /// expansion, gives.
+    /// Whether it can hold any type: what a declaration the scan cannot read, or a macro's expansion, gives.
     var hasAnyType = false
+    /// Whether it can hold a type witness of a conformance of one of its types, which the store records nothing of: a
+    /// requirement it is checked against can constrain one, as `FlattenSequence`'s `Base.Element: Sequence` does, or it
+    /// names a member where the store records nothing, as `Items.Element`.
+    var projects = false
 
     mutating func formUnion(_ other: Producible) {
         types.formUnion(other.types)
@@ -385,6 +392,7 @@ private struct Producible {
         hasUnnamedType = hasUnnamedType || other.hasUnnamedType
         hasExternalType = hasExternalType || other.hasExternalType
         hasAnyType = hasAnyType || other.hasAnyType
+        projects = projects || other.projects
     }
 }
 
@@ -394,6 +402,8 @@ private struct Reading {
     /// The generic types the first-party files declare whose requirements constrain an associated type of a generic
     /// parameter: an argument of one uses the conformances of a type witness of its own conformance.
     private var projecting: Set<NominalType> = []
+    /// The structs, classes, enums and protocols the first-party files declare, whose requirements the scan reads.
+    private(set) var firstPartyTypes: Set<NominalType> = []
     /// For each file, the literals, the implied types and the members named where the store records nothing, each
     /// sorted by position.
     private let files: [FileCode]
@@ -421,6 +431,12 @@ private struct Reading {
         }
         self.literalTypes = literalTypes
         readModules = Set(model.records.filter { $0.file != nil }.flatMap(\.modules))
+        for (id, symbol) in model.symbols.enumerated()
+        where symbol.isDefined && [.struct, .class, .enum, .protocol].contains(symbol.info.kind) {
+            if let nominal = nominalType(of: id) {
+                firstPartyTypes.insert(nominal)
+            }
+        }
         for (id, symbol) in model.symbols.enumerated()
         where symbol.isDefined && [.struct, .class, .enum].contains(symbol.info.kind) {
             let constrainsAssociatedType = codebase.writtenDefinitions(of: id).contains { definition, declaration in
@@ -468,7 +484,7 @@ private struct Reading {
             declaration.attributes.isEmpty
             ? Producible()
             : code(in: declaration.attributes.map(\.range), of: file, but: declaration.namesUsingNoConformance)
-        interface.add(read, context: false, projecting: projecting, takesWitnesses: false)
+        add(read, context: false, takesWitnesses: false, to: &interface)
         return interface
     }
 
@@ -486,15 +502,15 @@ private struct Reading {
         case .struct, .class, .enum, .protocol, .union:
             add(type: symbol, to: &type)
         case .typealias where !model.symbols[symbol].isDefined:
-            let info = model.symbols[symbol].info
-            if model.symbols[symbol].definingModules.contains(where: readModules.contains)
-                || DeclarationTypes.isTypeMember(info.usr)
-            {
-                // A typealias of a file the scan does not read of a module it reads, or a type's, as a type witness
-                // the compiler inferred is, which no record defines.
+            if model.symbols[symbol].definingModules.contains(where: readModules.contains) {
+                // One of a file the scan does not read of a module it reads.
                 type.hasAnyType = true
             } else {
-                type.hasExternalType = true
+                // A type's, as a type witness the compiler inferred is, which no record defines, is a type witness of
+                // the type the code writes before it; one of another module can also bind generic arguments of a
+                // type whose requirements the scan does not read.
+                type.hasExternalType = !DeclarationTypes.isTypeMember(model.symbols[symbol].info.usr)
+                type.projects = true
             }
         case .typealias:
             for (definition, declaration) in codebase.writtenDefinitions(of: symbol) {
@@ -511,7 +527,7 @@ private struct Reading {
             }
         default:
             if let read = declarationType(of: symbol) {
-                type.add(read, context: false, projecting: projecting, takesWitnesses: false)
+                add(read, context: false, takesWitnesses: false, to: &type)
             } else {
                 for (definition, declaration) in codebase.writtenDefinitions(of: symbol) {
                     type.formUnion(code(in: declaration.interface, of: definition.file))
@@ -531,7 +547,7 @@ private struct Reading {
         let declaration = symbols[symbol].isAccessor ? symbols[symbol].parent ?? symbol : symbol
         var code = code(in: ranges, of: file)
         if let read = declarationType(of: declaration) {
-            code.add(read, context: true, projecting: projecting, takesWitnesses: false)
+            add(read, context: true, takesWitnesses: false, to: &code)
         } else {
             code.formUnion(type(of: declaration))
             if let owner = codebase.model.enclosingType(of: declaration) {
@@ -543,8 +559,8 @@ private struct Reading {
 
     /// What `ranges` of `file` write can give a value of: what each declaration the store records a reference to there
     /// gives, but at `skipped`; each literal's default type, and the types the compiler finds for one; each implied
-    /// type; and, where it names a member the store records nothing at, a type witness of a conformance, which can be
-    /// any type.
+    /// type; and, where it names a member the store records nothing at, a type witness of a conformance of one of
+    /// these.
     mutating func code(
         in ranges: [Range<Position>], of file: FileID, but skipped: Set<Position> = []
     ) -> Producible {
@@ -574,9 +590,11 @@ private struct Reading {
             case .standard: code.hasExternalType = true
             case .macroExpansion: code.hasAnyType = true
             }
+            // A type of the standard library's or a platform's, bound to generic arguments the store does not record.
+            code.projects = code.projects || implied.kind != .macroExpansion
         }
         if written.namesUnrecordedMember(in: ranges) {
-            code.hasAnyType = true
+            code.projects = true
         }
         return code
     }
@@ -612,7 +630,7 @@ private struct Reading {
                 return
             }
             if let read = declarationType(of: target) {
-                code.add(read, context: true, projecting: projecting, takesWitnesses: true)
+                add(read, context: true, takesWitnesses: true, to: &code)
             } else if symbol.info.usr.hasPrefix("c:"), !symbol.isDefined {
                 code.hasExternalType = true
             } else {
@@ -633,30 +651,39 @@ private struct Reading {
             return
         }
         code.types.insert(nominal)
-        if codebase.model.symbols[symbol].info.kind == .class {
+        let kind = codebase.model.symbols[symbol].info.kind
+        if kind == .class {
             code.classes.insert(nominal)
         }
-        if projecting.contains(nominal) {
-            code.hasAnyType = true
+        // The store records no generic arguments the source binds it to.
+        if kind != .protocol, constrainsTypeWitnesses(nominal) {
+            code.projects = true
         }
     }
-}
 
-extension Producible {
-    /// Adds what a declaration's USR spells: its type's types and those of its conformances, and with `context` what it
-    /// is declared in. A generic type of `projecting` that it names, or with `takesWitnesses` a member of a generic
-    /// parameter, can give a type witness of a conformance its arguments are met with, which can be any type.
-    fileprivate mutating func add(
-        _ read: DeclarationType, context: Bool, projecting: Set<NominalType>, takesWitnesses: Bool
-    ) {
-        types.formUnion(read.types)
-        types.formUnion(read.conformingTypes)
+    /// Adds what a declaration's USR spells: its type's types and those of its conformances, and with `context` what
+    /// it is declared in. A generic type it binds whose requirements can constrain a type witness of its arguments, or
+    /// with `takesWitnesses` a member of a generic parameter it names, can give a type witness of a conformance its
+    /// arguments are met with.
+    private func add(_ read: DeclarationType, context: Bool, takesWitnesses: Bool, to producible: inout Producible) {
+        producible.types.formUnion(read.types)
+        producible.types.formUnion(read.conformingTypes)
+        var bound = read.boundGenerics
         if context {
-            types.formUnion(read.context)
+            producible.types.formUnion(read.context)
+            bound.formUnion(read.contextBoundGenerics)
         }
-        classes.formUnion(read.classes)
-        hasAnyType =
-            hasAnyType || (takesWitnesses && read.namesAssociatedType) || !projecting.isDisjoint(with: read.types)
+        producible.classes.formUnion(read.classes)
+        if (takesWitnesses && read.namesAssociatedType) || bound.contains(where: constrainsTypeWitnesses) {
+            producible.projects = true
+        }
+    }
+
+    /// Whether a requirement of the generic type `nominal` can constrain a type witness of a conformance of a generic
+    /// argument: one the first-party files declare whose requirements constrain an associated type, or one of a module
+    /// the scan does not read the requirements of.
+    private func constrainsTypeWitnesses(_ nominal: NominalType) -> Bool {
+        projecting.contains(nominal) || !firstPartyTypes.contains(nominal)
     }
 }
 
@@ -709,6 +736,122 @@ private struct FileCode {
     }
 }
 
+/// What the type witnesses of each type's conformances can be, as far as the store and the source show them.
+///
+/// The store records no type witness the compiler infers, but it records, where a conformance is declared, each
+/// witnessing it infers one from: a typealias or a type that witnesses the associated type, or a member that witnesses
+/// a requirement whose type names it, a superclass's or a protocol extension's included. A type witness is a type such
+/// a witness's interface names, as its USR spells it or as it is written, which an opaque result type's constraints
+/// need; the default of the associated type; an enum's raw type; a generic argument of the conforming type; or a type
+/// witness of one of these. A conformance of a module the scan does not read can take any type that module declares.
+private struct TypeWitnesses {
+    /// For each type, what the witnesses of its conformances, the defaults of their associated types and its raw type
+    /// can give.
+    private let byType: [NominalType: Producible]
+    private let superclasses: [NominalType: [NominalType?]]
+    private let firstParty: Set<NominalType>
+
+    init(_ codebase: Codebase, superclasses: [NominalType: [NominalType?]], _ reading: inout Reading) {
+        let model = codebase.model
+        let symbols = model.symbols
+        var byType: [NominalType: Producible] = [:]
+        for witness in model.witnesses {
+            guard let conformer = model.conformingType(of: witness), let nominal = reading.nominalType(of: conformer)
+            else {
+                continue
+            }
+            let base = witness.base
+            if symbols[base].info.subkind != .swiftAssociatedType {
+                if let read = reading.declarationType(of: base) {
+                    guard read.isRequirement, read.namesAssociatedType else {
+                        continue
+                    }
+                } else if let parent = symbols[base].parent, symbols[parent].info.kind != .protocol {
+                    continue
+                }
+            }
+            var given = reading.type(of: witness.witness)
+            for (definition, declaration) in codebase.writtenDefinitions(of: witness.witness) {
+                given.formUnion(reading.code(in: declaration.interface, of: definition.file))
+            }
+            byType[nominal, default: Producible()].formUnion(given)
+        }
+        // The defaults of the associated types of the protocols each type conforms to, and of those they refine.
+        var defaults: [SymbolID: Producible] = [:]
+        for (protocolID, associatedTypes) in model.associatedTypes() {
+            for associatedType in associatedTypes
+            where codebase.declarations[associatedType].contains(where: { $0.typeRange != nil }) {
+                defaults[protocolID, default: Producible()].formUnion(reading.type(of: associatedType))
+            }
+        }
+        for (id, symbol) in symbols.enumerated() where symbol.isDefined {
+            let typeID: SymbolID?
+            switch symbol.info.kind {
+            case .struct, .class, .enum: typeID = id
+            case .extension: typeID = symbol.extendedType
+            default: typeID = nil
+            }
+            guard let typeID, let nominal = reading.nominalType(of: typeID) else {
+                continue
+            }
+            for supertype in symbol.supertypes where symbols[supertype].info.kind != .protocol {
+                byType[nominal, default: Producible()].formUnion(reading.type(of: supertype))
+            }
+            var seen: Set<SymbolID> = []
+            var pending = symbol.supertypes.filter { symbols[$0].info.kind == .protocol }
+            while let protocolID = pending.popLast() {
+                guard seen.insert(protocolID).inserted else {
+                    continue
+                }
+                if !symbols[protocolID].isDefined {
+                    byType[nominal, default: Producible()].hasExternalType = true
+                }
+                if let given = defaults[protocolID] {
+                    byType[nominal, default: Producible()].formUnion(given)
+                }
+                pending += symbols[protocolID].supertypes.filter { symbols[$0].info.kind == .protocol }
+            }
+        }
+        self.byType = byType
+        self.superclasses = superclasses
+        firstParty = reading.firstPartyTypes
+    }
+
+    /// `producible` with, where it `projects`, each type a type witness of a conformance of one of its types, or of a
+    /// superclass of one, can be, transitively.
+    func closure(of producible: Producible) -> Producible {
+        guard producible.projects else {
+            return producible
+        }
+        var closure = producible
+        var pending = Array(producible.types)
+        while let type = pending.popLast() {
+            if !firstParty.contains(type) {
+                closure.hasExternalType = true
+            }
+            var next: [NominalType] = []
+            if let given = byType[type] {
+                closure.classes.formUnion(given.classes)
+                closure.hasUnnamedType = closure.hasUnnamedType || given.hasUnnamedType
+                closure.hasExternalType = closure.hasExternalType || given.hasExternalType
+                closure.hasAnyType = closure.hasAnyType || given.hasAnyType
+                next += given.types
+            }
+            for superclass in superclasses[type] ?? [] {
+                if let superclass {
+                    next.append(superclass)
+                } else {
+                    closure.hasUnnamedType = true
+                }
+            }
+            for type in next where closure.types.insert(type).inserted {
+                pending.append(type)
+            }
+        }
+        return closure
+    }
+}
+
 /// The conformances extensions declare, by the modules that declare each.
 private struct ExtensionConformances {
     /// For each type an extension declares a conformance of, for each such extension, the modules one of which
@@ -726,6 +869,7 @@ private struct ExtensionConformances {
     /// For each class a record the store holds defines, as a package's or a first-party one does, its superclass;
     /// `nil` for one the scan cannot name. The store shows no superclass of a system module's class.
     private let superclasses: [NominalType: [NominalType?]]
+    private let witnesses: TypeWitnesses
 
     init(_ codebase: Codebase, _ reading: inout Reading) {
         let symbols = codebase.model.symbols
@@ -761,12 +905,15 @@ private struct ExtensionConformances {
         self.ofExternalTypes = ofExternalTypes
         self.ofExternalClasses = ofExternalClasses
         self.superclasses = superclasses
+        witnesses = TypeWitnesses(codebase, superclasses: superclasses, &reading)
     }
 
-    /// Those `producible` can use: those of each of its types, and of each superclass of each of its classes; those of
-    /// every class no first-party record defines for a class whose superclasses the store does not show, which are
-    /// such classes; and those of every type of a kind it can hold that `Producible` cannot name.
+    /// Those `producible` can use: those of each of its types, and of each type a type witness of one of them can be
+    /// where it `projects`, and of each superclass of each of its classes; those of every class no first-party record
+    /// defines for a class whose superclasses the store does not show, which are such classes; and those of every type
+    /// of a kind it can hold that `Producible` cannot name.
     func used(by producible: Producible) -> Set<Set<ModuleID>> {
+        let producible = witnesses.closure(of: producible)
         if producible.hasAnyType {
             return all
         }

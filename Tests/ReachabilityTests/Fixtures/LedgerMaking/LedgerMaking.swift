@@ -65,6 +65,22 @@ public struct EntryIterator: IteratorProtocol {
     }
 }
 
+public struct Reams: Sequence {
+    public func makeIterator() -> IndexingIterator<[Ream]> {
+        [].makeIterator()
+    }
+}
+
+public struct OpaqueReams: Sequence {
+    public func makeIterator() -> some IteratorProtocol<Ream> {
+        [Ream]().makeIterator()
+    }
+}
+
+public enum Shelfmark: Serial {
+    case first = 1
+}
+
 public protocol Making {
     // swiffery:ignore - a conformance's witness infers it
     associatedtype Made
