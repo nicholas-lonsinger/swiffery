@@ -19,7 +19,7 @@ jobs:
   linux:
     name: Linux
     runs-on: ubuntu-24.04
-    container: swift:6.4.4-noble
+    container: swift:6.4.3-noble
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
