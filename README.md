@@ -75,7 +75,7 @@ swiffery combine macos.json linux.json
 
 ## Getting swiffery
 
-Each [release](../../releases) carries an archive per platform, holding the `swiffery` executable and `LICENSE`, and a `SHA256SUMS` file with each archive's SHA-256:
+Each [release](../../releases) carries an archive per platform, holding the `swiffery` executable, `LICENSE` and, for Linux and Windows, the licenses of the libraries it carries in `Licenses`, and a `SHA256SUMS` file with each archive's SHA-256:
 
 | Archive | Runs on |
 |---|---|
@@ -104,3 +104,5 @@ swiffery was inspired by [Periphery](https://github.com/peripheryapp/periphery),
 ## License
 
 swiffery is licensed under the [Apache License 2.0](LICENSE). `Sources/CIndexStore/indexstore` holds a header from the LLVM Project, licensed under the Apache License 2.0 with LLVM Exceptions in its `LICENSE.TXT`.
+
+The Linux and Windows release archives carry ICU, which Foundation links, under the Unicode License V3 in [`Licenses/ICU.txt`](Licenses/ICU.txt). The Windows archives also carry the Swift runtime and Foundation DLLs, under the Apache License 2.0 with the Runtime Library Exception in [`Licenses/Swift.txt`](Licenses/Swift.txt), and libxml2, which `FoundationXML.dll` holds, under the MIT license in [`Licenses/libxml2.txt`](Licenses/libxml2.txt).
