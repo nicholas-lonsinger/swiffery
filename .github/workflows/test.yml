@@ -19,7 +19,7 @@ jobs:
   linux:
     name: Linux
     runs-on: ubuntu-24.04
-    container: swift:6.4.3-noble
+    container: swift:6.4.4-noble
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,34 +36,14 @@ jobs:
     name: Windows
     runs-on: windows-11-arm
     timeout-minutes: 40
-    env:
-      SWIFT_VERSION: 6.4.3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The installer records PATH and SDKROOT in the registry, which later steps do not read; hand them on.
-      - name: Install Swift
-        shell: pwsh
-        run: |
-          $platform = 'windows10-arm64'
-          $release = "swift-$env:SWIFT_VERSION-RELEASE"
-          $url = "https://download.swift.org/swift-$env:SWIFT_VERSION-release/$platform/$release/$release-$platform.exe"
-          $installer = Join-Path $env:RUNNER_TEMP 'swift-installer.exe'
-          Invoke-WebRequest -Uri $url -OutFile $installer
-          $process = Start-Process -FilePath $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "The Swift installer exited $($process.ExitCode)" }
-          $before = $env:Path -split ';'
-          foreach ($scope in 'Machine', 'User') {
-            $path = [Environment]::GetEnvironmentVariable('Path', $scope)
-            if ($path) {
-              $path -split ';' | Where-Object { $_ -and ($before -notcontains $_) } | ForEach-Object {
-                Add-Content -Path $env:GITHUB_PATH -Value $_
-              }
-            }
-            $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', $scope)
-            if ($sdkRoot) { Add-Content -Path $env:GITHUB_ENV -Value "SDKROOT=$sdkRoot" }
-          }
+      - uses: ./.github/actions/install-swift-windows
+        with:
+          version: 6.4.4
+          platform: windows10-arm64
       - name: Show toolchain
         run: swiftc -print-target-info
       - name: Build

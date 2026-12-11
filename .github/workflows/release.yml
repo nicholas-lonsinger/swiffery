@@ -89,7 +89,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     needs: tag
     runs-on: ${{ matrix.runner }}
-    container: swift:6.4.3-noble
+    container: swift:6.4.4-noble
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,9 +119,65 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  windows:
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-2025
+            platform: windows10
+          - arch: arm64
+            runner: windows-11-arm
+            platform: windows10-arm64
+    needs: tag
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-swift-windows
+        with:
+          version: 6.4.4
+          platform: ${{ matrix.platform }}
+      - name: Show toolchain
+        run: swiftc -print-target-info
+      - name: Build
+        run: swift build -c release --static-swift-stdlib
+      - name: Check and package
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $bin = swift build -c release --static-swift-stdlib --show-bin-path
+          if ($LASTEXITCODE -ne 0) { throw "swift build --show-bin-path exited $LASTEXITCODE" }
+          $exe = Join-Path $bin 'swiffery.exe'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe | Select-Object -First 1
+          $dlls = & $dumpbin.FullName /nologo /dependents $exe | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { $_.Trim() }
+          if (-not $dlls) { throw 'dumpbin listed no DLL swiffery loads' }
+          $dlls
+          if ($dlls -match 'swift|Foundation|dispatch|BlocksRuntime') {
+            throw 'swiffery links part of the Swift runtime dynamically'
+          }
+          & $exe --help > $null
+          if ($LASTEXITCODE -ne 0) { throw "swiffery --help exited $LASTEXITCODE" }
+          $name = "swiffery-$env:VERSION-windows-$env:ARCH"
+          $directory = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          Copy-Item $exe, LICENSE $directory
+          Compress-Archive -Path (Join-Path $directory '*') -DestinationPath "$name.zip"
+          Add-Content -Path $env:GITHUB_ENV -Value "ARCHIVE=$name.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ env.ARCHIVE }}
+          archive: false
+          if-no-files-found: error
+
   checksums:
     name: Checksums
-    needs: [macos, macos-intel, linux]
+    needs: [macos, macos-intel, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
