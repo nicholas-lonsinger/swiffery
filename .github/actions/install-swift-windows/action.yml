@@ -1,0 +1,38 @@
+name: Install Swift on Windows
+description: Installs a swift.org Windows toolchain and hands its PATH and SDKROOT on to later steps.
+
+inputs:
+  version:
+    description: The Swift release, such as 6.4.4.
+    required: true
+  platform:
+    description: The download's platform, windows10 for x86_64 or windows10-arm64.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The installer records PATH and SDKROOT in the registry, which later steps do not read; hand them on.
+    - name: Install Swift
+      shell: pwsh
+      env:
+        SWIFT_VERSION: ${{ inputs.version }}
+        SWIFT_PLATFORM: ${{ inputs.platform }}
+      run: |
+        $release = "swift-$env:SWIFT_VERSION-RELEASE"
+        $url = "https://download.swift.org/swift-$env:SWIFT_VERSION-release/$env:SWIFT_PLATFORM/$release/$release-$env:SWIFT_PLATFORM.exe"
+        $installer = Join-Path $env:RUNNER_TEMP 'swift-installer.exe'
+        Invoke-WebRequest -Uri $url -OutFile $installer
+        $process = Start-Process -FilePath $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+        if ($process.ExitCode -ne 0) { throw "The Swift installer exited $($process.ExitCode)" }
+        $before = $env:Path -split ';'
+        foreach ($scope in 'Machine', 'User') {
+          $path = [Environment]::GetEnvironmentVariable('Path', $scope)
+          if ($path) {
+            $path -split ';' | Where-Object { $_ -and ($before -notcontains $_) } | ForEach-Object {
+              Add-Content -Path $env:GITHUB_PATH -Value $_
+            }
+          }
+          $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', $scope)
+          if ($sdkRoot) { Add-Content -Path $env:GITHUB_ENV -Value "SDKROOT=$sdkRoot" }
+        }

@@ -119,9 +119,88 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  windows:
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-2025
+            platform: windows10
+          - arch: arm64
+            runner: windows-11-arm
+            platform: windows10-arm64
+    needs: tag
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-swift-windows
+        with:
+          version: 6.4.4
+          platform: ${{ matrix.platform }}
+      - name: Show toolchain
+        run: swiftc -print-target-info
+      # FoundationXML links libxml2, which the Windows toolchain has no static library of, so the executable links
+      # the Swift runtime dynamically and the archive carries each runtime DLL it loads.
+      - name: Build
+        run: swift build -c release
+      - name: Check and package
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $bin = swift build -c release --show-bin-path
+          if ($LASTEXITCODE -ne 0) { throw "swift build --show-bin-path exited $LASTEXITCODE" }
+          $exe = Join-Path $bin 'swiffery.exe'
+          $runtime = $env:Path -split ';' | Where-Object { $_ -and (Test-Path (Join-Path $_ 'swiftCore.dll')) } |
+            Select-Object -First 1
+          if (-not $runtime) { throw 'No directory on PATH holds swiftCore.dll' }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe | Select-Object -First 1).FullName
+          # Every DLL of the runtime directory that the executable loads, directly or through another such DLL.
+          $bundled = @{}
+          $pending = [System.Collections.Generic.Queue[string]]::new()
+          $pending.Enqueue($exe)
+          while ($pending.Count -gt 0) {
+            $imports = & $dumpbin /nologo /dependents $pending.Dequeue() | Where-Object { $_ -match '\.dll\s*$' } |
+              ForEach-Object { $_.Trim() }
+            foreach ($dll in $imports) {
+              $source = Join-Path $runtime $dll
+              if (-not $bundled.ContainsKey($dll) -and (Test-Path $source)) {
+                $bundled[$dll] = $source
+                $pending.Enqueue($source)
+              }
+            }
+          }
+          if (-not $bundled.ContainsKey('swiftCore.dll')) { throw 'dumpbin found no runtime DLL swiffery loads' }
+          $bundled.Keys | Sort-Object
+          $name = "swiffery-$env:VERSION-windows-$env:ARCH"
+          $directory = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          Copy-Item (@($exe, 'LICENSE') + @($bundled.Values)) $directory
+          # Run it with no directory on PATH that holds one of those DLLs, so it loads the ones beside it.
+          $names = @($bundled.Keys)
+          $env:Path = ($env:Path -split ';' | Where-Object {
+              $dir = $_
+              $dir -and -not ($names | Where-Object { Test-Path (Join-Path $dir $_) })
+            }) -join ';'
+          & (Join-Path $directory 'swiffery.exe') --help > $null
+          if ($LASTEXITCODE -ne 0) { throw "swiffery --help exited $LASTEXITCODE" }
+          Compress-Archive -Path (Join-Path $directory '*') -DestinationPath "$name.zip"
+          Add-Content -Path $env:GITHUB_ENV -Value "ARCHIVE=$name.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ env.ARCHIVE }}
+          archive: false
+          if-no-files-found: error
+
   checksums:
     name: Checksums
-    needs: [macos, macos-intel, linux]
+    needs: [macos, macos-intel, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

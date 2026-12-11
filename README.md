@@ -82,16 +82,20 @@ Each [release](../../releases) carries an archive per platform, holding the `swi
 | `swiffery-<tag>-macos-universal.tar.gz` | macOS 12 or later, on Apple silicon and Intel |
 | `swiffery-<tag>-linux-x86_64.tar.gz` | Linux on x86_64 |
 | `swiffery-<tag>-linux-aarch64.tar.gz` | Linux on aarch64 |
+| `swiffery-<tag>-windows-x86_64.zip` | Windows on x86_64 |
+| `swiffery-<tag>-windows-arm64.zip` | Windows on arm64 |
 
 In the directory holding `SHA256SUMS` and the archives you downloaded, `shasum -a 256 --check --ignore-missing SHA256SUMS` checks them; `sha256sum` takes the same options. The macOS executable is not notarized.
 
-To build it instead on macOS or Linux, `swift build -c release` with Swift 6.4 writes it into `.build/release`.
+To build it instead, `swift build -c release` with Swift 6.4 writes it into `.build/release`; on Windows that takes Swift 6.4.4 or later, as earlier Windows compilers crash on it.
 
 ## What it needs to run
 
 `swiffery` reads a store with the `libIndexStore` of a Swift toolchain, which Xcode and the toolchains swift.org publishes include: by default that of the first `swiftc` on `PATH`, or the file `--index-store-library` names. It needs, besides, the index store a build wrote, as a debug build by Xcode or `swift build` writes one, and the source files at the paths the store records.
 
 The Linux executables link the Swift standard library and Foundation statically, and load glibc 2.38 or later, `libstdc++` and `libxml2.so.2`, which Ubuntu 24.04's `libxml2` package installs.
+
+The Windows archives hold `swiffery.exe` beside the DLLs of the Swift runtime, Foundation and the Visual C++ runtime it loads, which it finds in its own directory, so keep the archive's files together.
 
 ## Acknowledgements
 
