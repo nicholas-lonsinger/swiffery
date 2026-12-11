@@ -111,7 +111,10 @@ jobs:
           name="swiffery-$VERSION-linux-$(uname -m)"
           mkdir "$RUNNER_TEMP/$name"
           cp "$bin/swiffery" LICENSE "$RUNNER_TEMP/$name/"
-          tar -czf "$name.tar.gz" -C "$RUNNER_TEMP/$name" swiffery LICENSE
+          # The executable holds ICU, which Foundation links; the Swift runtime's exception covers the rest.
+          mkdir "$RUNNER_TEMP/$name/Licenses"
+          cp Licenses/ICU.txt "$RUNNER_TEMP/$name/Licenses/"
+          tar -czf "$name.tar.gz" -C "$RUNNER_TEMP/$name" swiffery LICENSE Licenses
           echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -182,6 +185,9 @@ jobs:
           $directory = Join-Path $env:RUNNER_TEMP $name
           New-Item -ItemType Directory -Path $directory | Out-Null
           Copy-Item (@($exe, 'LICENSE') + @($bundled.Values)) $directory
+          # The runtime DLLs ship as they are, so their license travels with them, and with ICU's and libxml2's,
+          # which _FoundationICU.dll and FoundationXML.dll hold.
+          Copy-Item Licenses -Destination (Join-Path $directory 'Licenses') -Recurse
           # Run it with no directory on PATH that holds one of those DLLs, so it loads the ones beside it.
           $names = @($bundled.Keys)
           $env:Path = ($env:Path -split ';' | Where-Object {
