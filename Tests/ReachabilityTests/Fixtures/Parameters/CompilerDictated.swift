@@ -43,7 +43,7 @@ struct Logged<Value> {
         set { instance[keyPath: storageKeyPath].stored = newValue }
     }
 
-    @available(*, unavailable)
+    // The projected subscript below serves `$balance`; swiftc 6.4.4 rejects `$balance` if this is unavailable.
     var projectedValue: Int {
         fatalError()
     }
