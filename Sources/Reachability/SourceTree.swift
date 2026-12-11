@@ -7,9 +7,10 @@ import Foundation
 /// `.noindex`, where SwiftPM and Xcode keep package checkouts and generated sources (SwiftPM before 6.4 tags no scratch
 /// directory); it holds a cache directory tag, a regular file `CACHEDIR.TAG` starting with the signature the Cache
 /// Directory Tagging Specification defines, as SwiftPM 6.4 and later write in the scratch directory whatever its name;
-/// or Xcode's build system created it, as it marks each directory it makes for products and intermediates with the
-/// extended attribute `com.apple.xcode.CreatedByBuildSystem`. Elsewhere than macOS no Xcode builds, and no attribute is
-/// read.
+/// it holds the `info.plist` Xcode writes at the top of a derived-data folder, whose logs and test results its build
+/// system does not mark; or Xcode's build system created it, as it marks each directory it makes for products and
+/// intermediates with the extended attribute `com.apple.xcode.CreatedByBuildSystem`. Elsewhere than macOS no Xcode
+/// builds, and no attribute is read.
 ///
 /// A directory that holds a `.git` entry of its own is another checkout, and is skipped too unless a first-party file
 /// the store compiled is under it; the root never is. So the rule passes every compiled file it does not leave out as
@@ -151,7 +152,7 @@ public struct SourceTree: Sendable {
     static func holdsBuildOutput(_ directory: URL) throws -> Bool {
         let name = directory.lastPathComponent
         if name == ".build" || name == "SourcePackages" || name.hasSuffix(".noindex")
-            || holdsCacheDirectoryTag(directory)
+            || holdsCacheDirectoryTag(directory) || holdsDerivedDataRecord(directory)
         {
             return true
         }
@@ -188,6 +189,22 @@ public struct SourceTree: Sendable {
         }
         let signature = Data("Signature: 8a477f597d28d172789f06886806bc55".utf8)
         return (try? handle.read(upToCount: signature.count)) == signature
+    }
+
+    /// Whether the directory holds a regular file `info.plist` that is a property list dictionary whose
+    /// `WorkspacePath` is a string and whose `LastAccessedDate` is a date: the record Xcode writes at the top of each
+    /// derived-data folder, its default one or one `-derivedDataPath` names, and rewrites on every build. Any other
+    /// file of that name, or one that cannot be read, is no record.
+    private static func holdsDerivedDataRecord(_ directory: URL) -> Bool {
+        let record = directory.appendingPathComponent("info.plist")
+        guard (try? record.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+            let data = try? Data(contentsOf: record),
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+            let dictionary = plist as? [String: Any]
+        else {
+            return false
+        }
+        return dictionary["WorkspacePath"] is String && dictionary["LastAccessedDate"] is Date
     }
 
     /// The path's components once symbolic links are resolved, so that two spellings of one file compare equal.

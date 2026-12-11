@@ -92,8 +92,9 @@ extension Swiffery {
             help: """
                 The directory the store's sources, resource files and Swift files it did not compile are under. Its \
                 files are first-party, except those under a directory named .build or SourcePackages or ending in \
-                .noindex, one holding a cache directory tag, as SwiftPM's scratch directory does, one Xcode's build \
-                system created, or another checkout no compiled file is in; findings name them relative to it.
+                .noindex, one holding a cache directory tag, as SwiftPM's scratch directory does, an Xcode \
+                derived-data folder, one Xcode's build system created, or another checkout no compiled file is in; \
+                findings name them relative to it.
                 """)
         var root: String
 

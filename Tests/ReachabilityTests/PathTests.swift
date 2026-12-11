@@ -84,6 +84,33 @@ struct PathTests {
                 == ["notes/Notes.swift", "cache/Cache.swift"])
     }
 
+    /// `DerivedData/Make` holds the `info.plist` Xcode 27.2 wrote at the top of the folder `-derivedDataPath`
+    /// named, beside the logs a test run rewrites; `App` holds an `info.plist` that is no such record.
+    @Test func anXcodeDerivedDataFolderHoldsNoFirstPartyFile() throws {
+        let root = try temporaryRoot(holding: [
+            "App/Info.plist", "App/App.swift", "DerivedData/Make/Logs/Test/LogStoreManifest.plist",
+            "DerivedData/Make/Build/Intermediates.noindex/Generated.swift",
+        ])
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let record: [String: Any] = [
+            "LastAccessedDate": Date(timeIntervalSince1970: 1_797_064_366),
+            "WorkspacePath": root.fileSystemPath,
+        ]
+        try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0).write(
+            to: root.appendingPathComponent("DerivedData/Make/info.plist"))
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": "app", "WorkspacePath": "App"], format: .xml, options: 0
+        ).write(to: root.appendingPathComponent("App/Info.plist"))
+        let tree = try SourceTree(root: root.fileSystemPath)
+        let generated = root.appendingPathComponent("DerivedData/Make/Build/Intermediates.noindex/Generated.swift")
+        #expect(try tree.firstPartyPath(of: generated.fileSystemPath) == nil)
+        let app = root.appendingPathComponent("App/App.swift")
+        #expect(try tree.firstPartyPath(of: app.fileSystemPath) == "App/App.swift")
+        #expect(ResourceFile.read(tree.walk(compiled: []) { _ in true }).map(\.path) == ["App/Info.plist"])
+    }
+
     /// The root is a checkout; `.claude/worktrees/old` is another no compiled file is in, and `Vendor/Module` one
     /// that a compiled file is in.
     @Test func theResourceFilesReadAreThoseOfTheRootsCheckoutAndOfCheckoutsItCompiles() throws {
