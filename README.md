@@ -95,6 +95,8 @@ To build it instead, `swift build -c release` with Swift 6.4 writes it into `.bu
 
 The Linux executables link the Swift standard library and Foundation statically, and load glibc 2.38 or later, `libstdc++` and `libxml2.so.2`, which Ubuntu 24.04's `libxml2` package installs.
 
+The Windows archives hold `swiffery.exe` beside the DLLs of the Swift runtime, Foundation and the Visual C++ runtime it loads, which it finds in its own directory, so keep the archive's files together.
+
 ## Acknowledgements
 
 swiffery was inspired by [Periphery](https://github.com/peripheryapp/periphery), which showed how much of a Swift project's unused code an index store can reveal, and its name is a play on Periphery's. swiffery is written from scratch and holds none of Periphery's code.
